@@ -1,0 +1,45 @@
+import { loadConfig, log, requireEnv } from "@cf/shared";
+import { SimulatedLauncher } from "./dev.ts";
+import { Factory } from "./factory.ts";
+import { KubernetesLauncher, type Launcher } from "./launcher.ts";
+import { internalServer, publicServer } from "./server.ts";
+import { MemoryStore, PgStore, type Store } from "./store.ts";
+
+const dev = process.env.FACTORY_DEV === "1";
+const config = loadConfig();
+
+let store: Store;
+let launcher: Launcher;
+let simulated: SimulatedLauncher | undefined;
+if (dev) {
+  store = new MemoryStore();
+  launcher = simulated = new SimulatedLauncher();
+} else {
+  store = new PgStore(requireEnv("DATABASE_URL"));
+  launcher = new KubernetesLauncher({
+    namespace: process.env.SESSIONS_NAMESPACE ?? "cf-sessions",
+    image: requireEnv("RUNNER_IMAGE"),
+    runtimeClass: process.env.SESSION_RUNTIME_CLASS ?? "sysbox-runc",
+    egressIp: requireEnv("EGRESS_IP"),
+    brokerIp: requireEnv("BROKER_IP"),
+    brokerHost: process.env.BROKER_HOST ?? "broker.cf.internal",
+    timeoutMinutes: config.sessions.timeoutMinutes,
+    memory: process.env.SESSION_MEMORY ?? "4Gi",
+    cpu: process.env.SESSION_CPU ?? "2",
+  });
+}
+await store.init();
+
+const signingKey = dev ? "dev-signing-key" : requireEnv("SESSION_SIGNING_KEY");
+const internalKey = dev ? "dev-internal-key" : requireEnv("INTERNAL_KEY");
+const factory = new Factory(config, store, launcher, signingKey);
+if (simulated) simulated.factory = factory;
+
+const allowedHosts = (process.env.ALLOWED_HOSTS ?? "localhost,127.0.0.1").split(",").map((host) => host.trim().toLowerCase());
+const port = Number(process.env.PORT ?? 8080);
+const internalPort = Number(process.env.INTERNAL_PORT ?? 8081);
+publicServer({ config, store, factory, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
+internalServer(factory, internalKey).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
+
+setInterval(() => void factory.tick().catch((error) => log("tick failed", { error: String(error) })), 5000);
+void factory.tick();

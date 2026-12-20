@@ -1,0 +1,6 @@
+{
+  "name": "@cf/egress",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@cf/shared": "*" }
+}

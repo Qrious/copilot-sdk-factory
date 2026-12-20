@@ -1,0 +1,74 @@
+// Types shared by the API, the broker, the runner and the web app.
+
+export const STAGES = ["plan", "design", "build", "test", "review"] as const;
+export type Stage = (typeof STAGES)[number];
+
+export const TIERS = ["exploration", "routine", "critical"] as const;
+export type Tier = (typeof TIERS)[number];
+
+/** Where a goal stands. `waiting` and gate states arrive with the Phase 2 flow. */
+export type GoalStatus = "queued" | "running" | "pr_open" | "no_changes" | "failed";
+
+export interface Goal {
+  id: string;
+  title: string;
+  description: string;
+  /** `adhoc` until ticket intake exists (Phase 2). */
+  source: "adhoc" | "ticket";
+  workItemId?: number;
+  repoId: string;
+  tier: Tier;
+  stage: Stage;
+  status: GoalStatus;
+  branch: string;
+  prUrl?: string;
+  /** Why the goal failed, or what the session reported when it ended. */
+  summary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One thing that happened in a session, as the UI shows it. */
+export interface SessionEvent {
+  goalId: string;
+  seq: number;
+  at: string;
+  /** `runner.*` for the runner's own steps, `permission.*` for decisions, otherwise the SDK's event type. */
+  type: string;
+  text: string;
+  data?: Record<string, unknown>;
+}
+
+export type NewSessionEvent = Omit<SessionEvent, "goalId" | "seq">;
+
+/** What the broker tells a session pod to do. */
+export interface Assignment {
+  goalId: string;
+  title: string;
+  description: string;
+  tier: Tier;
+  repoId: string;
+  defaultBranch: string;
+  branch: string;
+  /** Path on the broker that proxies this session's repository. */
+  gitPath: string;
+  commands: RepoCommands;
+  model: string;
+  timeoutMinutes: number;
+  commitName: string;
+  commitEmail: string;
+}
+
+export interface RepoCommands {
+  build?: string;
+  test?: string;
+  lint?: string;
+}
+
+export interface SessionResult {
+  outcome: "pushed" | "no_changes" | "failed";
+  summary: string;
+}
+
+/** What the API tells the broker about a goal when a session asks for its assignment. */
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch">;

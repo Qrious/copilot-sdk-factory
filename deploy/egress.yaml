@@ -1,0 +1,53 @@
+# The egress gateway, at the fixed address session pods use as their only name
+# server. It answers allowlisted names with its own address and forwards the
+# TLS connection that follows by the host name in it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cf-egress
+  namespace: cf-egress
+spec:
+  clusterIP: 10.43.0.53
+  selector: { app.kubernetes.io/name: cf-egress }
+  ports:
+    - { name: dns, protocol: UDP, port: 53, targetPort: 5353 }
+    - { name: tls, protocol: TCP, port: 443, targetPort: 8443 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cf-egress
+  namespace: cf-egress
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: cf-egress }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cf-egress }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: egress
+          image: copilot-factory/control:dev
+          imagePullPolicy: IfNotPresent
+          command: ["node", "apps/egress/src/main.ts"]
+          env:
+            - { name: GATEWAY_IP, value: 10.43.0.53 }
+            - { name: ALLOWLIST, value: /etc/egress/allowlist.txt }
+          ports:
+            - { containerPort: 5353, protocol: UDP }
+            - { containerPort: 8443, protocol: TCP }
+          readinessProbe:
+            tcpSocket: { port: 8443 }
+            periodSeconds: 5
+          resources:
+            requests: { memory: 64Mi, cpu: 50m }
+            limits: { memory: 256Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: allowlist, mountPath: /etc/egress, readOnly: true }
+      volumes:
+        - name: allowlist
+          configMap: { name: egress-allowlist }

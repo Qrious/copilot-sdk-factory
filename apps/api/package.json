@@ -1,0 +1,7 @@
+{
+  "name": "@cf/api",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@cf/shared": "*", "pg": "^8.16.0" },
+  "devDependencies": { "@types/pg": "^8.15.0" }
+}

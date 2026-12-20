@@ -1,0 +1,108 @@
+# Sessions take nothing in, and send only to the egress gateway and the broker.
+# Ports are the pods' own (after the Service has translated them).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sessions
+  namespace: cf-sessions
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-egress } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: cf-egress } }
+      ports:
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 8443 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-control } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: cf-broker } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+# The gateway takes only sessions, and sends only to public addresses on 443
+# and to the cluster's DNS (to look up the names it lets through).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-gateway
+  namespace: cf-egress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-sessions } }
+      ports:
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 8443 }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+# cf-control: nothing in unless listed below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: cf-control
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# The web app and API (8080) are reached through `kubectl port-forward`, which
+# arrives from the node. The internal port (8081) is for the broker only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+  namespace: cf-control
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cf-api } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: cf-broker } }
+      ports:
+        - { protocol: TCP, port: 8081 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker
+  namespace: cf-control
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cf-broker } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-sessions } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: cf-control
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: cf-postgres } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: cf-api } }
+      ports:
+        - { protocol: TCP, port: 5432 }

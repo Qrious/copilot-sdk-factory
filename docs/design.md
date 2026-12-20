@@ -1,0 +1,365 @@
+# Copilot Factory: design
+
+Status: draft for review, 2026-12-19
+
+A local software factory that takes goals (mostly Azure DevOps PBIs, sometimes ad hoc)
+through Anthropic's AI-native SDLC stages, with GitHub Copilot doing the work in
+sandboxed pods and a person holding every gate that matters.
+
+It uses a common shape for sandboxed coding agents on Kubernetes (namespaces
+with a fence, Sysbox session pods, an egress gateway as the only way out, a
+broker that holds the credentials), with the GitHub Copilot SDK as the agent and
+a local web app as the place where people watch and decide.
+
+## 1. Goals and non-goals
+
+Goals
+
+- Work is goal-oriented: every run starts from a written, accepted proposal, not a prompt.
+- Tickets live in one Azure DevOps project, source code in four or five others. The factory treats that as normal.
+- A wizard turns a rough idea into a PBI that is worked out well enough to analyze, and writes it to Azure DevOps.
+- Ad hoc tasks go through the same pipeline with a shorter path.
+- Sessions run in k3s inside WSL2, under Sysbox, with held network egress.
+- A web app on Windows shows the state of the factory and is where gates are approved.
+- Telemetry shows where time, tokens and rework go, per stage and per skill version.
+
+Non-goals (v1)
+
+- Merging PRs or deploying. The factory opens PRs; people merge and release.
+- The Maintain stage (production signals opening new changes). Left as a later phase.
+- Multi-user or multi-machine use. One developer, one workstation.
+
+## 2. The pipeline
+
+The stages are Anthropic's (Plan, Design, Build, Test, Deploy, Maintain). The
+artifacts and the mechanics are OpenSpec's: every goal is one OpenSpec **change**
+in the source repo, and the factory moves it through OpenSpec's own flow
+(explore → proposal → specs and design → tasks → apply → verify → archive).
+Each artifact is committed when it is accepted, and that commit starts the next stage.
+
+| Stage | OpenSpec step | Artifact in `openspec/changes/<id>/` | Who acts | Gate |
+|---|---|---|---|---|
+| Plan | explore, then the proposal | `proposal.md` (Intent, Scope, Approach) + the PBI | You with Copilot, in the wizard | You accept the proposal (PBI gets `factory:ready`) |
+| Design | continue: delta specs, then design | `specs/<capability>/spec.md` (ADDED / MODIFIED / REMOVED requirements with scenarios), `design.md` | Copilot | `openspec validate --strict` passes, then you approve |
+| Build | continue: tasks, then apply | `tasks.md`, the diff, tests; checkboxes ticked as work lands | Copilot | You accept `tasks.md` (auto for the exploration tier) |
+| Test | verify, plus the repo's build, test and lint commands | verify report, test results | Copilot | Commands pass; no CRITICAL verify finding |
+| Deploy | PR, review, archive | PR + findings; on approval the change is archived, which merges the deltas into `openspec/specs/` | Copilot, then people | People approve and merge in Azure DevOps |
+| Maintain | Not in v1 | | | |
+
+How the playbook's artifacts map: `intent.md` is `proposal.md`, `spec.md` is the
+delta specs plus `design.md`, and `plan.md` is `tasks.md`.
+
+Rules:
+
+- Nothing is implemented without accepted tasks. If the implementation departs from them, the artifacts change in the same commit (OpenSpec's update step), never silently.
+- The agent cannot approve its own work and has no route to the main branch.
+- Review findings inform; they never approve or block on their own. The review session checks the diff against the delta specs' scenarios.
+- The PBI's acceptance criteria become scenarios in the delta specs, so there is one testable statement of each, and the PBI links to it.
+
+### How the factory drives OpenSpec
+
+The state machine does not guess where a change stands; it asks the CLI.
+
+| Need | Command |
+|---|---|
+| Create the change for a goal | `openspec new change <id> --json` |
+| Which artifact is next, what is blocked | `openspec status --change <id> --json` |
+| What to give the agent for the next artifact | `openspec instructions <artifact> --change <id> --json` |
+| Deterministic check before a human gate | `openspec validate <id> --strict --json` |
+| Close the change | `openspec archive <id> --yes` |
+
+The agent does the writing through the skills OpenSpec generates for Copilot
+(`.github/skills/openspec-*`, from `openspec init --tools github-copilot`). The
+factory uses the expanded profile, because its one-artifact-at-a-time `continue`
+step is what lets a gate sit between artifacts; `propose` (everything in one
+step) is used for the exploration tier only.
+
+Conventions:
+
+- Change id: `<work-item-id>-<slug>`, for example `48213-order-export-csv`.
+- `.openspec.yaml` in the change carries `x-tracker: AB#48213`, `x-tier` and `x-goal` (OpenSpec ignores `x-` keys).
+- A change with no behaviour change (refactor, tooling) sets `skip_specs: true`; the wizard asks, the agent does not decide this itself.
+- Archive is the last commit on the PR branch, made after the review pass. Main then always has specs that match the code, and two changes that touched the same requirement show up as an ordinary merge conflict in `openspec/specs/`.
+- A repo that has no `openspec/` yet gets a one-off onboarding PR (`openspec init`, a `config.yaml` with the repo's context and rules). Specs start empty and grow one change at a time.
+
+### Risk tiers
+
+Every goal carries a tier, set in the wizard and changeable until Build starts.
+
+| Tier | Example | Gates you hold | Permission handler |
+|---|---|---|---|
+| Exploration | prototype, spike, throwaway script | proposal only; result is a branch, PR optional | permissive inside the workspace |
+| Routine | small, well-tested change | proposal, specs and design, tasks, PR | default rules |
+| Critical | auth, payments, data migrations, pipelines | every stage, plus each escalated action | strict; unknown commands always ask |
+
+Per repo, path patterns can force a tier (`**/Auth/**` → critical).
+
+### Tickets, and goals that span repos
+
+Azure DevOps stays the source of truth for the ticket; the change folder in the
+source repo is the source of truth for what will be built. They are linked both
+ways: the PBI links to the branch, the change folder and the PR, and the change
+carries the work item id. This survives the tickets/source split, since work
+items and PRs link across projects within one organization.
+
+A goal that touches several repos gets one change per repo with the same
+work-item id, a child Task per repo, and one session per repo. The proposal is
+written once and copied; the delta specs, design and tasks are each repo's own.
+OpenSpec's stores (a shared spec repo with `references:`) would fit this better
+but are beta, so they are left for later.
+
+## 3. Architecture
+
+```
+Windows                         WSL2 (Ubuntu, systemd)
+┌──────────────┐  localhost     ┌─────────────────────────────────────────────────┐
+│ Browser      │───────────────▶│ k3s (single node)                               │
+│ factory UI   │   :8080        │                                                 │
+└──────────────┘                │  cf-control      api+ui · orchestrator · broker │
+                                │                  postgres · otel-collector      │
+                                │  cf-sessions     one pod per session (Sysbox):  │
+                                │                  runner + Copilot runtime + repo │
+                                │  cf-egress       egress gateway (DNS + SNI      │
+                                │                  allowlist)                     │
+                                └───────────────┬─────────────────────────────────┘
+                                                │ only allowlisted hosts
+                                  Copilot API · dev.azure.com · package feeds
+```
+
+The web app is served from the cluster and reached from Windows through WSL2's
+localhost forwarding. Nothing is installed on Windows besides WSL itself, and
+nothing listens on the LAN.
+
+### Components
+
+| Component | Namespace | Does |
+|---|---|---|
+| `api` + UI | cf-control | REST and a live event stream for the UI; serves the web app; owns the goal state machine |
+| `orchestrator` | cf-control | Polls Azure DevOps for ready work, creates session pods, enforces the concurrency limit, cleans up |
+| `broker` | cf-control | The only holder of Azure DevOps credentials. Proxies git fetch and push for each session's assigned repo and read-only package restore from the listed feeds, opens PRs, writes work items and links. Hands sessions a short-lived Copilot token |
+| `postgres` | cf-control | Goals, stage transitions, gate decisions, permission decisions, session events |
+| `otel-collector` | cf-control | Receives OTLP from runners; writes to Postgres; optional export to the monitoring system work already uses |
+| session pod | cf-sessions | `runtimeClassName: sysbox-runc`, `hostUsers: false`. The runner drives one Copilot session for one stage of one goal in one repo |
+| egress gateway | cf-egress | Sessions' only nameserver and only route out. Allowlist by host name; denials are logged and shown in the UI |
+
+### The fence
+
+- NetworkPolicies: session pods accept nothing and send only to the egress gateway and the broker. The gateway sends only to public 80/443 and DNS.
+- An admission policy requires Sysbox and `hostUsers: false` for every pod in `cf-sessions`.
+- Quota on `cf-sessions` caps concurrent sessions (start with 2) and memory, sized to what WSL2 is given in `.wslconfig`.
+- No Azure DevOps credential ever enters a session pod. The pod's git remote points at the broker's git proxy, which adds the credential and forwards fetch and push for the session's assigned repo only. The agent pushes its own branch as it works.
+- Package restore from Azure Artifacts works the same way: the session's NuGet and npm configuration points at the broker's feed proxy, which adds the credential and forwards read requests for the feeds listed in `factory.yaml`. Sessions can restore packages; they cannot publish.
+- Production branches are protected by Azure DevOps branch policies, so a push can only ever land on a working branch. The factory relies on that and does not add its own branch rules. A session can write a bad branch; it cannot touch anything else.
+- The Copilot token in the pod is short-lived and useless outside the allowlisted Copilot hosts.
+
+The fence, not the permission handler, is the security boundary. The handler is
+about keeping the work sensible and the person informed.
+
+## 4. The runner and the permission handler
+
+The Copilot CLI's approval model is interactive. Headless, a request that needs
+approval and finds no handler is denied (`user-not-available`). The SDK lets the
+runner answer those requests in code, which is the reason to use it.
+
+The runner is a small program in the session image. It:
+
+1. Reads its assignment (goal, change id, the artifact or step to do, repo, tier) from the broker.
+2. Starts a Copilot session with the stage's system message, the factory's skills, the repo as working directory, and its hooks and permission handler.
+3. Streams every session event to the collector and the API.
+4. Ends by pushing the branch with the stage's artifact and handing back a result record.
+
+### Decision ladder
+
+Each tool call goes through `onPreToolUse` and the permission callback. The
+handler resolves it at the first rung that has an answer:
+
+1. **Hard deny.** Never allowed in any tier: changing remotes, reading outside the workspace and temp, credential files, `az`, `kubectl`, deploy and publish commands, editing protected paths (pipelines, `openspec/specs/**` before the archive step, other goals' change folders, and artifacts of stages already accepted unless the update step is running).
+2. **Rule allow.** Reads and writes inside the workspace; the repo's declared build, test, lint and format commands; git, including `git push` to the assigned repo; package restore through the feed proxy and the allowlisted public registries.
+3. **Tier policy.** Exploration allows unknown shell commands inside the workspace. Routine allows them if a classifier call (a cheap model, given the command, the plan and the tier) rates them consistent with the plan. Critical skips the classifier.
+4. **Ask a person.** The request is parked, shows up in the UI's inbox with the command, the plan step it belongs to and the classifier's view, and waits up to a timeout. No answer means deny, and the agent is told why so it can try another way.
+
+Answers given in the inbox can be saved as a rule for that repo ("always allow
+`dotnet ef migrations script`"), which is how the rule set grows from real use
+instead of guesses. Every decision, at every rung, is recorded with the rung,
+the verdict and the time waited.
+
+Start in shadow mode for rung 3: the classifier's verdict is logged but a person
+still decides, until the logged agreement rate justifies trusting it.
+
+## 5. Azure DevOps
+
+### Configuration
+
+One file, `factory.yaml`, mounted into the control plane:
+
+```yaml
+azureDevOps:
+  organization: https://dev.azure.com/<org>
+  tickets:
+    project: <TicketsProject>
+    readyQuery: "[System.Tags] CONTAINS 'factory:ready' AND [System.State] <> 'Done'"
+    workItemType: Product Backlog Item
+  feeds:                                            # Azure Artifacts feeds sessions may restore from
+    - { project: <SourceProjectA>, name: <feed> }
+  repos:
+    - id: orders-api
+      project: <SourceProjectA>
+      repository: orders-api
+      defaultBranch: main
+      match: { areaPath: "Tickets\\Orders" }        # how a PBI finds its repo
+      commands: { build: "dotnet build", test: "dotnet test", lint: "dotnet format --verify-no-changes" }
+      tier: { default: routine, critical: ["**/Auth/**", "**/Migrations/**"] }
+    - id: portal-web
+      project: <SourceProjectB>
+      ...
+```
+
+### Routing a ticket to code
+
+A PBI finds its repos by, in order: an explicit `factory:repo=<id>` tag, the
+area-path match, then a suggestion from the Design agent that you confirm.
+The mapping is confirmed in the wizard and stored on the goal, so a ticket never
+starts a session against a guessed repo.
+
+### Intake, write-back, credentials
+
+- Intake is by polling the ready query (a laptop cannot receive service hooks). The orchestrator claims a PBI by tagging it `factory:claimed`.
+- The factory writes back: state changes, a comment per stage with a link to the artifact, the branch and PR links, and child Tasks for multi-repo goals.
+- PRs are opened in the source project with the PBI linked, as draft until the review pass has posted.
+- Credentials: Azure DevOps is reached with a personal access token (PAT). One PAT covers the tickets project and the source projects, with scopes Work Items (read, write), Code (read, write), which also covers opening PRs and posting review threads, and Packaging (read) for restoring from Azure Artifacts feeds. It is stored as a Kubernetes Secret in `cf-control`, read only by the broker, and set once through the Settings screen or `kubectl`. It never reaches a session pod or a log.
+- A PAT is tied to you and expires. The Factory screen shows the days left, and work pauses with a clear message, not failed sessions, when the token is rejected. Everything the factory writes shows up in Azure DevOps under your name.
+
+## 6. The web app
+
+| Screen | Shows |
+|---|---|
+| Board | Goals as cards in stage columns (Plan, Design, Build, Test, Review), with tier, repo, what each is waiting on, and age in stage |
+| Goal | The proposal, delta specs, design and tasks rendered side by side with the PBI, with task checkboxes filling in live; stage timeline; live session stream; every gate and permission decision; the PR |
+| Inbox | Everything waiting on you: gates to approve, parked permission requests, readiness problems on incoming PBIs |
+| New goal | The wizard (below) |
+| Factory | Session pods, queue, quota, egress denials, component health |
+| Telemetry | Stage lead times, rework, cost, and the skills table (section 7) |
+| Settings | The repo mapping, rules learned from the inbox, tier patterns |
+
+### The goal wizard
+
+A conversation with a form filling in beside it, not a form with a chat bolted on.
+
+1. **Source.** Start from an existing PBI, a new idea, or an ad hoc task.
+2. **Interview.** This is OpenSpec's explore step: it thinks with you and writes no code. The agent asks what an analyst would ask: the problem, the outcome wanted, who and what is affected, constraints, what success looks like. It reads the candidate repos (read-only session) so its questions are about the real code.
+3. **Readiness check.** A goal is ready when it has: a problem statement, a measurable outcome, acceptance criteria that can each be tested, named repos, a tier, and no open question marked blocking. The wizard shows what is missing and keeps asking until it is not, or you overrule it.
+4. **Size check.** Too big (several independent outcomes) gets a proposal to split into PBIs under a Feature. Too small for a ticket is offered as ad hoc.
+5. **Write.** Creates or updates the PBI (title, description, acceptance criteria, area path, tags), creates the OpenSpec change and commits `proposal.md`. You accept, and Design starts.
+
+Ad hoc tasks take the same steps with a shorter interview, default to the
+exploration tier, and by default still create a PBI so the work is traceable.
+"No ticket" is allowed for exploration only.
+
+## 7. Telemetry
+
+The runner turns SDK session events and hook calls into OpenTelemetry spans and
+sends them to the collector. One trace per session; spans for turns, tool calls
+and permission decisions. Every span carries: goal, work item, repo, stage,
+tier, model, and the skills (name and version) loaded in the session.
+
+### What is measured
+
+Per stage (the playbook's leading and lagging measures):
+
+| Stage | Leading | Lagging |
+|---|---|---|
+| Plan | first conversation → accepted proposal | proposals accepted vs. closed; proposal edits after the specs exist |
+| Design | proposal commit → specs and design accepted; `validate` failures before the gate | spec or design edits after tasks exist |
+| Build | tasks accepted → PR opened; tasks ticked over time; share of first-pass successes | rework cycles; tasks added or rewritten during apply |
+| Test | first-pass green rate; verification loops per change; verify findings by severity | |
+| Deploy | PR opened → approvals complete; time waiting at each gate | PRs reverted or abandoned |
+
+Factory-wide: tokens and cost per goal, tool failure rate, permission decisions
+by rung, time parked in the inbox, egress denials.
+
+Pick one speed number and one quality number as the headline (for example:
+median days from ready PBI to merged PR, and reverted PRs over merged PRs), and
+record a baseline from the last one to three months of Azure DevOps history
+before switching anything on.
+
+### Whether a skill is earning its place
+
+For each skill version, across the sessions that loaded it:
+
+- **Trigger rate**: sessions where it loaded, over sessions where it should have (by stage and repo). Low means the description is wrong.
+- **Outcome**: first-pass success, rework cycles, and gate rejections, compared with the previous version and with sessions without it.
+- **Cost**: tokens, turns and wall time per session.
+- **Friction**: tool failures and permission asks in sessions using it.
+- **Findings citing it**: review findings about the policy the skill encodes. This should fall toward zero; if it does not, the skill is not triggering or its text has drifted.
+
+Skill loads are captured exactly by serving skills through the SDK's skill
+provider (the runner sees each read) rather than inferred from transcripts.
+
+Session transcripts where you corrected the agent are kept as candidate eval
+cases. Rerun the eval set whenever a skill, rule or model changes.
+
+## 8. Skills and instructions
+
+- Repo context: `AGENTS.md` / `.github/copilot-instructions.md` in each source repo, kept under a page: build, test and lint commands, conventions, what the agent gets wrong. A correction made twice goes in here.
+- The stage work is done by OpenSpec's generated skills in each source repo (`.github/skills/openspec-*`), pinned to one OpenSpec version across repos and refreshed with `openspec update`. Repo-specific guidance for them goes in `openspec/config.yaml` (`context`, and `rules` per artifact).
+- The factory's own skills live in this repo under `skills/` (`goal-interview` for the wizard, `reviewer`) and are versioned by commit. They are mounted into every session, so a change reaches the next session without touching the source repos.
+- The session image carries the pinned `openspec` CLI with its telemetry and update check switched off (`OPENSPEC_TELEMETRY=0`, `OPENSPEC_NO_UPDATE_CHECK=1`).
+- Policy that must always hold is a hook or a handler rule, not a skill. Skills are advisory.
+
+## 9. Repository layout
+
+```
+bootstrap/        WSL2 setup: systemd, k3s, Sysbox, RuntimeClass, .wslconfig notes
+deploy/           kustomize: namespaces, policies, quota, admission, services
+apps/web/         the UI
+apps/api/         API, state machine, orchestrator
+apps/broker/      Azure DevOps and Copilot token handling
+apps/runner/      the session image: runner + Copilot runtime
+apps/egress/      the gateway and its allowlist
+skills/           the factory's own skills (wizard interview, reviewer)
+docs/             this design, spikes, decisions
+factory.example.yaml
+```
+
+One language for the apps (TypeScript) so the UI, API and runner share the event
+types. The Copilot SDK also ships for .NET, Python and Go; the runner is the only
+piece that would move if another one fits better.
+
+## 10. Phases
+
+**Phase 0: spikes, on the Windows machine.** Each ends in a short note under `docs/spikes/`.
+
+| Spike | Question | If it fails |
+|---|---|---|
+| S1 | Does Sysbox run under k3s's containerd on the WSL2 kernel? | Plain pods with `hostUsers: false` and no nested Docker, or k3s in a Hyper-V Ubuntu VM |
+| S2 | Does the Copilot SDK run headless in a pod with a token, through the gateway? Exact permission request shape, usage events, required hosts | Adjust the handler and telemetry design to what the SDK exposes |
+| S3 | PAT scopes (work items, code, packaging read), restore from an Azure Artifacts feed through the feed proxy, and cross-project links between the tickets project and a source project; confirm branch policies reject a direct push to each listed repo's production branches | Fall back to hyperlinks in comments; add a branch rule in the git proxy for any repo without policies |
+| S4 | Does WSL2 reach Copilot and Azure DevOps through the corporate network (proxy, TLS inspection, VPN)? | Gateway chains to the corporate proxy and trusts its CA |
+| S6 | Do OpenSpec's Copilot skills load and run headless through the SDK, and does `continue` stop cleanly after one artifact? | Drive each artifact from `openspec instructions` output with the factory's own prompt |
+| S5 | Is headless SDK use allowed by the Copilot licence in use and its organization's policy? | Stop and ask before building further |
+
+**Phase 1: walking skeleton.** Bootstrap, the fence, control plane, one ad hoc task end to end: session pod → branch → draft PR. Board is read-only.
+
+**Phase 2: tickets, the wizard and the OpenSpec flow.** Intake polling, repo routing, the wizard with the readiness check, the change state machine on `openspec status`, Plan/Design/Build gates in the UI, write-back to Azure DevOps.
+
+**Phase 3: the handler.** Decision ladder, inbox, learned rules, tiers, classifier in shadow mode.
+
+**Phase 4: telemetry.** Collector, stage metrics, skills table, baseline import from Azure DevOps.
+
+**Phase 5: review and evals.** Review session against the delta specs and `REVIEW.md`, archive on approval, eval set from corrected transcripts, classifier out of shadow mode if the numbers support it.
+
+## 11. Open points
+
+- The Copilot SDK is `@microsoft/copilot-sdk` (2.0.16 at the time of writing; `@github/copilot-sdk` is deprecated in its favour). Its types confirm what the design needs: permission requests carry the full shell command or file path, `assistant.usage` events carry tokens and cost, and `skill.invoked` events report skill use, so skill telemetry does not depend on the experimental skill provider. Still open for S2: whether the runtime allows a program to approve requests under the organization's Copilot policy (`hostAutoApprovalAllowed`). Where it does not, the handler denies and reports it; it does not approve in a person's place.
+- Sysbox officially supports CRI-O; the containerd path works on Ubuntu servers, but nothing found covers WSL2.
+- The playbook's Test, Deploy and Maintain details above come from a summary of the page, not its full text.
+- OpenSpec's GitHub docs call themselves partly out of date and point to openspec.dev, and mention an upgrade to 2.0; the version to pin, what `validate --strict` checks, and how two changes to the same requirement merge are not confirmed. S6 covers these.
+- Which existing monitoring system, if any, should receive the OTLP export.
+
+## Sources
+
+- [The AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook) (Anthropic, 2026-08-21)
+- [The path to an AI-native SDLC: where and how to start](https://claude.com/resources/articles/the-path-to-an-ai-native-sdlc-where-and-how-to-start) (Anthropic, 2026-12-17)
+- [Copilot SDK repository](https://github.com/github/copilot-sdk) and [Working with hooks](https://docs.github.com/en/copilot/how-tos/copilot-sdk/use-copilot-sdk/working-with-hooks) (GitHub Docs)
+- [k3s and Sysbox](https://docs.k3s.io/blog/2025/09/27/k3s-sysbox) (k3s blog)
+- [OpenSpec](https://github.com/Fission-AI/OpenSpec) README and docs (commands, CLI, concepts, supported tools)

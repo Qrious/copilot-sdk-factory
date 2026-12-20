@@ -1,0 +1,6 @@
+{
+  "name": "@cf/broker",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@cf/shared": "*" }
+}

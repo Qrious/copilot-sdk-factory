@@ -1,0 +1,30 @@
+# Copy to factory.yaml and fill in. bootstrap/deploy.sh loads it into the cluster.
+azureDevOps:
+  organization: https://dev.azure.com/your-org
+  tickets:
+    project: Tickets            # where the PBIs live (used from Phase 2)
+  repos:                        # source repositories, in any project of the organization
+    - id: orders-api            # the factory's own short name: lowercase, digits, dashes
+      project: Source Project A
+      repository: orders-api
+      defaultBranch: main
+      commands:
+        build: dotnet build
+        test: dotnet test
+        lint: dotnet format --verify-no-changes
+      tier:
+        default: routine
+        critical: ["**/Auth/**", "**/Migrations/**"]
+    - id: portal-web
+      project: Source Project B
+      repository: portal-web
+      commands:
+        build: npm run build
+        test: npm test
+
+sessions:
+  maxConcurrent: 2
+  model: auto
+  timeoutMinutes: 45
+  commitName: Copilot Factory   # who the session's commits are from
+  commitEmail: copilot-factory@your-org.example

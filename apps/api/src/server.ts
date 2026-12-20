@@ -1,0 +1,133 @@
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { HttpError, bearer, readJson, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import type { Factory } from "./factory.ts";
+import type { Store } from "./store.ts";
+
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+export interface PublicServerOptions {
+  config: FactoryConfig;
+  store: Store;
+  factory: Factory;
+  webDir?: string;
+  /** Host names the browser may use to reach the app, without port. */
+  allowedHosts: string[];
+}
+
+/**
+ * The app has no login: it is one person's machine. These two checks keep
+ * other web pages in that person's browser from driving it. A page elsewhere
+ * cannot send JSON here without a CORS preflight (which is never granted), and
+ * a DNS-rebinding page arrives with its own host name.
+ */
+function guard(req: IncomingMessage, allowedHosts: string[]): void {
+  const host = (req.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
+  if (!allowedHosts.includes(host)) throw new HttpError(403, "Unknown host");
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "Send JSON");
+    const origin = req.headers.origin;
+    if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, "Cross-site request refused");
+  }
+}
+
+export function publicServer(options: PublicServerOptions): Server {
+  const { config, store, factory, webDir, allowedHosts } = options;
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    guard(req, allowedHosts);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const path = url.pathname;
+
+    if (path === "/api/goals" && req.method === "GET") return sendJson(res, 200, { goals: await store.listGoals() });
+    if (path === "/api/goals" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createAdhocGoal(await readJson(req)) });
+
+    const goalMatch = /^\/api\/goals\/([a-z0-9]+)$/.exec(path);
+    if (goalMatch && req.method === "GET") {
+      const goal = await store.getGoal(goalMatch[1]!);
+      if (!goal) throw new HttpError(404, "No such goal");
+      return sendJson(res, 200, { goal, events: await store.listEvents(goal.id) });
+    }
+
+    if (path === "/api/factory" && req.method === "GET") {
+      return sendJson(res, 200, {
+        organization: config.azureDevOps.organization,
+        maxConcurrent: config.sessions.maxConcurrent,
+        repos: config.azureDevOps.repos.map((repo) => ({ id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default })),
+      });
+    }
+
+    if (path === "/api/stream" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      res.write(": connected\n\n");
+      const unsubscribe = factory.subscribe((change) => res.write(`data: ${JSON.stringify(change)}\n\n`));
+      const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 25_000);
+      req.on("close", () => {
+        clearInterval(keepAlive);
+        unsubscribe();
+      });
+      return;
+    }
+
+    if (path.startsWith("/api/")) throw new HttpError(404, "Not found");
+    if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
+    return serveStatic(res, webDir, path);
+  }
+
+  return createServer((req, res) => void handle(req, res).catch((error) => sendError(res, error)));
+}
+
+function serveStatic(res: ServerResponse, webDir: string | undefined, path: string): void {
+  if (!webDir) throw new HttpError(404, "The web app is not built into this server; run it with npm run dev:web");
+  const root = resolve(webDir);
+  let file = resolve(join(root, normalize(decodeURIComponent(path))));
+  if (file !== root && !file.startsWith(root + sep)) throw new HttpError(403, "Forbidden");
+  // Anything that is not a file is a route inside the single-page app.
+  if (!existsSync(file) || !statSync(file).isFile()) file = join(root, "index.html");
+  if (!existsSync(file)) throw new HttpError(404, "Not found");
+  const hashed = /[.-][A-Za-z0-9_-]{8,}\.(js|css|woff2)$/.test(file);
+  res.writeHead(200, {
+    "content-type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream",
+    "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache",
+    "x-content-type-options": "nosniff",
+  });
+  createReadStream(file).pipe(res);
+}
+
+/** What the broker calls on behalf of session pods. Not reachable from the browser or from session pods. */
+export function internalServer(factory: Factory, internalKey: string): Server {
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (bearer(req) !== internalKey) throw new HttpError(401, "Unauthorized");
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result)?$/.exec(url.pathname);
+    if (!match) throw new HttpError(404, "Not found");
+    const goalId = match[1]!;
+    if (!match[2] && req.method === "GET") return sendJson(res, 200, await factory.goalForSession(goalId));
+    if (match[2] === "/events" && req.method === "POST") {
+      const body = (await readJson(req)) as { events?: unknown };
+      if (!Array.isArray(body?.events)) throw new HttpError(400, "events must be a list");
+      await factory.record(goalId, body.events.slice(0, 200).map(cleanEvent));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (match[2] === "/result" && req.method === "POST") return sendJson(res, 200, { goal: await factory.finish(goalId, await readJson(req)) });
+    throw new HttpError(405, "Method not allowed");
+  }
+  return createServer((req, res) => void handle(req, res).catch((error) => sendError(res, error)));
+}
+
+/** Events come from inside a session pod, so nothing about them is trusted. */
+function cleanEvent(input: unknown): NewSessionEvent {
+  const event = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+  const at = typeof event.at === "string" && !Number.isNaN(Date.parse(event.at)) ? new Date(event.at).toISOString() : new Date().toISOString();
+  const data = typeof event.data === "object" && event.data !== null && JSON.stringify(event.data).length <= 8000 ? (event.data as Record<string, unknown>) : undefined;
+  return { at, type: String(event.type ?? "unknown").slice(0, 80), text: String(event.text ?? "").slice(0, 4000), data };
+}

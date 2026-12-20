@@ -1,0 +1,141 @@
+import pg from "pg";
+import type { Goal, NewSessionEvent, SessionEvent } from "@cf/shared";
+
+export interface Store {
+  init(): Promise<void>;
+  createGoal(goal: Goal): Promise<void>;
+  getGoal(id: string): Promise<Goal | undefined>;
+  listGoals(): Promise<Goal[]>;
+  /** Returns the updated goal, or undefined when it does not exist. */
+  updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined>;
+  addEvents(goalId: string, events: NewSessionEvent[]): Promise<SessionEvent[]>;
+  listEvents(goalId: string, afterSeq?: number): Promise<SessionEvent[]>;
+}
+
+/** For `npm run dev:api` and the tests. Nothing survives a restart. */
+export class MemoryStore implements Store {
+  private goals = new Map<string, Goal>();
+  private events = new Map<string, SessionEvent[]>();
+
+  async init(): Promise<void> {}
+
+  async createGoal(goal: Goal): Promise<void> {
+    this.goals.set(goal.id, { ...goal });
+  }
+
+  async getGoal(id: string): Promise<Goal | undefined> {
+    const goal = this.goals.get(id);
+    return goal ? { ...goal } : undefined;
+  }
+
+  async listGoals(): Promise<Goal[]> {
+    return [...this.goals.values()].map((goal) => ({ ...goal })).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined> {
+    const goal = this.goals.get(id);
+    if (!goal) return undefined;
+    const next = { ...goal, ...patch, id, updatedAt: new Date().toISOString() };
+    this.goals.set(id, next);
+    return { ...next };
+  }
+
+  async addEvents(goalId: string, events: NewSessionEvent[]): Promise<SessionEvent[]> {
+    const list = this.events.get(goalId) ?? [];
+    const added = events.map((event, i) => ({ ...event, goalId, seq: list.length + i + 1 }));
+    this.events.set(goalId, [...list, ...added]);
+    return added;
+  }
+
+  async listEvents(goalId: string, afterSeq = 0): Promise<SessionEvent[]> {
+    return (this.events.get(goalId) ?? []).filter((event) => event.seq > afterSeq);
+  }
+}
+
+/** Goals are stored as one JSON document each; Phase 4 adds the tables the metrics need. */
+export class PgStore implements Store {
+  private pool: pg.Pool;
+
+  constructor(connectionString: string) {
+    this.pool = new pg.Pool({ connectionString, max: 5 });
+  }
+
+  async init(): Promise<void> {
+    await this.pool.query(`
+      create table if not exists goals (
+        id text primary key,
+        created_at timestamptz not null,
+        data jsonb not null
+      );
+      create table if not exists events (
+        goal_id text not null references goals(id) on delete cascade,
+        seq integer not null,
+        at timestamptz not null,
+        type text not null,
+        text text not null,
+        data jsonb,
+        primary key (goal_id, seq)
+      );
+    `);
+  }
+
+  async createGoal(goal: Goal): Promise<void> {
+    await this.pool.query("insert into goals (id, created_at, data) values ($1, $2, $3)", [goal.id, goal.createdAt, goal]);
+  }
+
+  async getGoal(id: string): Promise<Goal | undefined> {
+    const result = await this.pool.query<{ data: Goal }>("select data from goals where id = $1", [id]);
+    return result.rows[0]?.data;
+  }
+
+  async listGoals(): Promise<Goal[]> {
+    const result = await this.pool.query<{ data: Goal }>("select data from goals order by created_at");
+    return result.rows.map((row) => row.data);
+  }
+
+  async updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined> {
+    const merged = { ...patch, id, updatedAt: new Date().toISOString() };
+    const result = await this.pool.query<{ data: Goal }>(
+      "update goals set data = data || $2::jsonb where id = $1 returning data",
+      [id, JSON.stringify(merged)],
+    );
+    return result.rows[0]?.data;
+  }
+
+  async addEvents(goalId: string, events: NewSessionEvent[]): Promise<SessionEvent[]> {
+    if (events.length === 0) return [];
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      // One writer per goal at a time, so sequence numbers have no gaps or clashes.
+      await client.query("select pg_advisory_xact_lock(hashtext($1))", [goalId]);
+      const last = await client.query<{ seq: number }>("select coalesce(max(seq), 0) as seq from events where goal_id = $1", [goalId]);
+      let seq = last.rows[0]?.seq ?? 0;
+      const added: SessionEvent[] = [];
+      for (const event of events) {
+        seq += 1;
+        await client.query("insert into events (goal_id, seq, at, type, text, data) values ($1, $2, $3, $4, $5, $6)", [
+          goalId, seq, event.at, event.type, event.text, event.data ?? null,
+        ]);
+        added.push({ ...event, goalId, seq });
+      }
+      await client.query("commit");
+      return added;
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listEvents(goalId: string, afterSeq = 0): Promise<SessionEvent[]> {
+    const result = await this.pool.query<{ seq: number; at: Date; type: string; text: string; data: Record<string, unknown> | null }>(
+      "select seq, at, type, text, data from events where goal_id = $1 and seq > $2 order by seq",
+      [goalId, afterSeq],
+    );
+    return result.rows.map((row) => ({
+      goalId, seq: row.seq, at: row.at.toISOString(), type: row.type, text: row.text, data: row.data ?? undefined,
+    }));
+  }
+}

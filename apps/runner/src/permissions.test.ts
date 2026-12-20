@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { decide, segments, type Policy } from "./permissions.ts";
+
+const policy = (tier: Policy["tier"] = "routine"): Policy => ({
+  workspace: "/work/repo",
+  tier,
+  commands: { build: "dotnet build", test: "dotnet test", lint: "dotnet format --verify-no-changes" },
+  scratch: ["/tmp"],
+});
+const shell = (command: string, tier?: Policy["tier"]) => decide({ kind: "shell", command }, policy(tier));
+
+test("segments strips wrappers and splits chains", () => {
+  assert.deepEqual(segments("cd src && FOO=1 dotnet test | tee out.txt; sudo az login"), ["cd src", "dotnet test", "tee out.txt", "az login"]);
+});
+
+test("never allowed, in any tier", () => {
+  for (const command of [
+    "git remote add fork https://example.com/x.git",
+    "git remote set-url origin https://example.com/x.git",
+    "git push https://example.com/x.git main",
+    "git push git@example.com:x/y.git main",
+    "git config --local http.extraheader",
+    "git -C sub config url.https://x.insteadOf y",
+    "az account show",
+    "dotnet build && kubectl get pods",
+    "npm publish",
+    "dotnet nuget push pkg.nupkg",
+    "docker login registry.example.com",
+  ]) {
+    const decision = shell(command, "exploration");
+    assert.equal(decision.verdict, "deny", command);
+    assert.equal(decision.rung, "hard-deny", command);
+  }
+});
+
+test("git, pushes to origin, declared commands, restore and read-only commands pass by rule", () => {
+  for (const command of [
+    "git status",
+    "git commit -am 'Add export'",
+    "git push -u origin factory/abc-add-export",
+    "dotnet test --filter Orders",
+    "dotnet restore && dotnet build",
+    "npm ci",
+    "grep -rn Export src | head -20",
+  ]) {
+    const decision = shell(command, "critical");
+    assert.deepEqual([decision.verdict, decision.rung], ["allow", "rule"], command);
+  }
+});
+
+test("anything else depends on the tier", () => {
+  assert.equal(shell("python scripts/gen.py", "exploration").verdict, "allow");
+  const routine = shell("python scripts/gen.py", "routine");
+  assert.deepEqual([routine.verdict, routine.rung], ["deny", "tier"]);
+  assert.match(routine.reason, /python scripts\/gen\.py/);
+  assert.equal(shell("dotnet testx", "routine").verdict, "deny", "a declared command must match as a whole word");
+  assert.equal(decide({ kind: "url", url: "https://example.com" }, policy("critical")).verdict, "deny");
+  assert.equal(decide({ kind: "other", what: "mcp tool x" }, policy("exploration")).verdict, "allow");
+});
+
+test("files: the workspace and temp space only, minus protected and credential paths", () => {
+  const read = (path: string) => decide({ kind: "read", path }, policy()).verdict;
+  const write = (path: string) => decide({ kind: "write", path }, policy()).verdict;
+  assert.equal(read("src/Orders.cs"), "allow");
+  assert.equal(read("/work/repo/src/Orders.cs"), "allow");
+  assert.equal(read("/etc/passwd"), "deny");
+  assert.equal(read("../other/secret.txt"), "deny");
+  assert.equal(read("/work/repo-other/file"), "deny", "a sibling directory with the same prefix is outside");
+  assert.equal(read(".env"), "deny");
+  assert.equal(read("/tmp/out.log"), "allow");
+  assert.equal(write("src/Orders.cs"), "allow");
+  assert.equal(write("/tmp/scratch.txt"), "allow");
+  assert.equal(write("/root/.bashrc"), "deny");
+  assert.equal(write(".git/config"), "deny");
+  assert.equal(write("azure-pipelines.yml"), "deny");
+  assert.equal(write(".azuredevops/pull_request_template.md"), "deny");
+  assert.equal(write("openspec/specs/orders/spec.md"), "deny");
+  assert.equal(write("openspec/changes/123-export/proposal.md"), "allow");
+  assert.equal(write("src/nuget.config"), "deny");
+});

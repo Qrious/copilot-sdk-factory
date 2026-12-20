@@ -1,0 +1,36 @@
+# The control plane: API with the web app, broker, and egress gateway. One
+# image, three commands; each Deployment runs one of them.
+ARG NODE_IMAGE=node:24-bookworm-slim
+FROM ${NODE_IMAGE} AS web
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/broker/package.json apps/broker/
+COPY apps/egress/package.json apps/egress/
+COPY apps/runner/package.json apps/runner/
+COPY apps/web/package.json apps/web/
+RUN npm ci -w @cf/web -w @cf/shared
+COPY packages packages
+COPY apps/web apps/web
+RUN npm run build -w @cf/web
+
+FROM ${NODE_IMAGE}
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/broker/package.json apps/broker/
+COPY apps/egress/package.json apps/egress/
+COPY apps/runner/package.json apps/runner/
+COPY apps/web/package.json apps/web/
+RUN npm ci --omit=dev -w @cf/api -w @cf/broker -w @cf/egress -w @cf/shared && npm cache clean --force
+COPY packages packages
+COPY apps/api apps/api
+COPY apps/broker apps/broker
+COPY apps/egress apps/egress
+COPY --from=web /app/apps/web/dist /app/web
+ENV WEB_DIR=/app/web
+USER node
+CMD ["node", "apps/api/src/main.ts"]

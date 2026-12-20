@@ -1,0 +1,27 @@
+# The session image: the runner, the Copilot runtime (inside the SDK's platform
+# package) and git. It has no toolchain for your repositories: build your own
+# image FROM this one with the SDKs they need (dotnet, a newer Node, ...).
+ARG NODE_IMAGE=node:24-bookworm-slim
+FROM ${NODE_IMAGE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production \
+    COPILOT_TELEMETRY_DISABLED=true \
+    OPENSPEC_TELEMETRY=0 \
+    OPENSPEC_NO_UPDATE_CHECK=1
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/broker/package.json apps/broker/
+COPY apps/egress/package.json apps/egress/
+COPY apps/runner/package.json apps/runner/
+COPY apps/web/package.json apps/web/
+RUN npm ci --omit=dev -w @cf/runner -w @cf/shared && npm cache clean --force
+COPY packages packages
+COPY apps/runner apps/runner
+RUN mkdir /work && chown node:node /work
+USER node
+ENV HOME=/home/node WORK_DIR=/work
+CMD ["node", "apps/runner/src/main.ts"]
