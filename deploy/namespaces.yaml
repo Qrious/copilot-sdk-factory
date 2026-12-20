@@ -1,0 +1,25 @@
+# cf-control   API with the web app, broker, Postgres
+# cf-sessions  one pod per session, under Sysbox
+# cf-egress    the egress gateway: the sessions' only way to the internet
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-control
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-sessions
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-egress
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

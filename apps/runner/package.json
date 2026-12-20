@@ -1,0 +1,6 @@
+{
+  "name": "@cf/runner",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@cf/shared": "*", "@microsoft/copilot-sdk": "2.0.16" }
+}

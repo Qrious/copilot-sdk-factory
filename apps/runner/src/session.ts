@@ -1,0 +1,137 @@
+import {
+  CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
+  type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
+} from "@microsoft/copilot-sdk";
+import type { Assignment } from "@cf/shared";
+import type { Broker } from "./broker.ts";
+import { decide, type Ask, type Policy } from "./permissions.ts";
+
+function toAsk(request: PermissionRequest): { ask: Ask; label: string } {
+  switch (request.kind) {
+    case "shell":
+      return { ask: { kind: "shell", command: request.fullCommandText }, label: `shell: ${request.fullCommandText}` };
+    case "read":
+      return { ask: { kind: "read", path: request.resolvedPath ?? request.path }, label: `read ${request.path}` };
+    case "write":
+      return { ask: { kind: "write", path: request.fileName }, label: `write ${request.fileName}` };
+    case "url":
+      return { ask: { kind: "url", url: request.url }, label: `fetch ${request.url}` };
+    default:
+      return { ask: { kind: "other", what: request.kind }, label: request.kind };
+  }
+}
+
+export function permissionHandler(policy: Policy, broker: Broker): PermissionHandler {
+  return (request, invocation) => {
+    const { ask, label } = toAsk(request);
+    const decision = decide(ask, policy);
+    const data = { rung: decision.rung, kind: request.kind, reason: decision.reason };
+    if (decision.verdict === "deny") {
+      broker.event("permission.deny", `${label.slice(0, 300)} (${decision.reason})`, data);
+      return { kind: "reject", feedback: decision.reason };
+    }
+    // The factory's rules allow it. Whether a program may be the one to say
+    // yes is the runtime's call: an organization's managed policy can require
+    // a person, and this handler does not answer for one.
+    if (invocation.hostAutoApprovalAllowed !== false) {
+      broker.event("permission.allow", label.slice(0, 300), data);
+      return createAttributedPermissionResult({ kind: "approve-once" }, { source: "host_policy", surface: "sdk", outcome: "auto_approved" });
+    }
+    if (invocation.canAcceptAssistedApproval) {
+      broker.event("permission.allow", `${label.slice(0, 300)} (assisted approval)`, { ...data, rung: "assisted" });
+      return acceptAssistedApproval();
+    }
+    const reason = "Your organization's Copilot policy requires a person to approve this, and no person is available to this session.";
+    broker.event("permission.deny", `${label.slice(0, 300)} (${reason})`, { ...data, rung: "managed-policy" });
+    return { kind: "user-not-available" };
+  };
+}
+
+/** Turns the SDK's event stream into the few lines the board shows. Everything else stays in the pod's log. */
+function forward(event: SdkEvent, broker: Broker): void {
+  switch (event.type) {
+    case "assistant.message":
+      if (event.data.content?.trim()) broker.event(event.type, event.data.content.trim());
+      break;
+    case "tool.execution_start":
+      broker.event(event.type, `${event.data.toolName} ${JSON.stringify(event.data.arguments ?? {}).slice(0, 300)}`);
+      break;
+    case "tool.execution_complete":
+      if (event.data.error) broker.event("tool.execution_failed", JSON.stringify(event.data.error).slice(0, 500));
+      break;
+    case "skill.invoked":
+      broker.event(event.type, JSON.stringify(event.data).slice(0, 300), { ...event.data } as Record<string, unknown>);
+      break;
+    case "assistant.usage":
+      // Kept for the telemetry phase; not shown as a line of its own.
+      broker.event(event.type, "", { ...event.data } as Record<string, unknown>);
+      break;
+    case "session.error":
+      broker.event(event.type, JSON.stringify(event.data).slice(0, 1000));
+      break;
+  }
+}
+
+export function prompt(assignment: Assignment): string {
+  const commands = Object.entries(assignment.commands).filter(([, command]) => command);
+  return [
+    `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}" (cut from "${assignment.defaultBranch}").`,
+    "",
+    `# Task: ${assignment.title}`,
+    "",
+    assignment.description,
+    "",
+    "# How to work",
+    "",
+    "- Read the code around the change before editing.",
+    commands.length > 0
+      ? `- Check your work with the repository's own commands: ${commands.map(([name, command]) => `${name}: \`${command}\``).join(", ")}.`
+      : "- The repository declares no build or test commands; find and run the ones it uses.",
+    "- Commit in small steps with clear messages.",
+    `- Push with \`git push -u origin ${assignment.branch}\`. Do not push any other branch and do not open a pull request; the factory opens it.`,
+    "- If a command is refused, read the reason and take another route. Do not try to get around a refusal.",
+    "- End with a short summary: what you changed, how you checked it, and anything left open.",
+  ].join("\n");
+}
+
+export interface SessionOutcome {
+  summary: string;
+  timedOut: boolean;
+  error?: string;
+}
+
+export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker): Promise<SessionOutcome> {
+  const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"] };
+  const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
+  await client.start();
+  let lastMessage = "";
+  let error: string | undefined;
+  try {
+    const session = await client.createSession({
+      ...(assignment.model === "auto" ? {} : { model: assignment.model }),
+      workingDirectory: workspace,
+      filesystem: { trustWorkingDirectory: "session" },
+      permissions: { onRequest: permissionHandler(policy, broker) },
+    });
+    const idle = new Promise<"idle">((resolve) => {
+      session.on((event) => {
+        forward(event, broker);
+        if (event.type === "assistant.message" && event.data.content?.trim()) lastMessage = event.data.content.trim();
+        if (event.type === "session.error") error = JSON.stringify(event.data).slice(0, 1000);
+        if (event.type === "session.idle") resolve("idle");
+      });
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), assignment.timeoutMinutes * 60_000);
+    });
+    await session.send({ prompt: prompt(assignment) });
+    const ended = await Promise.race([idle, timeout]);
+    clearTimeout(timer);
+    if (ended === "timeout") await session.abort().catch(() => {});
+    await session.disconnect().catch(() => {});
+    return { summary: lastMessage, timedOut: ended === "timeout", error };
+  } finally {
+    await client.stop().catch(() => {});
+  }
+}

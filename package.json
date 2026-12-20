@@ -1,0 +1,18 @@
+{
+  "name": "copilot-factory",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && npm run typecheck -w @cf/web",
+    "test": "node --test \"packages/**/*.test.ts\" \"apps/**/src/**/*.test.ts\"",
+    "build:web": "npm run build -w @cf/web",
+    "dev:api": "FACTORY_DEV=1 FACTORY_CONFIG=factory.example.yaml WEB_DIR=apps/web/dist PORT=${PORT:-8080} node apps/api/src/main.ts",
+    "dev:web": "npm run dev -w @cf/web"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

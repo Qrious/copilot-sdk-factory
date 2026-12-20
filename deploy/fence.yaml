@@ -1,0 +1,93 @@
+# What holds session pods in, apart from the network policies: the runtime,
+# an admission policy that requires it, and a quota.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: sysbox-runc
+handler: sysbox-runc
+---
+# Every pod in cf-sessions must run under Sysbox in its own user namespace.
+# (A Sysbox pod without hostUsers: false hangs in ContainerCreating.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cf-session-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'sysbox-runc'"
+      message: "pods in cf-sessions must set runtimeClassName: sysbox-runc"
+    - expression: "has(object.spec.hostUsers) && object.spec.hostUsers == false"
+      message: "pods in cf-sessions must set hostUsers: false"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cf-session-pods
+spec:
+  policyName: cf-session-pods
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: cf-sessions
+---
+# Room for two sessions and one that is still shutting down. Keep the memory
+# below what .wslconfig gives WSL, minus about 4 GiB for the rest.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: cf-sessions
+  namespace: cf-sessions
+spec:
+  hard:
+    pods: "3"
+    limits.memory: 12Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: cf-sessions
+  namespace: cf-sessions
+spec:
+  limits:
+    - type: Container
+      default: { memory: 4Gi, cpu: "2" }
+      defaultRequest: { memory: 4Gi, cpu: 250m }
+---
+# The API starts and watches session Jobs, and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cf-api
+  namespace: cf-control
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cf-session-launcher
+  namespace: cf-sessions
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cf-session-launcher
+  namespace: cf-sessions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cf-session-launcher
+subjects:
+  - kind: ServiceAccount
+    name: cf-api
+    namespace: cf-control

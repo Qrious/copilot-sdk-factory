@@ -1,0 +1,63 @@
+# The web app and API. Not exposed outside the cluster: bootstrap/open.sh
+# forwards it to 127.0.0.1:8080, which Windows reaches as localhost.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cf-api
+  namespace: cf-control
+spec:
+  selector: { app.kubernetes.io/name: cf-api }
+  ports:
+    - { name: web, port: 8080, targetPort: 8080 }
+    - { name: internal, port: 8081, targetPort: 8081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cf-api
+  namespace: cf-control
+spec:
+  # One replica: it holds the scheduling loop and the live event stream.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: cf-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cf-api }
+    spec:
+      serviceAccountName: cf-api
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: copilot-factory/control:dev
+          imagePullPolicy: IfNotPresent
+          command: ["node", "apps/api/src/main.ts"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: cf-postgres, key: password } }
+            - { name: DATABASE_URL, value: "postgres://factory:$(POSTGRES_PASSWORD)@cf-postgres:5432/factory" }
+            - name: SESSION_SIGNING_KEY
+              valueFrom: { secretKeyRef: { name: cf-keys, key: session-signing-key } }
+            - name: INTERNAL_KEY
+              valueFrom: { secretKeyRef: { name: cf-keys, key: internal-key } }
+            - { name: RUNNER_IMAGE, value: copilot-factory/runner:dev }
+            - { name: SESSION_RUNTIME_CLASS, value: sysbox-runc }
+            - { name: EGRESS_IP, value: 10.43.0.53 }
+            - { name: BROKER_IP, value: 10.43.0.54 }
+            - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
+          ports:
+            - { containerPort: 8080 }
+            - { containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /api/factory, port: 8080, httpHeaders: [{ name: Host, value: localhost }] }
+            periodSeconds: 5
+          resources:
+            requests: { memory: 128Mi, cpu: 50m }
+            limits: { memory: 512Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/factory, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: factory-config }

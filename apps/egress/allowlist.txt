@@ -1,0 +1,13 @@
+# Host names session pods may reach, through the egress gateway, on port 443.
+# Azure DevOps is not here on purpose: sessions reach it only through the broker.
+#
+# GitHub Copilot. Confirm against what the runtime really calls in spike S2,
+# and against your organization's own Copilot network settings.
+api.github.com
+*.githubcopilot.com
+copilot-proxy.githubusercontent.com
+
+# Public package registries.
+registry.npmjs.org
+api.nuget.org
+*.nuget.org
