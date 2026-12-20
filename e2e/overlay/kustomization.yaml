@@ -1,0 +1,54 @@
+# The factory as deploy/ has it, with what the end-to-end test changes:
+# - no Sysbox (Docker Desktop's VM has none): session pods run under the
+#   default runtime, so the admission policy that demands Sysbox is removed.
+#   Everything else in the fence (network policies, egress gateway, broker,
+#   hostUsers: false) stays as it is.
+# - the scripted agent instead of Copilot (apps/runner/src/scripted.ts).
+# - the fake Azure DevOps, whose certificate the broker is told to trust.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../deploy
+  - fake-ado.yaml
+patches:
+  - patch: |-
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicyBinding
+      metadata:
+        name: cf-session-pods
+      $patch: delete
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: cf-api
+        namespace: cf-control
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - { name: SESSION_RUNTIME_CLASS, value: "" }
+                  - { name: SESSION_AGENT, value: scripted }
+                  - { name: SESSION_MEMORY, value: 512Mi }
+                  - { name: SESSION_CPU, value: "1" }
+                  - { name: PR_CHECK_SECONDS, value: "3" }
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: cf-broker
+        namespace: cf-control
+      spec:
+        template:
+          spec:
+            containers:
+              - name: broker
+                env:
+                  - { name: NODE_EXTRA_CA_CERTS, value: /etc/fake-ado-ca/ca.crt }
+                volumeMounts:
+                  - { name: fake-ado-ca, mountPath: /etc/fake-ado-ca, readOnly: true }
+            volumes:
+              - name: fake-ado-ca
+                secret: { secretName: fake-ado-ca }

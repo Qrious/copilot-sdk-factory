@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, bearer, findRepo, log, readJson, sendError, sendJson, verifySessionToken,
+  HttpError, bearer, findRepo, log, readJson, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
 } from "@cf/shared";
-import { createDraftPullRequest } from "./ado.ts";
+import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
 
 export interface BrokerOptions {
@@ -15,12 +15,14 @@ export interface BrokerOptions {
   copilotToken: string;
   /** Replaceable in tests. */
   openPullRequest?: typeof createDraftPullRequest;
+  pullRequestState?: typeof getPullRequestState;
 }
 
 /** The only service a session pod can reach, and the only one that holds credentials. */
 export function brokerServer(options: BrokerOptions): Server {
   const { config, signingKey, internalKey, apiUrl, adoPat, copilotToken } = options;
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
+  const pullRequestState = options.pullRequestState ?? getPullRequestState;
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const response = await fetch(`${apiUrl}${path}`, {
@@ -43,6 +45,16 @@ export function brokerServer(options: BrokerOptions): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://broker");
     if (url.pathname === "/healthz") return sendJson(res, 200, { ok: true });
+
+    // The API asks what became of a pull request. Session pods do not hold the internal key.
+    const pr = /^\/internal\/pull-requests\/([a-z0-9-]+)\/(\d+)$/.exec(url.pathname);
+    if (pr) {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      const repo = findRepo(config, pr[1]!);
+      if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
+      return sendJson(res, 200, { state: await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2])) });
+    }
 
     const token = bearer(req);
     const claims = token ? verifySessionToken(token, signingKey) : undefined;
@@ -81,17 +93,19 @@ export function brokerServer(options: BrokerOptions): Server {
 
     if (url.pathname === "/session/result" && req.method === "POST") {
       const result = (await readJson(req)) as SessionResult;
-      const report: SessionResult & { prUrl?: string } = { outcome: result?.outcome, summary: String(result?.summary ?? "") };
+      const report: SessionResult & { prUrl?: string; prId?: number } = { outcome: result?.outcome, summary: String(result?.summary ?? "") };
       if (report.outcome === "pushed") {
         const repo = repoFor(claims);
         const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
         try {
-          report.prUrl = await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
+          const created = await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
             sourceBranch: goal.branch,
             targetBranch: repo.defaultBranch,
             title: goal.title,
             description: `${goal.description}\n\n---\n${report.summary}\n\nOpened by the Copilot factory (goal ${goal.id}, tier ${goal.tier}).`,
           });
+          report.prUrl = created.url;
+          report.prId = created.id;
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           log("pull request failed", { goalId: goal.id, reason });

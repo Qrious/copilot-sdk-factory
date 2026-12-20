@@ -53,6 +53,9 @@ const PROTECTED_WRITES: Array<[RegExp, string]> = [
   [/^\.git(\/|$)/, "git's own files are changed with git commands, not written directly"],
   [/^(azure-pipelines[^/]*\.ya?ml|\.azuredevops\/|\.pipelines\/|\.github\/workflows\/)/, "pipeline definitions are protected"],
   [/^openspec\/specs\//, "the main specs change only when a change is archived"],
+  // A session does not rewrite the instructions it is working under; a person
+  // (or a separate step a person approves) changes them.
+  [/^(AGENTS\.md|CLAUDE\.md|\.github\/copilot-instructions\.md|\.github\/instructions\/|\.github\/skills\/|\.github\/prompts\/|openspec\/config\.ya?ml)/i, "the agent's own instructions are changed by a person, not by the session that follows them"],
 ];
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, findRepo, parseConfig } from "./config.ts";
-import { signSessionToken, verifySessionToken } from "./token.ts";
+import { ConfigError, findRepo, parseConfig } from "../../../packages/shared/src/config.ts";
+import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
 const yaml = `
 azureDevOps:

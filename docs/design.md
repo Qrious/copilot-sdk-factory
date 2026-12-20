@@ -1,6 +1,6 @@
 # Copilot Factory: design
 
-Status: draft for review, 2026-12-19
+Status: draft for review, 2026-12-19; loop principles added 2026-12-20
 
 A local software factory that takes goals (mostly Azure DevOps PBIs, sometimes ad hoc)
 through Anthropic's AI-native SDLC stages, with GitHub Copilot doing the work in
@@ -107,6 +107,26 @@ work-item id, a child Task per repo, and one session per repo. The proposal is
 written once and copied; the delta specs, design and tasks are each repo's own.
 OpenSpec's stores (a shared spec repo with `references:`) would fit this better
 but are beta, so they are left for later.
+
+### The factory as a loop
+
+Besides Anthropic's playbook, the design follows the
+[principles of loop engineering](https://jonathannen.com/principles-of-loop-engineering/).
+The post is about loops that run, judge their own output and correct
+themselves. This factory holds a person at every gate and never merges, so not
+every principle applies as written. Here is where each one lands:
+
+| Principle | In this factory | Phase |
+|---|---|---|
+| Backpressure | Review is the slow end. No new session starts while `sessions.maxOpenPullRequests` draft PRs wait for a person; a merged or abandoned PR frees its place. With no automerge, review capacity *is* the factory's throughput, so this limit matters more here than in the post. | 1 |
+| Avoid cycles | One goal owns one change folder and one branch; no two sessions write the same branch. Two goals in one repo can still collide in code, so merge conflicts between open factory PRs are counted and pause intake for that repo past a threshold. | 1 (ownership), 2 (conflicts) |
+| Close the loop | The factory follows each PR to merged or abandoned, and writes back to the PBI. Telemetry ties each goal to what happened after merge: reverts, bugs linked to the PBI. | 1 (PR state), 2, 4 |
+| Give loops a purpose | One session does one stage of one goal in one repo. Review, docs and refactoring are separate sessions with their own prompts, not extra duties of the build session. | 2, 5 |
+| The codebase is the harness | The factory's skills, rules and prompts live in this repo (`skills/`), versioned by commit; repo context lives in each source repo's `AGENTS.md` and `openspec/config.yaml`. A correction made twice becomes a rule, not a fix. | 2, 3 |
+| A loop has to be able to subtract | A refactoring or cleanup goal is an ordinary goal; the harness is pruned too (rules and skills with no trigger or no effect in telemetry are removed). | 4, later |
+| Slow feedback makes a loop unstable | The session runs the repo's lint and build commands from a post-tool-use hook after each write, with messages written for the agent, so a mistake is fixed in the turn that made it, not at the PR. | 3 |
+| The loop cannot rewrite its own instructions | Sessions cannot edit `skills/`, the factory's rules or another stage's accepted artifacts (hard deny in the handler). Changes to instructions come from a person, or from a separate supervisor step that a person approves. The review session runs on a different model from the one that wrote the code. | 1 (deny), 3, 5 |
+| Stop triggers and a kill switch | Pause button on the board (start nothing; optionally stop running sessions), a stop button per goal, and a stop trigger: `sessions.pauseAfterFailures` failed sessions in a row pause the factory until a person resumes it. A pause survives a restart. | 1 |
 
 ## 3. Architecture
 
@@ -338,7 +358,7 @@ piece that would move if another one fits better.
 | S6 | Do OpenSpec's Copilot skills load and run headless through the SDK, and does `continue` stop cleanly after one artifact? | Drive each artifact from `openspec instructions` output with the factory's own prompt |
 | S5 | Is headless SDK use allowed by the Copilot licence in use and its organization's policy? | Stop and ask before building further |
 
-**Phase 1: walking skeleton.** Bootstrap, the fence, control plane, one ad hoc task end to end: session pod → branch → draft PR. Board is read-only.
+**Phase 1: walking skeleton.** Bootstrap, the fence, control plane, one ad hoc task end to end: session pod → branch → draft PR. The board shows goals and sessions; the only controls are the loop's own: pause and resume, stop a goal, and the backpressure and stop-trigger limits. PRs are followed to merged or abandoned. An end-to-end test (`e2e/run.sh`) runs the whole chain in k3s in Docker against a fake Azure DevOps, with a scripted agent in place of Copilot and without Sysbox.
 
 **Phase 2: tickets, the wizard and the OpenSpec flow.** Intake polling, repo routing, the wizard with the readiness check, the change state machine on `openspec status`, Plan/Design/Build gates in the UI, write-back to Azure DevOps.
 
@@ -362,4 +382,5 @@ piece that would move if another one fits better.
 - [The path to an AI-native SDLC: where and how to start](https://claude.com/resources/articles/the-path-to-an-ai-native-sdlc-where-and-how-to-start) (Anthropic, 2026-12-17)
 - [Copilot SDK repository](https://github.com/github/copilot-sdk) and [Working with hooks](https://docs.github.com/en/copilot/how-tos/copilot-sdk/use-copilot-sdk/working-with-hooks) (GitHub Docs)
 - [k3s and Sysbox](https://docs.k3s.io/blog/2025/09/27/k3s-sysbox) (k3s blog)
+- [Principles of loop engineering](https://jonathannen.com/principles-of-loop-engineering/) (jonathannen.com, 2026-12-14)
 - [OpenSpec](https://github.com/Fission-AI/OpenSpec) README and docs (commands, CLI, concepts, supported tools)

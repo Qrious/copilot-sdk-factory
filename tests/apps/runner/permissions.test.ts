@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decide, segments, type Policy } from "./permissions.ts";
+import { decide, segments, type Policy } from "../../../apps/runner/src/permissions.ts";
 
 const policy = (tier: Policy["tier"] = "routine"): Policy => ({
   workspace: "/work/repo",
@@ -74,6 +74,10 @@ test("files: the workspace and temp space only, minus protected and credential p
   assert.equal(write("/root/.bashrc"), "deny");
   assert.equal(write(".git/config"), "deny");
   assert.equal(write("azure-pipelines.yml"), "deny");
+  for (const instructions of ["AGENTS.md", ".github/copilot-instructions.md", ".github/skills/openspec-apply/SKILL.md", "openspec/config.yaml"]) {
+    assert.equal(write(instructions), "deny", instructions);
+  }
+  assert.equal(write("docs/AGENTS-guide.md"), "allow", "only the instruction files themselves");
   assert.equal(write(".azuredevops/pull_request_template.md"), "deny");
   assert.equal(write("openspec/specs/orders/spec.md"), "deny");
   assert.equal(write("openspec/changes/123-export/proposal.md"), "allow");

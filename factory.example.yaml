@@ -23,7 +23,9 @@ azureDevOps:
         test: npm test
 
 sessions:
-  maxConcurrent: 2
+  maxConcurrent: 2              # sessions running at once
+  maxOpenPullRequests: 5        # backpressure: no new session while this many draft PRs wait for review
+  pauseAfterFailures: 3         # stop trigger: pause the factory after this many failed sessions in a row
   model: auto
   timeoutMinutes: 45
   commitName: Copilot Factory   # who the session's commits are from

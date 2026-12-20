@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/*/src", "apps/api/src", "apps/broker/src", "apps/runner/src", "apps/egress/src"]
+  "include": ["packages/*/src", "apps/api/src", "apps/broker/src", "apps/runner/src", "apps/egress/src", "e2e", "tests"]
 }

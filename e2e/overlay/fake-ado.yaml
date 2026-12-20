@@ -1,0 +1,54 @@
+# The fake Azure DevOps (e2e/fake-ado/server.ts), run on the runner image,
+# which already has Node and git.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-fake-ado
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-ado
+  namespace: cf-fake-ado
+spec:
+  selector: { app.kubernetes.io/name: fake-ado }
+  ports:
+    - { port: 443, targetPort: 8443 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-ado
+  namespace: cf-fake-ado
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: fake-ado }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: fake-ado }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: fake-ado
+          image: copilot-factory/runner:dev
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/fake/server.ts"]
+          env:
+            - name: FAKE_PAT
+              valueFrom: { secretKeyRef: { name: fake-ado, key: pat } }
+            - { name: FAKE_ORG, value: e2e }
+            - { name: FAKE_REPOS, value: Source/orders-api }
+          ports:
+            - { containerPort: 8443 }
+          readinessProbe:
+            tcpSocket: { port: 8443 }
+            periodSeconds: 2
+          volumeMounts:
+            - { name: server, mountPath: /fake, readOnly: true }
+            - { name: tls, mountPath: /tls, readOnly: true }
+      volumes:
+        - name: server
+          configMap: { name: fake-ado-server }
+        - name: tls
+          secret: { secretName: fake-ado-tls }

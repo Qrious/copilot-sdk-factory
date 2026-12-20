@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { requireEnv, type SessionResult } from "@cf/shared";
 import { Broker } from "./broker.ts";
 import { git } from "./git.ts";
-import { runCopilot } from "./session.ts";
+import { runScripted } from "./scripted.ts";
 
 const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
@@ -26,7 +26,10 @@ async function run(): Promise<SessionResult> {
   await git(workspace, ["checkout", "-b", assignment.branch]);
   broker.event("runner.clone", `Cloned ${assignment.repoId} and created ${assignment.branch}`);
 
-  const outcome = await runCopilot(assignment, workspace, await broker.copilotToken(), broker);
+  // The scripted agent is the end-to-end test's stand-in for Copilot; see scripted.ts.
+  const outcome = process.env.FACTORY_AGENT === "scripted"
+    ? await runScripted(assignment, workspace, broker, brokerUrl)
+    : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker);
   if (outcome.timedOut) broker.event("runner.timeout", `Stopped after ${assignment.timeoutMinutes} minutes`);
 
   // Whatever the agent left uncommitted or unpushed still goes onto the branch,

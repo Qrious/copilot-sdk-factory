@@ -20,6 +20,14 @@ export interface FactoryConfig {
   };
   sessions: {
     maxConcurrent: number;
+    /**
+     * Backpressure: no new session starts while this many draft pull requests
+     * wait for a person. Review is the slow end of the loop; a full queue of
+     * pull requests is the signal to stop producing more.
+     */
+    maxOpenPullRequests: number;
+    /** Stop trigger: the factory pauses itself after this many failed sessions in a row. */
+    pauseAfterFailures: number;
     model: string;
     timeoutMinutes: number;
     /** Who the session's commits are from. */
@@ -82,12 +90,18 @@ export function parseConfig(text: string): FactoryConfig {
   const maxConcurrent = Number(sessions.maxConcurrent ?? 2);
   const timeoutMinutes = Number(sessions.timeoutMinutes ?? 45);
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) throw new ConfigError("sessions.maxConcurrent must be a whole number of at least 1");
+  const maxOpenPullRequests = Number(sessions.maxOpenPullRequests ?? 5);
+  const pauseAfterFailures = Number(sessions.pauseAfterFailures ?? 3);
+  if (!Number.isInteger(maxOpenPullRequests) || maxOpenPullRequests < 1) throw new ConfigError("sessions.maxOpenPullRequests must be a whole number of at least 1");
+  if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
 
   return {
     azureDevOps: { organization, tickets: { project: str(tickets.project, "azureDevOps.tickets.project") }, repos },
     sessions: {
       maxConcurrent,
+      maxOpenPullRequests,
+      pauseAfterFailures,
       timeoutMinutes,
       model: optStr(sessions.model, "sessions.model") ?? "auto",
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",

@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { connect as tlsConnect } from "node:tls";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { Allowlist } from "./allowlist.ts";
-import { answer, parseQuery } from "./dns.ts";
-import { readSni } from "./sni.ts";
+import { Allowlist } from "../../../apps/egress/src/allowlist.ts";
+import { answer, parseQuery } from "../../../apps/egress/src/dns.ts";
+import { readSni } from "../../../apps/egress/src/sni.ts";
 
 test("allowlist: exact names and wildcards", () => {
   const list = new Allowlist("api.github.com\n*.githubcopilot.com  # copilot\n\n# comment\n");

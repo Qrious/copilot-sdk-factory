@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { Goal, NewSessionEvent, SessionEvent } from "@cf/shared";
+import type { FactoryState, Goal, NewSessionEvent, SessionEvent } from "@cf/shared";
 
 export interface Store {
   init(): Promise<void>;
@@ -10,12 +10,23 @@ export interface Store {
   updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined>;
   addEvents(goalId: string, events: NewSessionEvent[]): Promise<SessionEvent[]>;
   listEvents(goalId: string, afterSeq?: number): Promise<SessionEvent[]>;
+  getState(): Promise<FactoryState>;
+  setState(state: FactoryState): Promise<void>;
 }
 
 /** For `npm run dev:api` and the tests. Nothing survives a restart. */
 export class MemoryStore implements Store {
   private goals = new Map<string, Goal>();
   private events = new Map<string, SessionEvent[]>();
+  private state: FactoryState = { paused: false };
+
+  async getState(): Promise<FactoryState> {
+    return { ...this.state };
+  }
+
+  async setState(state: FactoryState): Promise<void> {
+    this.state = { ...state };
+  }
 
   async init(): Promise<void> {}
 
@@ -76,7 +87,21 @@ export class PgStore implements Store {
         data jsonb,
         primary key (goal_id, seq)
       );
+      create table if not exists factory_state (
+        id integer primary key check (id = 1),
+        data jsonb not null
+      );
     `);
+  }
+
+  /** Kept in the database so a pause survives a restart of the API. */
+  async getState(): Promise<FactoryState> {
+    const result = await this.pool.query<{ data: FactoryState }>("select data from factory_state where id = 1");
+    return result.rows[0]?.data ?? { paused: false };
+  }
+
+  async setState(state: FactoryState): Promise<void> {
+    await this.pool.query("insert into factory_state (id, data) values (1, $1) on conflict (id) do update set data = excluded.data", [state]);
   }
 
   async createGoal(goal: Goal): Promise<void> {

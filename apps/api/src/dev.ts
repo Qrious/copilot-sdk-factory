@@ -1,5 +1,5 @@
-import type { Goal } from "@cf/shared";
-import type { Factory } from "./factory.ts";
+import type { Goal, PullRequestState } from "@cf/shared";
+import type { Factory, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
 
 /**
@@ -8,11 +8,12 @@ import type { Launcher, SessionState } from "./launcher.ts";
  * to show. Nothing it reports is real.
  */
 export class SimulatedLauncher implements Launcher {
-  private active = new Set<string>();
+  private active = new Map<string, NodeJS.Timeout[]>();
   factory?: Factory;
 
   async launch(goal: Goal): Promise<void> {
-    this.active.add(goal.id);
+    const timers: NodeJS.Timeout[] = [];
+    this.active.set(goal.id, timers);
     const steps: Array<[string, string]> = [
       ["runner.clone", `Cloned ${goal.repoId} (simulated)`],
       ["assistant.message", "Reading the code around the change before editing anything."],
@@ -23,17 +24,29 @@ export class SimulatedLauncher implements Launcher {
       ["runner.push", `Pushed ${goal.branch} (simulated)`],
     ];
     steps.forEach(([type, text], i) => {
-      setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1200);
+      timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1200));
     });
-    setTimeout(() => {
+    timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       void this.factory
-        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", prUrl: "https://example.invalid/simulated-pr" })
+        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", prUrl: "https://example.invalid/simulated-pr", prId: 1 })
         .catch(() => {});
-    }, (steps.length + 1) * 1200);
+    }, (steps.length + 1) * 1200));
+  }
+
+  async stop(goalId: string): Promise<void> {
+    for (const timer of this.active.get(goalId) ?? []) clearTimeout(timer);
+    this.active.delete(goalId);
   }
 
   async state(goalId: string): Promise<SessionState> {
     return this.active.has(goalId) ? "active" : "succeeded";
+  }
+}
+
+/** Calls a simulated pull request merged two minutes after it was opened, so the review queue drains. */
+export class SimulatedPullRequests implements PullRequestWatcher {
+  async state(goal: Goal): Promise<PullRequestState> {
+    return Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
   }
 }
