@@ -1,33 +1,67 @@
-# Copilot Factory
+# Copilot SDK Factory
 
-A local software factory: goals go in, GitHub Copilot works on them in sandboxed
-pods, draft pull requests come out in Azure DevOps. The design is in
-[docs/design.md](docs/design.md).
+A software factory that runs on one developer's machine. You give it a goal;
+GitHub Copilot works on it in a sandboxed Kubernetes pod; a draft pull request
+comes out in Azure DevOps. People review and merge. The factory never does.
 
-This is the **Phase 1 walking skeleton**: one ad hoc task, from the web app to a
-session pod, a pushed branch and a draft pull request, with the loop's own
-controls (backpressure on the review queue, a stop trigger, a pause button and
-a stop button per goal). Tickets, the goal wizard, the OpenSpec flow, the
-approval inbox and telemetry are later phases.
+It is built on the [GitHub Copilot SDK](https://github.com/github/copilot-sdk),
+which lets a program drive Copilot's agent and answer its permission requests
+in code. Everything around that is about keeping the agent fenced in and a
+person in charge:
 
-## What is here
+- **Sandboxed sessions.** Each session is a pod under [Sysbox](https://github.com/nestybox/sysbox) in k3s, with no inbound traffic and one way out: an egress gateway that only lets allowlisted host names through.
+- **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
+- **A permission handler.** Every tool call the agent makes is checked against rules (never, always, or depending on the goal's risk tier) and recorded.
+- **Loop controls.** A cap on draft pull requests waiting for review (backpressure), a stop trigger after repeated failures, and a pause button.
 
-| Path | What |
-|---|---|
-| `apps/api` | Web app host, goal state, and the loop that starts session pods |
-| `apps/broker` | The only holder of credentials: git proxy to Azure DevOps, the Azure Artifacts feed proxy, pull requests, the sessions' endpoints |
-| `apps/runner` | The session image (git, Node, the .NET SDK): clones through the broker, runs Copilot through its SDK with a permission handler, pushes |
-| `apps/egress` | The sessions' only way out: answers DNS for allowlisted names and forwards TLS by host name |
-| `apps/web` | The board |
-| `packages/shared` | Types, `factory.yaml` loader, session tokens |
-| `deploy/` | Namespaces, network policies, quota, admission policy, the services |
-| `bootstrap/` | WSL2 setup (k3s, Sysbox), image build, deploy, port-forward |
-| `e2e/` | The end-to-end test: k3s in Docker, a fake Azure DevOps, a scripted agent ([e2e/README.md](e2e/README.md)) |
-| `tests/` | Unit tests, mirroring the source paths |
+The design follows Anthropic's AI-native SDLC stages and the principles of
+loop engineering, with [OpenSpec](https://github.com/Fission-AI/OpenSpec) as the
+planned artifact flow. Read [docs/design.md](docs/design.md) for the whole picture.
 
-## Try the board without a cluster
+> **Status: Phase 1 of 5, not yet run against real services.** One ad hoc task
+> goes from the web app to a draft pull request, and an end-to-end test proves
+> the chain on a laptop against a fake Azure DevOps with a scripted agent. A real
+> Copilot session, real Azure DevOps and Sysbox on WSL2 are the open spikes. See
+> [Status](#status).
 
-Needs Node 24.
+## How it works
+
+```
+Browser (localhost:8080)
+   │
+   ▼
+cf-control ─────────────────────────────────────────────────────────────────
+   api + web app    goals, the board, starts one session Job per goal
+   broker           holds the PAT and Copilot token; git proxy, PRs, feed proxy
+   postgres         goals, events, factory state
+   │ starts
+   ▼
+cf-sessions ────────────────────────────────────────────────────────────────
+   session pod      runner + Copilot runtime + the repo; Sysbox, no inbound
+   │ only to ──► broker (git, results, events)
+   │ only to ──► egress gateway
+   ▼
+cf-egress ──────────────────────────────────────────────────────────────────
+   egress gateway   DNS + TLS by host name: allowlisted names go out,
+                    Azure Artifacts hosts go to the broker's feed proxy,
+                    everything else is refused
+```
+
+One goal runs like this: the API queues it and, when there is room, starts a
+session Job. The runner in the pod asks the broker for its assignment, clones
+through the broker's git proxy, and runs Copilot with the permission handler.
+When the session ends it commits what is left, pushes its branch, and reports.
+The broker then opens a draft pull request, and the API follows that pull
+request until someone merges or abandons it.
+
+## Getting started
+
+You need Node 24. Pick how far you want to go.
+
+### 1. The board, with a simulated session (one minute)
+
+No cluster, no Copilot, no Azure DevOps. A simulated session plays back made-up
+events so you can see the board work.
 
 ```bash
 npm install
@@ -41,98 +75,140 @@ npm run build:web
 npm run dev:api
 ```
 
-Open http://localhost:8080 and start an ad hoc task (if 8080 is taken: `PORT=8090 INTERNAL_PORT=8091 npm run dev:api`). In this mode there is no
-cluster, no Copilot and no Azure DevOps: a simulated session plays back made-up
-events and a made-up pull request link, so the board has something to show.
+Open http://localhost:8080 and start an ad hoc task. If port 8080 is taken, run
+`PORT=8090 INTERNAL_PORT=8091 npm run dev:api` instead.
 
-```bash
-npm test
-```
+### 2. The whole chain on your laptop (about ten minutes)
 
-The end-to-end test needs Docker, kubectl and openssl (five to ten minutes, most of it the image builds):
+Needs Docker, kubectl and openssl. This starts k3s in a Docker container,
+deploys the factory, a fake Azure DevOps and a scripted agent in place of
+Copilot, runs two tasks end to end and checks the fence from inside the
+session pod. It deletes the cluster when done (`KEEP=1` keeps it).
 
 ```bash
 npm run e2e
 ```
 
-```bash
-npm run typecheck
-```
+[e2e/README.md](e2e/README.md) lists what it checks and what it cannot.
 
-## Run it for real (Windows + WSL2)
+### 3. For real (Windows + WSL2)
 
-Everything below runs inside your WSL2 Ubuntu distribution.
+Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 
-1. `cp factory.example.yaml factory.yaml` and fill in your organization and repositories.
+1. `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds.
 2. `bootstrap/wsl-setup.sh` installs k3s and Sysbox and runs a Sysbox test pod.
 3. `bootstrap/build-images.sh` builds the two images and loads them into k3s.
 4. `bootstrap/deploy.sh` asks for the two credentials and applies the factory.
 5. `bootstrap/open.sh`, then open http://localhost:8080 in Windows.
 
-The credentials, typed into `deploy.sh` and stored only as a Kubernetes Secret
-that the broker reads:
+The two credentials, typed into `deploy.sh` and stored only as a Kubernetes
+Secret that the broker reads:
 
-- **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read).
-- **A GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
+- An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read).
+- A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
 
-Session pods get neither. They get a token of their own that works only at the
-broker, only for their one repository, and only for the length of the session.
+## Configuration
 
-## What has and has not been run
-
-Run here (macOS, Docker Desktop): type checks, the unit tests, the web app
-against the simulated session, and the end-to-end test. The end-to-end test
-builds both images on the default Debian base, deploys `deploy/` to k3s
-(1.36.5) in a Docker container, and runs two tasks through it. Each runs in a
-session pod (with `hostUsers: false`), clones and pushes through the broker's
-git proxy to a fake Azure DevOps, and ends in a draft pull request. From inside
-the pod, the network policies and the egress gateway let the broker and
-allowlisted names through and refuse everything else (unlisted names,
-cluster names, the Kubernetes API, public addresses directly). The review
-queue limit, following a PR to merged, and pause and stop also hold. In the
-same session, `dotnet run` restores a package from a private feed (through the
-feed proxy) and one from nuget.org, then builds and runs the app.
-[e2e/README.md](e2e/README.md) has the details.
-
-**Not run anywhere yet**, because it needs the Windows machine and real
-credentials. Expect to fix things here:
-
-- `bootstrap/wsl-setup.sh`. Sysbox under k3s on the WSL2 kernel is spike S1. The recipe is the one k3s and Sysbox document for Ubuntu servers. The end-to-end test runs without Sysbox.
-- A real Copilot session in a pod (spike S2): whether the token type you have is accepted, which hosts the runtime calls (the allowlist in `apps/egress/allowlist.txt` is a first guess), and whether your organization's Copilot policy lets a program approve tool calls. If it does not, the handler denies them and says so in the session stream. One data point so far: with a dummy token, the runtime reached `api.github.com` through the gateway and was refused there with "Bad credentials", so that host at least is right.
-- The git proxy and pull request creation against real Azure DevOps (spike S3). The fake one speaks the same paths and the same smart HTTP protocol (through `git http-backend`), but it is not Azure DevOps.
-- Anything behind a corporate proxy or TLS inspection (spike S4): the gateway connects straight out on 443.
-
-## Private feeds
-
-Sessions restore NuGet packages from nuget.org through the egress gateway, and
-from your Azure Artifacts feeds through the broker. A session never holds the
-PAT:
-
-1. The repo's `nuget.config` names a feed as usual, for example `https://pkgs.dev.azure.com/<org>/<project>/_packaging/<feed>/nuget/v3/index.json`.
-2. The egress gateway sends connections for `pkgs.dev.azure.com` and `<org>.pkgs.visualstudio.com` to the broker's feed proxy, not to the internet.
-3. The proxy answers with a certificate from the factory's own certificate authority. `deploy.sh` makes it (`bootstrap/feed-proxy-cert.sh`); the authority is valid for those two host names only, and its key is deleted right after. Session pods trust it.
-4. For a GET or HEAD of a feed listed in `factory.yaml`, the proxy adds the PAT and forwards the request. Anything else gets a 403 or 405 that says why.
-
-List the feeds in `factory.yaml`:
+One file, `factory.yaml` ([example](factory.example.yaml)):
 
 ```yaml
 azureDevOps:
-  feeds:
-    - { project: Source Project A, name: shared-packages }   # a project feed
-    - { name: org-packages }                                  # an organization feed
+  organization: https://dev.azure.com/your-org
+  tickets: { project: Tickets }
+  feeds:                                   # Azure Artifacts feeds sessions may restore from
+    - { project: Source Project A, name: shared-packages }
+  repos:
+    - id: orders-api                       # the factory's own short name
+      project: Source Project A
+      repository: orders-api
+      commands: { build: dotnet build, test: dotnet test }
+      tier: { default: routine, critical: ["**/Auth/**"] }
+sessions:
+  maxConcurrent: 2                         # sessions at once
+  maxOpenPullRequests: 5                   # backpressure: draft PRs waiting for review
+  pauseAfterFailures: 3                    # stop trigger
+  timeoutMinutes: 45
 ```
 
-The PAT needs Packaging (read). New certificates: `bootstrap/deploy.sh --rotate-feed-cert`.
+**Tiers** decide what the agent may do beyond the rules. `exploration` allows
+any command inside the workspace. `routine` and `critical` allow git, package
+restore, read-only commands and the repository's declared commands, and refuse
+the rest. Phase 3 adds asking a person.
 
-## Known limits of Phase 1
+**Egress** is set in [apps/egress/allowlist.txt](apps/egress/allowlist.txt):
+the Copilot hosts, npm, nuget.org, and Azure Artifacts' download storage.
 
-- The runner image has git, Node 24 and the .NET 10 SDK. For an older SDK next to it, build with `--build-arg DOTNET_CHANNELS="8.0 10.0"`; a repo's `global.json` picks among them. For other toolchains, build your own `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
-- Restore from Azure Artifacts works for the feeds listed under `azureDevOps.feeds` in `factory.yaml`, through the broker's feed proxy, with the repo's own `nuget.config` (see [Private feeds](#private-feeds)). It has been run against the fake Azure DevOps only. A `nuget.config` that names a feed by its GUID instead of its name is refused until that form is listed too. npm feeds on Azure Artifacts go the same way but have not been tried.
+## Security model
+
+The pod, its network policies and the egress gateway are the boundary. The
+permission handler is not: it keeps the work sensible and the record complete,
+but a shell command can be written in more ways than its rules can read.
+
+- Session pods run under Sysbox in their own user namespace (an admission policy enforces both), accept no connections, and can reach only the broker and the gateway.
+- The gateway is the pods' only name server. It answers allowlisted names with its own address and forwards TLS by the name in the handshake. Names that resolve to private addresses are refused.
+- No Azure DevOps credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push.
+- Private feeds go through the broker's feed proxy, without changing a repository's `nuget.config`. The gateway hands `pkgs.dev.azure.com` connections to the broker, which presents a certificate from the factory's own authority (name-constrained to the Azure Artifacts hosts, key deleted after signing), allows only reads of listed feeds, and adds the PAT.
+- Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
+- The web app has no login. It is bound to 127.0.0.1 and refuses cross-site requests and unknown host names. Do not expose it another way.
+
+## Status
+
+The design has five phases ([docs/design.md](docs/design.md#10-phases)).
+Phase 1, the walking skeleton, is built:
+
+- One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
+- The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
+- The first three rungs of the permission handler: hard deny, rule allow, tier.
+- Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
+- A session image with git, Node 24 and the .NET 10 SDK.
+
+**Verified** on macOS with Docker Desktop, by the end-to-end test. Session pods
+clone and push through the broker and end in draft pull requests. From inside a
+pod, the broker and allowlisted names are reachable; unlisted names, cluster
+names, the Kubernetes API and public addresses are not. `dotnet run` restores
+from a private feed and from nuget.org, builds and runs. Backpressure, pull
+request follow-up, and pause and stop all hold.
+
+**Not verified yet** (the Phase 0 spikes, which need a Windows machine and real
+credentials):
+
+| Spike | Question |
+|---|---|
+| S1 | Does Sysbox run under k3s on the WSL2 kernel? (The end-to-end test runs without Sysbox.) |
+| S2 | Does a real Copilot session run headless in a pod? Which hosts does it need, and does the organization's policy let a program approve tool calls? |
+| S3 | Git, pull requests and feeds against real Azure DevOps, including the host package downloads redirect to. |
+| S4 | Does it work behind a corporate proxy or TLS inspection? The gateway connects straight out today. |
+
+**Known limits of Phase 1:**
+
 - The Copilot token is handed to the session as it is, not exchanged for a short-lived one.
-- Only the first three rungs of the permission ladder exist (hard deny, rule allow, tier). There is no inbox, so in the routine and critical tiers a command outside the rules is denied, not asked.
-- The pull request is not yet linked to a work item.
-- Backpressure counts the factory's own open pull requests only. It learns a PR was merged or abandoned by asking Azure DevOps once a minute.
-- The web app has no login. `open.sh` binds it to 127.0.0.1 for that reason; do not expose it another way.
+- There is no inbox yet, so in the routine and critical tiers a command outside the rules is denied, not asked.
+- Pull requests are not yet linked to work items, and there is no ticket intake.
+- A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
+- For an older .NET SDK next to 10, build the runner with `--build-arg DOTNET_CHANNELS="8.0 10.0"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `apps/api` | Web app host, goal state, and the loop that starts session pods |
+| `apps/broker` | The only holder of credentials: git proxy, feed proxy, pull requests, the sessions' endpoints |
+| `apps/runner` | The session image: clones through the broker, runs Copilot with the permission handler, pushes |
+| `apps/egress` | The egress gateway and its allowlist |
+| `apps/web` | The board (React) |
+| `packages/shared` | Types, the `factory.yaml` loader, session tokens |
+| `deploy/` | Kubernetes manifests (kustomize) |
+| `bootstrap/` | WSL2 setup, image build, deploy, port-forward, certificates |
+| `e2e/` | The end-to-end test |
+| `tests/` | Unit tests, mirroring the source paths |
+| `docs/design.md` | The design |
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request, run
+`npm run typecheck` and `npm test`, and `npm run e2e` if you changed anything
+the sessions, broker, gateway or manifests touch. [AGENTS.md](AGENTS.md) has
+the conventions; it is written for AI coding agents but works for people too.
 
 ## Licence
 

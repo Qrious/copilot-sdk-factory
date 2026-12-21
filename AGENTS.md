@@ -1,0 +1,147 @@
+# AGENTS.md
+
+Instructions for AI coding agents (and people) working on this repository.
+Read this first, then [README.md](README.md) for what the project is and
+[docs/design.md](docs/design.md) for why it is shaped this way.
+
+## The project in one paragraph
+
+A local software factory: a person starts a goal on a web board, the API
+starts a Kubernetes Job for it, a runner in that pod drives GitHub Copilot
+through the Copilot SDK against a clone of one Azure DevOps repository, and the
+result is a pushed branch and a draft pull request. The session pod is fenced
+in: it can talk only to the **broker** (which holds every credential) and the
+**egress gateway** (which lets out only allowlisted host names). Phase 1 of 5
+is built; later phases (ticket intake, OpenSpec flow, inbox, telemetry,
+review) are described in the design, section 10.
+
+## First steps
+
+Needs Node 24 (it runs TypeScript directly; there is no build step for the
+services).
+
+```bash
+npm install
+```
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm test
+```
+
+All three should pass before you change anything. To see the app, run
+`npm run build:web` and then `npm run dev:api`, and open http://localhost:8080
+(a simulated session stands in for the cluster).
+
+## Commands
+
+| Command | What it does | When to run it |
+|---|---|---|
+| `npm run typecheck` | `tsc` over the services, tests and e2e, then the web app | After every change |
+| `npm test` | Unit tests (`node --test`), about a second | After every change |
+| `npm run build:web` | Builds the board into `apps/web/dist` | Before `dev:api`, after web changes |
+| `npm run dev:api` | API and board with a simulated session, no cluster | To look at the board |
+| `npm run e2e` | k3s in Docker, the real manifests, a fake Azure DevOps, a scripted agent; five to ten minutes | After changing the runner, broker, gateway, API launcher or anything in `deploy/` |
+| `kubectl kustomize deploy` | Renders the manifests | After changing `deploy/` |
+
+`e2e/run.sh` options: `KEEP=1` keeps the cluster (it prints the KUBECONFIG),
+and `SKIP_BUILD=1` reuses the images already built. With `SKIP_BUILD=1` the
+pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
+
+## Layout
+
+| Path | What lives there |
+|---|---|
+| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres), `dev.ts` (the simulated session) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `ado.ts` (Azure DevOps REST calls) |
+| `apps/runner/src` | `main.ts` (clone, run, commit, push, report), `session.ts` (Copilot SDK and the permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
+| `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
+| `apps/web/src` | The board: `App.tsx`, `api.ts`, `styles.css` |
+| `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), session tokens, HTTP helpers |
+| `deploy/` | Kustomize manifests: namespaces, fence (runtime class, admission policy, quota, RBAC), network policies, the services |
+| `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
+| `e2e/` | `run.sh`, `check.ts`, `overlay/`, `fake-ado/server.ts`, `factory.yaml` |
+| `tests/` | Unit tests, mirroring the source path: `tests/apps/broker/feedProxy.test.ts` tests `apps/broker/src/feedProxy.ts` |
+
+## Conventions
+
+**TypeScript, run directly by Node.** Node strips the types at run time, so
+only erasable syntax is allowed (`erasableSyntaxOnly` is on): no `enum`, no
+`namespace`, no constructor parameter properties. Import local files with
+their `.ts` extension. ES modules throughout. Shared code is imported as
+`@cf/shared` (an npm workspace).
+
+**Few dependencies.** The services depend on `pg`, `yaml` and the Copilot SDK
+and use Node's built-ins for everything else (HTTP, TLS, DNS, child
+processes). Do not add a dependency for something Node does.
+
+**Tests** go in `tests/`, mirroring the source path, never next to the source.
+They use `node:test` and `node:assert/strict`. Keep logic testable by
+extracting pure functions, as with `sessionJob`, `feedTarget`,
+`gitUpstreamPath` and `decide`. Name each test after the behaviour it checks.
+
+**Configuration** is `factory.yaml`, parsed and validated in
+`packages/shared/src/config.ts`. A new setting gets a default, a validation
+error that names the key, a line in `factory.example.yaml`, and a test.
+
+**Errors** that reach a person say what happened and what to do, in plain
+words. Throw `HttpError(status, message)` in request handlers.
+
+**Prose** (docs, comments, user-facing text): plain and specific. No em
+dashes. Say what was verified and what was not; the README's Status section
+must stay true.
+
+**Public repository.** Do not commit credentials, internal host names, IP
+addresses, people's details or anything about a particular organization's
+infrastructure, including in examples and test data. Use `example`,
+`contoso`, `your-org` or `.invalid` names.
+
+## Invariants: do not break these
+
+These are the reason the project exists. A change that weakens one needs a
+design discussion first, not a pull request.
+
+1. **No Azure DevOps credential in a session pod.** The PAT lives only in the broker (`cf-credentials`). Sessions authenticate to the broker with a session token (`packages/shared/src/token.ts`).
+2. **A session reaches only its own repository**, and only git fetch and push (`gitUpstreamPath`).
+3. **The feed proxy forwards only GET and HEAD for feeds listed in `factory.yaml`**, and passes redirects back instead of following them, so the PAT never goes to another host.
+4. **Session pods talk only to the broker and the egress gateway** (`deploy/networkpolicies.yaml`), run under Sysbox with `hostUsers: false` (`deploy/fence.yaml`), and use the gateway as their only name server (`launcher.ts`).
+5. **The gateway refuses names that resolve to private addresses**, and a host is added to `apps/egress/allowlist.txt` only with a comment saying why it is needed.
+6. **The factory never merges, approves or deploys.** It opens draft pull requests.
+7. **The permission handler is not the security boundary.** Do not weaken the fence because a rule "already blocks it". Do add rules, with tests, when the agent keeps doing something unhelpful.
+8. **The agent cannot change the instructions it works under**: writes to `AGENTS.md`, Copilot instructions, `.github/skills/`, `openspec/config.yaml`, pipelines and `openspec/specs/` are hard-denied in source repositories (`PROTECTED_WRITES` in `permissions.ts`).
+9. **The session token never reaches the UI.** The runner scrubs it from error messages.
+
+## Where to make common changes
+
+| To... | Change | And also |
+|---|---|---|
+| Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
+| Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
+| Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |
+| Let sessions reach a new host | `apps/egress/allowlist.txt`, with a comment | Run `npm run e2e` |
+| Add a broker endpoint for sessions | `apps/broker/src/server.ts` | `apps/runner/src/broker.ts`, `tests/apps/broker/broker.test.ts` |
+| Change the session pod | `sessionJob` in `apps/api/src/launcher.ts` | The "session job is fenced" test, `npm run e2e` |
+| Change a manifest | `deploy/` | `kubectl kustomize deploy`, and `e2e/overlay/` if a patch targets it |
+| Add a tool to the session image | `Dockerfile.runner` | Rebuild, then `npm run e2e` |
+| Test something end to end | `e2e/check.ts`, or a probe in `apps/runner/src/scripted.ts` | `e2e/README.md` |
+
+## Gotchas
+
+- **Fixed cluster addresses.** The gateway is `10.43.0.53` and the broker `10.43.0.54` (k3s's default service range). They appear in `deploy/`, so keep them in step.
+- **No Sysbox in the e2e test.** Docker Desktop's VM has none, so `e2e/overlay` drops the admission policy and runs pods under the default runtime. Something that depends on Sysbox cannot be proven there.
+- **The e2e fake is not Azure DevOps.** It speaks the same paths and protocols, but it is a stand-in. Do not tune behaviour to the fake.
+- **.NET in the session image** runs as the unprivileged `node` user. The image records workload state at build time; without that, every build warns "An issue was encountered verifying workloads".
+- **Trust for the feed proxy** reaches the agent's tools through environment variables the runner sets (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`). A tool that ignores both will not trust the proxy.
+- **The board talks to the API with JSON only** and from the same origin; the API refuses other content types and cross-site requests on purpose.
+- **Postgres stores goals as JSON documents.** Add a field to `Goal` freely; there is no migration step until Phase 4.
+
+## Before you open a pull request
+
+1. `npm run typecheck` and `npm test` pass.
+2. `npm run e2e` passes if you touched the runner, broker, gateway, launcher or `deploy/`.
+3. New behaviour has a test in `tests/`.
+4. The README's Status section and `docs/design.md` still describe what is true.
+5. The pull request says what you checked, and what you could not.
