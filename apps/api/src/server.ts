@@ -163,6 +163,8 @@ function serveStatic(res: ServerResponse, webDir: string | undefined, path: stri
 /** What the broker calls on behalf of session pods. Not reachable from the browser or from session pods. */
 export function internalServer(factory: Factory, store: Store, internalKey: string, catalog?: Catalog): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // The kubelet's readiness check: says nothing but that the process answers.
+    if (req.url === "/healthz" && req.method === "GET") return sendJson(res, 200, { ok: true });
     if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
     const url = new URL(req.url ?? "/", "http://localhost");
     // Skills and MCP servers for a repository, MCP headers included: for the broker only.
@@ -180,7 +182,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
       const events = body.events.slice(0, 200).map(cleanEvent);
       // The broker's own notes about a goal carry no session; a pod's events carry the number from its token.
       if ((body as { session?: unknown }).session === undefined) await factory.record(goalId, events);
-      else await factory.recordFrom(goalId, Number((body as { session?: unknown }).session), events);
+      else await factory.recordFrom(goalId, Number((body as { session?: unknown }).session), events.map((event) => podEvent(event)));
       return sendJson(res, 200, { ok: true });
     }
     // The broker says which session a report is from (from its token) and, for a review, what it found out about the change itself.
@@ -191,16 +193,32 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (match[2] === "/review" && req.method === "POST") {
       const body = (await readJson(req)) as { session?: unknown; verified?: unknown } | undefined;
       const seen = (typeof body?.verified === "object" && body.verified !== null ? body.verified : { problem: "the broker sent nothing" }) as Record<string, unknown>;
-      const verified: VerifiedChange = {
-        ...(typeof seen.head === "string" ? { head: seen.head.slice(0, 64) } : {}),
-        ...(Array.isArray(seen.files) ? { files: seen.files.filter((path): path is string => typeof path === "string").slice(0, 5000) } : {}),
-        ...(typeof seen.problem === "string" ? { problem: seen.problem.slice(0, 300) } : {}),
-      };
+      // From the broker, which is trusted: only the shape is looked at.
+      const verified: VerifiedChange = typeof seen.problem === "string" || typeof seen.head !== "string" || !Array.isArray(seen.files)
+        ? { problem: typeof seen.problem === "string" ? seen.problem.slice(0, 300) : "the broker sent no commit" }
+        : (seen as VerifiedChange);
       return sendJson(res, 200, await factory.finishReview(goalId, body, Number(body?.session), verified));
     }
     throw new HttpError(405, "Method not allowed");
   }
   return createServer((req, res) => void handle(req, res).catch((error) => sendError(res, error)));
+}
+
+/** What a session pod reports about itself: its runner, its probes, the model, its tools, the permission decisions, the SDK session. */
+const POD_EVENTS = /^((runner|probe|assistant|tool|permission|session)\.[a-z0-9_.-]{1,60}|review\.(start|second))$/;
+/** How far a pod's clock may be from this one before its time is not used. */
+const CLOCK_SLACK_MS = 5 * 60_000;
+
+/**
+ * An event from a pod, kept to the kinds a pod has to tell. What a person
+ * said, what the factory decided and how a review ended are written by the
+ * control side only: a pod that sends one of those gets it filed as its own
+ * remark, under a name that means nothing to the board or to the next session.
+ */
+export function podEvent(event: NewSessionEvent, now = Date.now()): NewSessionEvent {
+  const known = POD_EVENTS.test(event.type);
+  const at = Math.abs(Date.parse(event.at) - now) <= CLOCK_SLACK_MS ? event.at : new Date(now).toISOString();
+  return known ? { ...event, at } : { at, type: "runner.other", text: `${event.type}: ${event.text}`.slice(0, 4000) };
 }
 
 /** Events come from inside a session pod, so nothing about them is trusted. */

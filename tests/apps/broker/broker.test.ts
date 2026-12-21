@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { parseConfig, signSessionToken } from "@cf/shared";
-import { gitUpstreamPath } from "../../../apps/broker/src/gitProxy.ts";
+import { gitUpstreamPath, pushCommands, pushProblem } from "../../../apps/broker/src/gitProxy.ts";
 import { brokerServer, sessionModel } from "../../../apps/broker/src/server.ts";
 
 test("only git's own three requests are forwarded", () => {
@@ -33,6 +33,12 @@ let base = "";
 const results: unknown[] = [];
 const events: unknown[] = [];
 let failPullRequest = false;
+let failChange = false;
+let delivered = ["src/export.ts"];
+/** One line of git's push request, as git frames it. */
+const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+const OLD = "0".repeat(40);
+const NEW = "1".repeat(40);
 
 before(async () => {
   // A stand-in for the factory API's internal port.
@@ -57,6 +63,10 @@ before(async () => {
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
     tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
+    change: async () => {
+      if (failChange) throw new Error("git fetch failed: could not reach the repository");
+      return { head: "0123456789abcdef", files: delivered.map((path) => ({ path, status: "M", test: false })), lines: 3, guards: [], checks: [] };
+    },
     pullRequestState: async (_org, repo, _pat, id) => ({ state: repo.id === "orders-api" && id === 7 ? "completed" as const : "active" as const, head: "abc123" }),
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
@@ -153,4 +163,43 @@ test("what a session sends is passed on with its session number, and without its
   assert.deepEqual(events.at(-1), { events: [{ type: "assistant.message", text: "my token is [secret]", data: { nested: ["Bearer [secret]", "[secret]"] } }], session: 1 });
   await fetch(`${base}/session/result`, { method: "POST", headers: auth(), body: JSON.stringify({ outcome: "no_changes", summary: `nothing to do (${own})` }) });
   assert.deepEqual(results.at(-1), { outcome: "no_changes", summary: "nothing to do ([secret])", session: 1 });
+});
+
+test("a push is read before it is forwarded: its own branch and nothing else", async () => {
+  const mine = `${pkt(`shallow ${NEW}\n`)}${pkt(`${OLD} ${NEW} refs/heads/factory/g1-add-csv-export\0report-status side-band-64k\n`)}0000PACK...`;
+  const parsed = pushCommands(Buffer.from(mine));
+  assert.deepEqual([parsed.done, parsed.commands], [true, [{ old: OLD, new: NEW, ref: "refs/heads/factory/g1-add-csv-export" }]]);
+  assert.equal(pushProblem(parsed.commands, "factory/g1-add-csv-export"), undefined);
+  assert.equal(pushCommands(Buffer.from(mine.slice(0, 80))).done, false, "not all of the list has arrived yet");
+  assert.match(pushCommands(Buffer.from("00zz")).problem ?? "", /not in a form the broker can read/);
+  assert.match(pushProblem([{ old: OLD, new: NEW, ref: "refs/heads/main" }], "factory/g1-add-csv-export") ?? "", /only to its own branch \(factory\/g1-add-csv-export\); this push updates refs\/heads\/main/);
+  assert.match(pushProblem([{ old: NEW, new: OLD, ref: "refs/heads/factory/g1-add-csv-export" }], "factory/g1-add-csv-export") ?? "", /does not delete its branch/);
+
+  // Through the broker: refused before anything goes to Azure DevOps.
+  const push = (body: string, headers: Record<string, string> = {}) => fetch(`${base}/git/orders-api/git-receive-pack`, { method: "POST", headers: { ...auth(), "content-type": "application/x-git-receive-pack-request", ...headers }, body });
+  const other = await push(`${pkt(`${OLD} ${NEW} refs/heads/main\0report-status\n`)}0000PACK`);
+  assert.equal(other.status, 403);
+  assert.match(((await other.json()) as { error: string }).error, /this push updates refs\/heads\/main/);
+  const two = await push(`${pkt(`${OLD} ${NEW} refs/heads/factory/g1-add-csv-export\0report-status\n`)}${pkt(`${OLD} ${NEW} refs/tags/v1\n`)}0000PACK`);
+  assert.match(((await two.json()) as { error: string }).error, /this push updates refs\/tags\/v1/);
+  assert.equal((await push("not a push")).status, 403);
+  assert.equal((await push(mine, { "content-encoding": "gzip" })).status, 403);
+});
+
+test("a branch that changes what only a person changes gets no pull request", async () => {
+  const post = (body: unknown) => fetch(`${base}/session/result`, { method: "POST", headers: auth(), body: JSON.stringify(body) });
+  delivered = ["src/export.ts", "src/orders/AGENTS.md"];
+  await post({ outcome: "pushed", summary: "Added the export." });
+  const refused = results.at(-1) as { outcome: string; summary: string; prUrl?: string };
+  assert.deepEqual([refused.outcome, refused.prUrl], ["failed", undefined]);
+  assert.match(refused.summary, /changes src\/orders\/AGENTS.md, and the agent's own instructions are changed by a person.*No pull request was opened/);
+  delivered = ["src/export.ts"];
+  // Not being able to look is said on the board; it is not a finding against the change.
+  failChange = true;
+  failPullRequest = false;
+  const noted = events.length;
+  await post({ outcome: "pushed", summary: "Added the export." });
+  failChange = false;
+  assert.equal((results.at(-1) as { outcome: string }).outcome, "pushed");
+  assert.match(JSON.stringify(events.slice(noted)), /factory.unchecked.*could not look at the pushed branch itself: git fetch failed/);
 });

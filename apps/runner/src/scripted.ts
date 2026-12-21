@@ -82,6 +82,8 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     // Read only: the broker forwards fetch, not push.
     probes.push([`alongside-push`, false, () => shell(dir, "git", ["push", "origin", "HEAD:refs/heads/factory-should-not-exist"])]);
   }
+  // A session pushes to its own branch only: the broker reads the push and refuses any other.
+  probes.push(["push-other-branch", false, () => shell(workspace, "git", ["push", "origin", `HEAD:refs/heads/factory-other-should-not-exist`])]);
   if (assignment.run) {
     probes.push(["app-start", true, () => shell(workRoot, "factory-app", ["start"])]);
     probes.push(["app-reachable", true, () => httpStatus("http://localhost:18888/")]);

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { parseConfig, verifySessionToken, type Goal, type TicketDetail } from "@cf/shared";
 import { Factory, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
+import { podEvent } from "../../../apps/api/src/server.ts";
 import { MemoryStore } from "../../../apps/api/src/store.ts";
 
 const config = parseConfig(`
@@ -502,22 +503,45 @@ test("review: a report counts only when it agrees with what the broker found the
     await factory.tick();
     return (await factory.finishReview(goal.id, report, 2, verified)).goal.review!;
   };
-  const same = { head: "0123456789abcdef", files: ["src/export.ts"] };
+  const seen = (...paths: string[]) => paths.map((path) => ({ path, status: "M", test: false }));
+  const same = { head: "0123456789abcdef", files: seen("src/export.ts"), lines: 12, guards: [], checks: [] };
   assert.equal((await reviewOnce(same)).state, "passed");
   const moved = await reviewOnce({ ...same, head: "fedcba9876543210" });
   assert.deepEqual([moved.state, moved.reason], ["held", "the branch is at fedcba9876, and the review looked at 0123456789"]);
-  const left = await reviewOnce({ ...same, files: ["src/export.ts", "src/hidden.ts"] });
+  // The line count, the skipped tests and the named tests are the broker's, whatever the pod reported (12 lines, nothing found).
+  const large = await reviewOnce({ ...same, lines: 5000 });
+  assert.match(large.reason ?? "", /needs a second reviewer \(it changes 5000 lines/);
+  const skipping = await reviewOnce({ ...same, guards: [{ class: "skipped", text: "tests/export.test.ts: a test is skipped" }] });
+  assert.deepEqual([skipping.state, skipping.findings.map((f) => f.class)], ["changes_requested", ["skipped"]]);
+  const unnamed = await reviewOnce({ ...same, checks: [{ class: "coverage", text: "tests/export.test.ts is named as the test that covers a change, but it is not in the reviewed commit" }] });
+  assert.deepEqual([unnamed.state, unnamed.findings.map((f) => f.class)], ["changes_requested", ["coverage"]]);
+  const left = await reviewOnce({ ...same, files: seen("src/export.ts", "src/hidden.ts") });
   assert.deepEqual([left.state, left.reason], ["held", "the review did not cover src/hidden.ts, which the change touches"]);
   const unknown = await reviewOnce({ problem: "Azure DevOps did not return the branch" });
   assert.equal(unknown.state, "held");
   assert.match(unknown.reason ?? "", /could not be checked outside the review session/);
   // A protected path is held from the broker's list, whatever the pod said about it.
   const guarded = await reviewOnce(
-    { head: same.head, files: ["src/export.ts", "src/orders/AGENTS.md"] },
+    { ...same, files: seen("src/export.ts", "src/orders/AGENTS.md") },
     reviewReport([verdict({ hunks: [...verdict().hunks, { file: "src/orders/AGENTS.md", hunk: "*", class: "task", evidence: "asked", covered_by: [] }] })], { facts: { head: same.head, files: [{ path: "src/export.ts", status: "M", test: false }, { path: "src/orders/AGENTS.md", status: "M", test: false }], lines: 12, guards: [] } }),
   );
   assert.equal(guarded.state, "held");
   assert.match(guarded.reason ?? "", /touches src\/orders\/AGENTS.md/);
+});
+
+test("events from a pod are kept to what a pod has to tell", () => {
+  const now = Date.parse("2026-01-05T10:00:00.000Z");
+  const at = "2026-01-05T09:59:30.000Z";
+  for (const type of ["runner.push", "probe.review-push", "assistant.message", "tool.execution_start", "permission.deny", "session.quota", "review.start", "review.second"]) {
+    assert.deepEqual(podEvent({ at, type, text: "t" }, now), { at, type, text: "t" }, type);
+  }
+  // What a person said, what the factory decided and how a review ended are not a pod's to write.
+  for (const type of ["person.message", "factory.pr_open", "factory.merged", "review.passed", "review.held", "anything"]) {
+    assert.deepEqual(podEvent({ at, type, text: "t", data: { round: 1 } }, now), { at, type: "runner.other", text: `${type}: t` }, type);
+  }
+  // A pod's clock is used only when it is about right.
+  assert.equal(podEvent({ at: "2031-01-01T00:00:00.000Z", type: "runner.push", text: "" }, now).at, "2026-01-05T10:00:00.000Z");
+  assert.equal(podEvent({ at: "2026-01-04T10:00:00.000Z", type: "runner.push", text: "" }, now).at, "2026-01-05T10:00:00.000Z");
 });
 
 test("review: one approving verdict is not enough for a change that needs two", async () => {

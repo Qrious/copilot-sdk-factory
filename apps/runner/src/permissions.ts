@@ -61,6 +61,9 @@ const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file
 const PRODUCT = /^(factory-app(\s|$)|docker\s+(ps|logs|images|inspect|stats\s+--no-stream)(\s|$)|docker\s+compose\s+(ps|logs)(\s|$)|curl\s+(-[a-zA-Z]+\s+)*['"]?https?:\/\/(localhost|127\.0\.0\.1)[:/])/;
 const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
+/** Ways a read-only command writes after all: output sent to a file, find's own actions, an output option. */
+const WRITES = />|\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b|\s--output(\s|=)|^sort\s(.*\s)?-o(\s|$)/;
+
 /** Looking at a repository with git, without changing it or talking to a server. */
 const GIT_READ = /^git\s+(-C\s+\S+\s+|--no-pager\s+)*(diff|log|show|status|blame|grep|ls-files|ls-tree|rev-parse|rev-list|cat-file|merge-base|shortlog|describe|branch\s+--show-current)(\s|$)/;
 
@@ -112,6 +115,9 @@ export function decide(ask: Ask, policy: Policy): Decision {
         }
       }
       if (policy.readOnly) {
+        // A command that reads can still be told to write: into a file, or through find and sort. Quoted text is not looked at.
+        const writes = parts.find((part) => WRITES.test(part.replace(/'[^']*'|"[^"]*"/g, "")));
+        if (writes) return deny("hard-deny", `a review session only reads: "${writes.slice(0, 80)}" writes a file or runs another command`);
         const other = parts.find((part) => !(GIT_READ.test(part) || READ_ONLY.test(part)));
         if (other) return deny("hard-deny", `a review session only reads: "${other.slice(0, 80)}" is not a read-only command`);
         return allow("rule", "read-only command in a review session");

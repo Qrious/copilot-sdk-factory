@@ -513,9 +513,14 @@ export class Factory {
     // found in Azure DevOps. A report that disagrees is held, whatever it says.
     if (verified) {
       const mismatch = reportMismatch(report.facts, verified);
-      const guarded = (verified.files ?? []).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
       if (mismatch) report.facts.hold = mismatch;
-      else if (guarded) report.facts.hold ??= `the change touches ${guarded.path}: ${guarded.why}`;
+      else {
+        // The same commit: from here on the broker's own account of the change is the one that counts.
+        const files = verified.files ?? [];
+        const guarded = files.flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
+        report.facts = { head: verified.head!, files, lines: verified.lines ?? 0, guards: verified.guards ?? [], ...(guarded ? { hold: `the change touches ${guarded.path}: ${guarded.why}` } : {}) };
+        report.checks = verified.checks ?? [];
+      }
     }
     // Whether one reviewer is enough is decided here too, not only in the pod.
     const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, this.config.review) : undefined;

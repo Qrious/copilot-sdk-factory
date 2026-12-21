@@ -114,6 +114,11 @@ test("a review session reads and changes nothing", () => {
     assert.equal(decision.verdict, "deny", command);
     assert.equal(decision.rung, "hard-deny", command);
   }
+  // A command that reads can be told to write; that is refused too. Quoted text is left alone.
+  for (const command of ["echo x > src/a.ts", "cat a >> b", "find . -name '*.ts' -delete", "find . -exec rm {} +", "git diff --output=/tmp/x main", "sort -o src/a.ts src/a.ts"]) {
+    assert.match(ask(command).reason, /writes a file or runs another command/, command);
+  }
+  for (const command of ["grep -n '=>' src/a.ts", "rg -o \"a > b\" src", "git log --oneline -5", "find src -name '*.ts'", "sort src/a.ts"]) assert.equal(ask(command).verdict, "allow", command);
   assert.equal(ask("az account show").reason, "cloud, cluster and remote-shell tools are never allowed in a session");
   assert.equal(decide({ kind: "read", path: "src/a.ts" }, reviewer).verdict, "allow");
   assert.equal(decide({ kind: "read", path: "/work/review/change.diff" }, reviewer).verdict, "allow");

@@ -50,7 +50,7 @@ before(async () => {
     apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
     change: async (_org, _repo, _pat, branch) => {
       if (failChange) throw new Error("Azure DevOps did not return the branch");
-      return { head: "0123456789abcdef", files: [`seen-on/${branch}`] };
+      return { head: "0123456789abcdef", files: [{ path: `seen-on/${branch}`, status: "M", test: false }], lines: 1, guards: [], checks: [] };
     },
     comment: async (_org, _repo, _pat, id, content, open) => {
       if (failComment) throw new Error("Azure DevOps did not add the comment");
@@ -89,6 +89,9 @@ test("a review session's assignment has the rule and the review's own model, and
   assert.equal(assignment.review?.authorSummary, "Added it.");
   assert.equal(assignment.model, "gpt-5");
   assert.equal(assignment.catalog, undefined);
+  // Nor the owner's instructions to the author, the repositories alongside or how to run the product.
+  assert.deepEqual([assignment.instructions, assignment.alongside, assignment.run], [undefined, [], undefined]);
+  assert.equal((await fetch(`${base}/git/orders-api/alongside/0/info/refs?service=git-upload-pack`, { headers: auth() })).status, 403);
   // A token that is not a review's gets nothing for a goal whose review is running.
   assert.equal((await fetch(`${base}/session`, { headers: auth(false) })).status, 409);
 });
@@ -97,7 +100,7 @@ test("a review's outcome is posted on the pull request: open while something is 
   const sent = await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [] }) });
   assert.deepEqual(await sent.json(), { ok: true, state: "changes_requested", reason: "1 finding for the author" });
   // The report goes on with the session's number and with what the broker itself found the change to be.
-  assert.deepEqual(reviews.at(-1), { verdicts: [], session: 1, verified: { head: "0123456789abcdef", files: ["seen-on/factory/g1-add-csv-export"] } });
+  assert.deepEqual(reviews.at(-1), { verdicts: [], session: 1, verified: { head: "0123456789abcdef", files: [{ path: "seen-on/factory/g1-add-csv-export", status: "M", test: false }], lines: 1, guards: [], checks: [] } });
   failChange = true;
   await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [], problem: `leaked ${token(true)}` }) });
   assert.deepEqual(reviews.at(-1), { verdicts: [], problem: "leaked [secret]", session: 1, verified: { problem: "Azure DevOps did not return the branch" } }, "a lookup that fails is said, for the API to hold the review");

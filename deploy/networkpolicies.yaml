@@ -67,8 +67,10 @@ spec:
   podSelector: {}
   policyTypes: ["Ingress"]
 ---
-# The web app and API (8080) are reached through `kubectl port-forward`, which
-# arrives from the node. The internal port (8081) is for the broker only.
+# The web app and API (8080) listen inside the pod only and are reached through
+# `kubectl port-forward`, which enters the pod and is no pod-to-pod traffic: no
+# rule lets anything in on that port. The internal port (8081) is for the
+# broker, and for the kubelet's readiness check, which arrives from the node.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -78,8 +80,6 @@ spec:
   podSelector: { matchLabels: { app.kubernetes.io/name: cf-api } }
   policyTypes: ["Ingress"]
   ingress:
-    - ports:
-        - { protocol: TCP, port: 8080 }
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/name: cf-broker } }
       ports:

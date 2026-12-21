@@ -381,27 +381,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return gitBackend(req, res, project, repository, gitRest.join("/"), url.search.slice(1));
   }
 
-  // /{org}/{project}/_apis/git/repositories/{repo}/refs?filter=heads/<branch>: where a branch is.
-  if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "refs" && req.method === "GET") {
-    const wanted = `refs/${url.searchParams.get("filter") ?? ""}`;
-    const value = run(gitDir(project, rest[2]!), ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]).trim().split("\n").filter(Boolean)
-      .map((line) => line.split(" ")).filter(([name]) => name!.startsWith(wanted)).map(([name, objectId]) => ({ name, objectId }));
-    return json(res, 200, { value, count: value.length });
-  }
-  // /{org}/{project}/_apis/git/repositories/{repo}/diffs/commits: the files a commit changes since it left a branch.
-  if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "diffs" && rest[4] === "commits" && req.method === "GET") {
-    const dir = gitDir(project, rest[2]!);
-    const base = `refs/heads/${url.searchParams.get("baseVersion")}`;
-    const target = url.searchParams.get("targetVersion") ?? "";
-    if (!/^[0-9a-f]{40}$/.test(target)) return json(res, 400, { message: "targetVersion must be a commit" });
-    const common = run(dir, ["merge-base", base, target]).trim();
-    const changes = run(dir, ["diff", "--name-status", "--no-renames", common, target]).trim().split("\n").filter(Boolean).map((line) => {
-      const [status, path] = line.split("\t");
-      return { item: { path: `/${path}`, gitObjectType: "blob" }, changeType: status === "A" ? "add" : status === "D" ? "delete" : "edit" };
-    });
-    return json(res, 200, { allChangesIncluded: true, commonCommit: common, targetCommit: target, changes });
-  }
-
   // /{org}/{project}/_apis/git/repositories/{repo}/pullrequests[/{id}]
   if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "pullrequests") {
     const repository = rest[2]!;

@@ -58,13 +58,18 @@ export interface ChangedFile {
 }
 
 /**
- * What the control side found out about the change itself, from Azure DevOps
- * and without the pod: where the branch is, and which files it changes. A
- * review counts only for a report that agrees with it.
+ * What the control side found out about the change itself, from its own fetch
+ * of the branch and without the pod: where the branch is, which files it
+ * changes, how many lines, and the findings the code makes from the diff and
+ * from the tests a verdict names. A review is judged on these, and counts
+ * only when the review session looked at the same commit.
  */
 export interface VerifiedChange {
   head?: string;
-  files?: string[];
+  files?: ChangedFile[];
+  lines?: number;
+  guards?: Array<{ class: string; text: string }>;
+  checks?: Array<{ class: string; text: string }>;
   /** Why it could not be found out. */
   problem?: string;
 }
@@ -283,16 +288,14 @@ export function needsSecond(facts: ReviewFacts, policy: ReviewPolicy, first: Ver
 /**
  * Why a review session's report cannot be relied on, when what it says about
  * the change differs from what the control side found: another commit, or a
- * changed file the review did not cover. Listing more files than Azure DevOps
- * does is no problem (git and Azure DevOps do not always agree on what is a
- * rename); leaving one out is.
+ * changed file the review did not cover.
  */
 export function reportMismatch(facts: ReviewFacts, verified: VerifiedChange): string | undefined {
   const short = (sha: string) => sha.slice(0, 10) || "no commit";
   if (verified.problem || !verified.head || !verified.files) return `the change could not be checked outside the review session (${verified.problem ?? "nothing came back"})`;
   if (verified.head !== facts.head) return `the branch is at ${short(verified.head)}, and the review looked at ${short(facts.head)}`;
   const covered = new Set(facts.files.flatMap((file) => (file.from ? [file.path, file.from] : [file.path])));
-  const missed = verified.files.filter((path) => !covered.has(path));
+  const missed = verified.files.map((file) => file.path).filter((path) => !covered.has(path));
   if (missed.length > 0) return `the review did not cover ${missed[0]}${missed.length > 1 ? ` and ${missed.length - 1} more` : ""}, which the change touches`;
   return undefined;
 }

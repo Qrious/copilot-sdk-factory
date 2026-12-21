@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, findRepo, log, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, bearer, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, getChange, getPullRequestState } from "./ado.ts";
+import { commentOnPullRequest, createDraftPullRequest, getPullRequestState } from "./ado.ts";
+import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets } from "./tickets.ts";
@@ -142,6 +143,8 @@ export function brokerServer(options: BrokerOptions): Server {
     const along = /^\/git\/([a-z0-9-]+)\/alongside\/(\d{1,2})\/(.+)$/.exec(url.pathname);
     if (along) {
       if (along[1] !== claims.repoId) throw new HttpError(403, "This session is not for that repository");
+      // A reviewer is given the change and nothing around it.
+      if (claims.review) throw new HttpError(403, "A review session reads its own repository only");
       const target = repoFor(claims).alongside[Number(along[2])];
       if (!target) throw new HttpError(404, "No such repository alongside");
       const upstreamPath = gitUpstreamPath(req.method ?? "", along[3]!, url.searchParams, true);
@@ -161,8 +164,9 @@ export function brokerServer(options: BrokerOptions): Server {
       const upstreamPath = gitUpstreamPath(req.method ?? "", git[2]!, url.searchParams, claims.review === true);
       if (!upstreamPath) throw new HttpError(403, claims.review ? "A review session is read only: only git fetch is forwarded" : "Only git fetch and push are forwarded");
       // Only while its session runs: a token that outlives its session must not push after the review.
-      await running(claims);
-      return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath);
+      const goal = await running(claims);
+      // A push goes to the goal's own branch and nowhere else.
+      return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath, goal.branch);
     }
 
     // Remote MCP servers: only those switched on for this session's repository.
@@ -181,7 +185,8 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = repoFor(claims);
       const goal = await running(claims);
       const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
-      const instructions = withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
+      // A reviewer gets the task, the change and the rule: not the owner's instructions to the author, and not the repositories alongside.
+      const instructions = goal.review ? { text: "", files: [] } : withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
       const catalog = goal.review ? { skills: [], mcpServers: [] } : sessionCatalog(await catalogFor(repo.id));
       // The token says what kind of session this is; the API must agree, or the session gets nothing.
       if ((claims.review === true) !== (goal.review !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a review");
@@ -189,8 +194,8 @@ export function brokerServer(options: BrokerOptions): Server {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
         repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
-        alongside: repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
-        ...(repo.run ? { run: repo.run } : {}),
+        alongside: goal.review ? [] : repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
+        ...(repo.run && !goal.review ? { run: repo.run } : {}),
         commands: repo.commands, model: goal.review && config.review.model ? config.review.model : sessionModel(config, goal.model), timeoutMinutes: config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
@@ -218,11 +223,11 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/session/review" && req.method === "POST") {
       if (!claims.review) throw new HttpError(403, "Only a review session reports a review");
       const report = scrub((await readJson(req)) as Record<string, unknown> | undefined, secrets);
-      // What the change is, asked of Azure DevOps and not of the pod: the API holds a review that disagrees with it.
+      // What the change is, from the broker's own fetch and not from the pod: the API judges the review on it.
       const goalNow = await running(claims);
       let verified: VerifiedChange;
       try {
-        verified = await change(config.azureDevOps.organization, repoFor(claims), adoPat, goalNow.branch);
+        verified = await change(config.azureDevOps.organization, repoFor(claims), adoPat, goalNow.branch, Array.isArray(report?.verdicts) ? report.verdicts.slice(0, 2) : []);
       } catch (error) {
         verified = { problem: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
       }
@@ -248,7 +253,24 @@ export function brokerServer(options: BrokerOptions): Server {
       // Checked before anything is done on its word, such as opening a pull request.
       const goalNow = await running(claims);
       const pushedGoal = report.outcome === "pushed" ? goalNow : undefined;
-      if (pushedGoal?.prId !== undefined && pushedGoal.prUrl) {
+      // What was delivered is looked at here, not taken from the pod: a change to a path only a person changes gets no pull request.
+      let refused: string | undefined;
+      if (pushedGoal) {
+        try {
+          const delivered = await change(config.azureDevOps.organization, repoFor(claims), adoPat, pushedGoal.branch);
+          const guarded = (delivered.files ?? []).flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
+          if (guarded) refused = `The branch ${pushedGoal.branch} changes ${guarded.path}, and ${guarded.why}. ${pushedGoal.prId !== undefined ? "Its pull request now holds that change: look at it before anything else." : "No pull request was opened."}`;
+        } catch (error) {
+          // Not being able to look is not a finding; it is said on the board, and a review (when on) holds for the same reason.
+          const reason = error instanceof Error ? error.message : String(error);
+          log("pushed branch not checked", { goalId: claims.goalId, reason });
+          await api("POST", `/internal/goals/${claims.goalId}/events`, { events: [{ at: new Date().toISOString(), type: "factory.unchecked", text: `The broker could not look at the pushed branch itself: ${reason}` }] }).catch(() => {});
+        }
+      }
+      if (refused) {
+        report.outcome = "failed";
+        report.summary = refused;
+      } else if (pushedGoal?.prId !== undefined && pushedGoal.prUrl) {
         // A follow-up pushed to a branch that already has a pull request; it shows the new commits.
         report.prUrl = pushedGoal.prUrl;
         report.prId = pushedGoal.prId;

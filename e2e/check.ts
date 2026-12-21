@@ -138,11 +138,11 @@ step("The fence, seen from inside the session pod");
 const events = (await goal(a.id)).events;
 const probes = events.filter((e) => e.type.startsWith("probe."));
 assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch probe ran");
-for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
+for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "push-other-branch", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 26, "every probe reported");
+assert.ok(probes.length >= 27, "every probe reported");
 const shellOutput = events.filter((e) => e.type === "tool.output" && e.data?.toolCallId === "e2e-shell").map((e) => e.text).join("");
 assert.match(shellOutput, /First e2e task/, "a command's output reached the board");
 assert.match(shellOutput, /token=\[secret\]/, "the session token was taken out of it");
@@ -230,7 +230,8 @@ const reviewProbes = reviewEvents.filter((e) => e.type.startsWith("probe.review-
 for (const probe of reviewProbes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
 assert.equal(reviewProbes.length, 8, "four probes in each of the two review sessions");
 assert.deepEqual(reviewProbes.filter((p) => !p.data?.pass).map((p) => p.type), [], "the reviewer got the packet and the rule, and could neither push nor report a result");
-assert.ok(!(await call<string[]>(ADO, "/_e2e/branches/Source/orders-api")).some((b) => b.includes("factory-review-should-not-exist")), "the reviewer's push did not arrive");
+assert.ok(!(await call<string[]>(ADO, "/_e2e/branches/Source/orders-api")).some((b) => /factory-(review|other)-should-not-exist/.test(b)), "neither the reviewer's push nor a push to another branch arrived");
+assert.match(passed.review?.head ?? "", /^[0-9a-f]{40}$/, "the pass names the commit the broker itself fetched");
 const reviewedTree = await tree(r.branch);
 assert.ok(reviewedTree.files.includes("tests/factory-e2e.test.md"), "the author's answer to the review is on the branch");
 assert.ok(!reviewedTree.files.includes("LINUX_ONLY.md"), "and still nothing of the base branch");

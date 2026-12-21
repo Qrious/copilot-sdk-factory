@@ -25,11 +25,94 @@ export function gitUpstreamPath(method: string, rest: string, search: URLSearchP
   return undefined;
 }
 
+export interface PushCommand {
+  old: string;
+  new: string;
+  ref: string;
+}
+
+/**
+ * The branches a push updates, read from the start of the request git sends:
+ * one line per branch ("<old> <new> <ref>"), then an empty line, then the
+ * commits themselves. `done` is false while the list is not complete yet.
+ */
+export function pushCommands(start: Buffer): { done: boolean; length: number; commands: PushCommand[]; problem?: string } {
+  const commands: PushCommand[] = [];
+  let at = 0;
+  for (;;) {
+    if (start.length < at + 4) return { done: false, length: at, commands };
+    const size = Number.parseInt(start.subarray(at, at + 4).toString("latin1"), 16);
+    if (start.subarray(at, at + 4).toString("latin1") === "0000") return { done: true, length: at + 4, commands };
+    if (!Number.isInteger(size) || size < 5) return { done: true, length: at, commands, problem: "the push is not in a form the broker can read" };
+    if (start.length < at + size) return { done: false, length: at, commands };
+    // What the client can do follows the first line, after a zero byte.
+    const line = start.subarray(at + 4, at + size).toString("utf8").split("\0")[0]!.replace(/\n$/, "");
+    at += size;
+    // A clone with cut-off history says so first; that updates nothing.
+    if (/^shallow [0-9a-f]{40,64}$/.test(line)) continue;
+    const command = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (\S+)$/.exec(line);
+    if (!command) return { done: true, length: at, commands, problem: "the push is not in a form the broker can read" };
+    commands.push({ old: command[1]!, new: command[2]!, ref: command[3]! });
+  }
+}
+
+/** Why a push is refused, when it does anything but update the one branch it is for. */
+export function pushProblem(commands: PushCommand[], branch: string): string | undefined {
+  const wanted = `refs/heads/${branch}`;
+  const other = commands.find((command) => command.ref !== wanted);
+  if (other) return `A session pushes only to its own branch (${branch}); this push updates ${other.ref.slice(0, 200)}`;
+  if (commands.some((command) => /^0+$/.test(command.new))) return `A session does not delete its branch (${branch})`;
+  return undefined;
+}
+
+/** The most of a push that is read to find its list of branches. */
+const MOST_COMMANDS = 64 * 1024;
+
+/** Reads a push's list of branches off the request and leaves the request paused, with what was read to send first. */
+function readPush(req: IncomingMessage): Promise<{ read: Buffer; commands: PushCommand[] }> {
+  return new Promise((resolve, reject) => {
+    let read = Buffer.alloc(0);
+    const stop = () => {
+      req.pause();
+      req.off("data", onData);
+      req.off("end", onEnd);
+    };
+    const onData = (chunk: Buffer) => {
+      read = Buffer.concat([read, chunk]);
+      const parsed = pushCommands(read);
+      if (parsed.problem || (!parsed.done && read.length > MOST_COMMANDS)) {
+        stop();
+        reject(new HttpError(403, parsed.problem ?? "The push names more branches than the broker reads"));
+      } else if (parsed.done) {
+        stop();
+        resolve({ read, commands: parsed.commands });
+      }
+    };
+    const onEnd = () => reject(new HttpError(400, "The push ended before its list of branches did"));
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", reject);
+  });
+}
+
 const REQUEST_HEADERS = ["content-type", "accept", "content-encoding", "accept-encoding", "git-protocol", "user-agent", "content-length", "transfer-encoding"];
 const RESPONSE_HEADERS = ["content-type", "content-encoding", "cache-control", "expires", "pragma"];
 
-/** Forwards one git request for the session's repository, with the access token added. */
-export function proxyGit(req: IncomingMessage, res: ServerResponse, organization: string, repo: GitTarget, pat: string, upstreamPath: string): Promise<void> {
+/**
+ * Forwards one git request for the session's repository, with the access
+ * token added. With `pushTo`, a push is read first and forwarded only when it
+ * updates that branch and nothing else.
+ */
+export async function proxyGit(req: IncomingMessage, res: ServerResponse, organization: string, repo: GitTarget, pat: string, upstreamPath: string, pushTo?: string): Promise<void> {
+  let first: Buffer | undefined;
+  if (upstreamPath === "/git-receive-pack" && pushTo !== undefined) {
+    // git sends a push as it is; a packed request is not one the broker can read, so it is not one it forwards.
+    if (req.headers["content-encoding"]) throw new HttpError(403, "A push is sent unpacked, so that the broker can read which branch it updates");
+    const push = await readPush(req);
+    const problem = pushProblem(push.commands, pushTo);
+    if (problem) throw new HttpError(403, problem);
+    first = push.read;
+  }
   const target = new URL(repoGitUrl(organization, repo) + upstreamPath);
   const headers: Record<string, string | string[]> = { authorization: basicAuthHeader(pat) };
   for (const name of REQUEST_HEADERS) {
@@ -56,6 +139,7 @@ export function proxyGit(req: IncomingMessage, res: ServerResponse, organization
       reply.on("error", reject);
     });
     upstream.on("error", (error) => reject(new HttpError(502, `Could not reach Azure DevOps: ${error.message}`)));
+    if (first) upstream.write(first);
     req.pipe(upstream);
   });
 }

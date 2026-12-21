@@ -1,4 +1,4 @@
-import type { PullRequestState, RepoConfig, VerifiedChange } from "@cf/shared";
+import type { PullRequestState, RepoConfig } from "@cf/shared";
 
 function basic(pat: string): string {
   return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
@@ -100,43 +100,6 @@ export async function getPullRequestState(organization: string, repo: RepoConfig
   const head = seen.lastMergeSourceCommit?.commitId;
   if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") return { state: seen.status, ...(typeof head === "string" ? { head } : {}) };
   throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
-}
-
-async function getJson(url: string, pat: string, what: string): Promise<unknown> {
-  const response = await fetch(url, { headers: { authorization: basic(pat), accept: "application/json" }, signal: AbortSignal.timeout(30_000), redirect: "error" });
-  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
-  const text = await response.text();
-  if (!response.ok) throw new Error(`Azure DevOps did not return ${what} (${response.status}): ${text.slice(0, 200)}`);
-  return JSON.parse(text);
-}
-
-/** The most changed files asked for; a change of more is not one a review can vouch for. */
-const MOST_FILES = 2000;
-
-/**
- * What a goal's branch changes, as Azure DevOps has it: the commit the branch
- * is at, and the files that differ from where it left the default branch. A
- * review session's own account of the change is checked against this.
- */
-export async function getChange(organization: string, repo: RepoConfig, pat: string, branch: string): Promise<VerifiedChange> {
-  const repository = `${organization}/${encodeURIComponent(repo.project)}/_apis/git/repositories/${encodeURIComponent(repo.repository)}`;
-  const refs = (await getJson(`${repository}/refs?filter=${encodeURIComponent(`heads/${branch}`)}&api-version=7.1`, pat, `the branch ${branch}`)) as { value?: Array<{ name?: string; objectId?: string }> };
-  const head = refs.value?.find((ref) => ref.name === `refs/heads/${branch}`)?.objectId;
-  if (!head) throw new Error(`Azure DevOps has no branch ${branch}`);
-  const query = new URLSearchParams({
-    baseVersion: repo.defaultBranch, baseVersionType: "branch", targetVersion: head, targetVersionType: "commit",
-    // From the commit the two have in common, as the review's own diff is.
-    diffCommonCommit: "true", $top: String(MOST_FILES), "api-version": "7.1",
-  });
-  const diff = (await getJson(`${repository}/diffs/commits?${query}`, pat, `the changes on ${branch}`)) as {
-    allChangesIncluded?: boolean;
-    changes?: Array<{ item?: { path?: string; isFolder?: boolean; gitObjectType?: string } }>;
-  };
-  if (diff.allChangesIncluded === false) throw new Error(`${branch} changes more than ${MOST_FILES} files`);
-  const files = (diff.changes ?? [])
-    .filter((change) => change.item?.path && change.item.isFolder !== true && change.item.gitObjectType !== "tree")
-    .map((change) => change.item!.path!.replace(/^\/+/, ""));
-  return { head, files: [...new Set(files)] };
 }
 
 export { basic as basicAuthHeader };

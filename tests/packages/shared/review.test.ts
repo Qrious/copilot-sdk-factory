@@ -181,13 +181,12 @@ test("review: text from a reviewer or an author is plain text in the pull reques
 
 test("review: a report that disagrees with what the control side found about the change is not relied on", () => {
   const facts: ReviewFacts = { head: "aaaaaaaaaaaa1111", lines: 10, guards: [], files: [{ path: "src/export.ts", status: "M", test: false }, { path: "src/new.ts", status: "R", test: false, from: "src/old.ts" }] };
-  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "src/new.ts"] }), undefined);
-  // Azure DevOps may see a rename as a delete and an add: both names are covered.
-  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "src/new.ts", "src/old.ts"] }), undefined);
-  // The report may list more than Azure DevOps does.
-  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts"] }), undefined);
-  assert.match(reportMismatch(facts, { head: "bbbbbbbbbbbb2222", files: ["src/export.ts"] }) ?? "", /branch is at bbbbbbbbbb, and the review looked at aaaaaaaaaa/);
-  assert.match(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "azure-pipelines.yml", "x.ts"] }) ?? "", /did not cover azure-pipelines.yml and 1 more/);
+  const seen = (...paths: string[]) => paths.map((path) => ({ path, status: "M", test: false }));
+  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: seen("src/export.ts", "src/new.ts") }), undefined);
+  // A rename seen as a delete and an add: both names are covered.
+  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: seen("src/export.ts", "src/new.ts", "src/old.ts") }), undefined);
+  assert.match(reportMismatch(facts, { head: "bbbbbbbbbbbb2222", files: seen("src/export.ts") }) ?? "", /branch is at bbbbbbbbbb, and the review looked at aaaaaaaaaa/);
+  assert.match(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: seen("src/export.ts", "azure-pipelines.yml", "x.ts") }) ?? "", /did not cover azure-pipelines.yml and 1 more/);
   assert.match(reportMismatch(facts, { problem: "Azure DevOps has no branch b" }) ?? "", /could not be checked outside the review session \(Azure DevOps has no branch b\)/);
   assert.match(reportMismatch(facts, { head: "aaaaaaaaaaaa1111" }) ?? "", /could not be checked/);
 });

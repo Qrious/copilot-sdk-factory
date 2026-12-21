@@ -48,11 +48,14 @@ spec:
             # Where the API asks what became of a pull request.
             - { name: BROKER_INTERNAL_URL, value: "http://cf-broker:8080" }
             - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
+            # The board has no login. It listens inside the pod only, where
+            # `kubectl port-forward` reaches it; no other pod can.
+            - { name: BIND, value: "127.0.0.1" }
           ports:
             - { containerPort: 8080 }
             - { containerPort: 8081 }
           readinessProbe:
-            httpGet: { path: /api/factory, port: 8080, httpHeaders: [{ name: Host, value: localhost }] }
+            httpGet: { path: /healthz, port: 8081 }
             periodSeconds: 5
           resources:
             requests: { memory: 128Mi, cpu: 50m }
