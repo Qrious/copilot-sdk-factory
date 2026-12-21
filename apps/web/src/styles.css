@@ -193,6 +193,12 @@ button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .activity li { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 0.5rem; align-items: baseline; }
 .activity-text { font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; white-space: pre-wrap; }
 .activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tool-output { grid-column: 1 / -1; min-width: 0; }
+.activity .tool-output summary { display: list-item; font-size: 0.92em; }
+.tool-output summary .bad { color: var(--bad); }
+.tool-output summary .running { color: var(--accent); }
+.tool-output pre { margin: 0.3rem 0 0.2rem; padding: 0.5rem 0.6rem; max-height: 18rem; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-family: var(--mono); font-size: 0.92em; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-output pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tag { font-size: 0.72rem; padding: 0 0.35rem; border-radius: 4px; border: 1px solid currentColor; white-space: nowrap; }
 .tag.ok { color: var(--ok); }
 .tag.bad { color: var(--bad); }

@@ -4,6 +4,7 @@ import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Goal, SessionEvent } from "@cf/shared/types";
+import { toolOutputs, type ToolOutput } from "./output.ts";
 
 /**
  * A goal's sessions as a conversation: the task and your replies on the
@@ -45,8 +46,9 @@ export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
     } else if (OUTCOMES.test(event.type)) {
       flush();
       items.push({ kind: "outcome", key: `o${event.seq}`, event });
-    } else if (event.type === "factory.queued" || event.text === "") {
-      // Not worth a line: queuing is obvious, and empty events are telemetry.
+    } else if (event.type === "factory.queued" || event.type === "tool.output" || event.text === "") {
+      // Not worth a line: queuing is obvious, empty events are telemetry, and a
+      // command's output is shown under the command (toolOutputs).
     } else {
       activity.push(event);
     }
@@ -80,7 +82,42 @@ function SafeLink({ href, children }: { href?: string; children?: React.ReactNod
 
 const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-function Activity({ events, live }: { events: SessionEvent[]; live: boolean }) {
+/**
+ * A command's output, folded away until asked for. While the command runs it
+ * grows, and follows the end unless you have scrolled up to read.
+ */
+function Output({ output, working }: { output: ToolOutput; working: boolean }) {
+  const pre = useRef<HTMLPreElement>(null);
+  const stick = useRef(true);
+  const toEnd = () => {
+    const el = pre.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(toEnd, [output.text]);
+  const running = !output.done && working;
+  const lines = output.text === "" ? 0 : output.text.replace(/\n$/, "").split("\n").length;
+  const state = running ? "running" : !output.done ? "no end recorded" : output.exitCode !== undefined ? `exit code ${output.exitCode}` : output.success === false ? "failed" : "done";
+  const bad = output.done && (output.success === false || (output.exitCode ?? 0) !== 0);
+  return (
+    <details className="tool-output" onToggle={toEnd}>
+      <summary>
+        Output · {lines} line{lines === 1 ? "" : "s"} · <span className={bad ? "bad" : running ? "running" : ""}>{state}</span>
+      </summary>
+      <pre
+        ref={pre}
+        tabIndex={0}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
+        {output.text || (running ? "Nothing printed yet." : "The command printed nothing.")}
+      </pre>
+    </details>
+  );
+}
+
+function Activity({ events, live, outputs, working }: { events: SessionEvent[]; live: boolean; outputs: Map<string, ToolOutput>; working: boolean }) {
   const last = events.at(-1)!;
   const problems = events.filter((e) => label(e).tone === "bad").length;
   return (
@@ -93,11 +130,13 @@ function Activity({ events, live }: { events: SessionEvent[]; live: boolean }) {
       <ol>
         {events.map((event) => {
           const { tag, tone } = label(event);
+          const output = event.type === "tool.execution_start" && typeof event.data?.toolCallId === "string" ? outputs.get(event.data.toolCallId) : undefined;
           return (
             <li key={event.seq}>
               <span className={`tag ${tone}`}>{tag}</span>
               <span className="activity-text">{event.text}</span>
               <time>{time(event.at)}</time>
+              {output && <Output output={output} working={working} />}
             </li>
           );
         })}
@@ -120,6 +159,7 @@ const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped
 
 export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps) {
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
+  const outputs = useMemo(() => toolOutputs(events), [events]);
   const working = goal.status === "running" || goal.status === "queued";
   const used = Math.max(0, (goal.sessions ?? 1) - 1);
   const atLimit = used >= maxFollowUps;
@@ -197,7 +237,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                 </div>
               );
             case "activity":
-              return <Activity key={item.key} events={item.events} live={working && i === lastActivity} />;
+              return <Activity key={item.key} events={item.events} live={working && i === lastActivity} outputs={outputs} working={goal.status === "running"} />;
             case "divider":
               return (
                 <div key={item.key} className="divider">

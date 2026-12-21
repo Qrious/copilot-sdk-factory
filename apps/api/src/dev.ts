@@ -14,7 +14,9 @@ export class SimulatedLauncher implements Launcher {
   async launch(goal: Goal): Promise<void> {
     const timers: NodeJS.Timeout[] = [];
     this.active.set(goal.id, timers);
-    const steps: Array<[string, string]> = goal.followUp
+    // A shell command whose output arrives while it runs, as a real session reports it.
+    const call = { toolCallId: `sim-${goal.id}` };
+    const steps: Array<[string, string, Record<string, unknown>?]> = goal.followUp
       ? [
           ["runner.clone", `Cloned ${goal.repoId} and continued ${goal.branch} (simulated)`],
           ["assistant.message", `You asked: "${goal.followUp.slice(0, 200)}". Looking at what the last session did first.`],
@@ -32,11 +34,16 @@ export class SimulatedLauncher implements Launcher {
           ["tool.execution_start", `edit {"path":"src/example.ts"}`],
           ["permission.allow", "write src/example.ts"],
           ["permission.deny", "shell: az account show (cloud, cluster and remote-shell tools are never allowed in a session)"],
+          ["tool.execution_start", `bash {"command":"npm test"}`, { ...call, toolName: "bash", shell: true }],
+          ["tool.output", "\n> orders@1.0.0 test\n> node --test\n\n", call],
+          ["tool.output", "\u001b[32m✔\u001b[0m export: the header row names every column (1.2ms)\n\u001b[32m✔\u001b[0m export: the filters on screen are applied (0.8ms)\n", call],
+          ["tool.output", "\u001b[32m✔\u001b[0m export: an empty list gives only the header (0.3ms)\nℹ tests 3\nℹ pass 3\nℹ fail 0\n", call],
+          ["tool.execution_complete", "", { ...call, success: true, exitCode: 0 }],
           ["assistant.message", "I've made the change in `src/example.ts`:\n\n- a **Download CSV** button on the order list\n- the export uses the filters on screen\n\nThe tests pass. One question: should the export include *archived* orders too?"],
           ["runner.push", `Pushed ${goal.branch} (simulated)`],
         ];
-    steps.forEach(([type, text], i) => {
-      timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1200));
+    steps.forEach(([type, text, data], i) => {
+      timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {}), (i + 1) * 1200));
     });
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);

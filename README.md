@@ -271,7 +271,10 @@ In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up h
 Click a goal to see its sessions as a conversation: the task and your replies,
 what Copilot says (rendered as Markdown), and what it did in between (tools,
 permission decisions, the runner's steps), folded into compact blocks. It
-updates live.
+updates live. Under a shell command, "Output" opens what the command printed,
+growing while it runs. A command sends at most 100,000 characters while it
+runs, then the end of the rest when it finishes; the session's own tokens are
+taken out before the output leaves the pod.
 
 When a session has ended you can reply. That starts a **follow-up session**
 on the same branch and pull request, with the conversation so far. Replies
@@ -361,7 +364,11 @@ sign-in server, and its discovery step was tried once against a public MCP
 server. A whole sign-in with a real provider, and a real session calling a
 server signed in to that way, have not been run. The model choice is checked
 up to the assignment a session gets; that a real Copilot session honours it is
-part of spike S2.
+part of spike S2. The same goes for live command output: the collecting,
+capping and scrubbing are unit tested and the path to the board is in the
+end-to-end test, but that the Copilot runtime sends `tool.shell_output` events
+in a session pod has not been seen with a real session. If it does not, the
+output still appears, all at once when the command ends.
 
 A repository alongside from a local clone is checked by unit tests with a real
 `git clone`, and by the end-to-end test with a clone inside its cluster. The

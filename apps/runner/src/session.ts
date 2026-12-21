@@ -7,6 +7,7 @@ import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
+import { ShellOutput } from "./shellOutput.ts";
 
 function toAsk(request: PermissionRequest): { ask: Ask; label: string } {
   switch (request.kind) {
@@ -52,17 +53,24 @@ export function permissionHandler(policy: Policy, broker: Broker): PermissionHan
 }
 
 /** Turns the SDK's event stream into the few lines the board shows. Everything else stays in the pod's log. */
-function forward(event: SdkEvent, broker: Broker): void {
+function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
   switch (event.type) {
     case "assistant.message":
       if (event.data.content?.trim()) broker.event(event.type, event.data.content.trim());
       break;
     case "tool.execution_start":
-      broker.event(event.type, `${event.data.toolName} ${JSON.stringify(event.data.arguments ?? {}).slice(0, 300)}`);
+      broker.event(event.type, `${event.data.toolName} ${JSON.stringify(event.data.arguments ?? {}).slice(0, 300)}`, output.start(event.data.toolCallId, event.data.toolName, event.data.arguments));
       break;
-    case "tool.execution_complete":
-      if (event.data.error) broker.event("tool.execution_failed", JSON.stringify(event.data.error).slice(0, 500));
+    case "tool.shell_output":
+      // What a command prints while it runs; sent on in pieces by the timer in runCopilot.
+      output.chunk(event.data.toolCallId, event.data.text);
       break;
+    case "tool.execution_complete": {
+      if (event.data.error) broker.event("tool.execution_failed", JSON.stringify(event.data.error).slice(0, 500), { toolCallId: event.data.toolCallId });
+      const result = event.data.result?.detailedContent ?? event.data.result?.content;
+      for (const out of output.complete(event.data.toolCallId, { success: event.data.success, exitCode: event.data.shellExecution?.exitCode, result })) broker.event(out.type, out.text, out.data);
+      break;
+    }
     case "skill.invoked":
       broker.event(event.type, JSON.stringify(event.data).slice(0, 300), { ...event.data } as Record<string, unknown>);
       break;
@@ -161,6 +169,11 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
   await client.start();
   let lastMessage = "";
   let error: string | undefined;
+  // Shell output for the board, without this session's own secrets (the session token must never reach the UI).
+  const output = new ShellOutput([copilotToken, process.env.SESSION_TOKEN ?? ""]);
+  const outputTimer = setInterval(() => {
+    for (const out of output.flush()) broker.event(out.type, out.text, out.data);
+  }, 1000);
   try {
     const session = await client.createSession({
       ...(assignment.model === "auto" ? {} : { model: assignment.model }),
@@ -174,7 +187,7 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
     });
     const idle = new Promise<"idle">((resolve) => {
       session.on((event) => {
-        forward(event, broker);
+        forward(event, broker, output);
         if (event.type === "assistant.message" && event.data.content?.trim()) lastMessage = event.data.content.trim();
         if (event.type === "session.error") error = JSON.stringify(event.data).slice(0, 1000);
         if (event.type === "session.idle") resolve("idle");
@@ -191,6 +204,7 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
     await session.disconnect().catch(() => {});
     return { summary: lastMessage, timedOut: ended === "timeout", error };
   } finally {
+    clearInterval(outputTimer);
     await client.stop().catch(() => {});
   }
 }

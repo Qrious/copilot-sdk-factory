@@ -143,6 +143,10 @@ for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "ap
 }
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
 assert.ok(probes.length >= 26, "every probe reported");
+const shellOutput = events.filter((e) => e.type === "tool.output" && e.data?.toolCallId === "e2e-shell").map((e) => e.text).join("");
+assert.match(shellOutput, /First e2e task/, "a command's output reached the board");
+assert.match(shellOutput, /token=\[secret\]/, "the session token was taken out of it");
+assert.ok(events.some((e) => e.type === "tool.execution_complete" && e.data?.toolCallId === "e2e-shell" && e.data?.exitCode === 0), "the command's end was recorded");
 assert.ok(events.some((e) => e.type === "runner.clone" && e.text.includes("local-repos/orders-notes")), "the local repository was cloned alongside");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");

@@ -9,6 +9,7 @@ import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { git } from "./git.ts";
 import { catalogProbes } from "./scriptedCatalog.ts";
+import { ShellOutput } from "./shellOutput.ts";
 import { decide } from "./permissions.ts";
 import type { SessionOutcome } from "./session.ts";
 
@@ -110,6 +111,11 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
   await git(workspace, ["add", "FACTORY_E2E.md"]);
   await git(workspace, ["commit", "-m", `${assignment.title}\n\nScripted test agent, goal ${assignment.goalId}.`]);
   broker.event("tool.execution_start", "edit FACTORY_E2E.md, then git commit");
+  // A command's output, sent the way a real session's is (shellOutput.ts), with the session token printed on purpose.
+  const output = new ShellOutput([process.env.SESSION_TOKEN ?? ""]);
+  broker.event("tool.execution_start", `bash {"command":"git log --oneline -1"}`, output.start("e2e-shell", "bash", { command: "git log --oneline -1" }));
+  output.chunk("e2e-shell", `${(await git(workspace, ["log", "--oneline", "-1"])).stdout}token=${process.env.SESSION_TOKEN ?? ""}\n`);
+  for (const out of [...output.flush(), ...output.complete("e2e-shell", { success: true, exitCode: 0 })]) broker.event(out.type, out.text, out.data);
   broker.event("assistant.message", "I wrote FACTORY_E2E.md and checked the fence from inside the pod. Reply if you want something added.");
 
   return { summary: `Scripted test agent: wrote FACTORY_E2E.md and probed the fence. ${base(assignment, workspace)}`, timedOut: false };
