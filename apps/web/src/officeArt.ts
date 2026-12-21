@@ -1,26 +1,30 @@
 import type { GoalStatus } from "@cf/shared/types";
-import type { OfficeLayout, Point } from "./office.ts";
+import type { OfficeLayout, OfficeScreen, Point } from "./office.ts";
+import type { SpriteName, Sprites } from "./officeSprites.ts";
 
-// The Office view's pixel art, drawn with rectangles on a small canvas that
-// the view scales up. The palette is fixed: it does not follow light or dark
-// mode, and sits on the card in both.
+// The Office view's drawing: an open-plan office seen from a corner. The
+// floor, walls, glass and signs are drawn here; people and furniture are
+// sprites (officeSprites.ts). The colours are fixed: they do not follow light
+// or dark mode, and the room sits on the card in both.
 
-const P = {
-  ink: "#1b1d26", wall: "#3a3f52", wallTop: "#565d76", wallLow: "#2a2e3d",
-  tileA: "#8f97a8", tileB: "#868ea0", woodA: "#c9b79a", woodB: "#b8a585", carpetA: "#7d9a90", carpetB: "#73907f",
-  desk: "#a56a3c", deskHi: "#c08650", deskLo: "#7b4a2a", paper: "#f4f1e6", grey: "#9aa1ad",
-  accent: "#ff7a3d", run: "#6ea8ff", ok: "#56d391", bad: "#e5584f", badLow: "#7a2a26", warn: "#e8b84a", eye: "#cfe8ff",
+const C = {
+  slab: "#262a3c", slabSide: "#1b1e2c",
+  tileA: "#d9dde6", tileB: "#cfd4de", carpetA: "#a8d0bd", carpetB: "#9ec8b4", line: "rgba(70,72,100,0.22)",
+  wallBack: "#eef0f5", wallLeft: "#dfe3eb", wallTop: "#ffffff", wallBase: "#b9bfcc", joint: "#cdd2dc",
+  frame: "#7d879b", sky: "#9fd3f2", skyLow: "#d4efff", town: "#7fa9c9", townFar: "#a8c8e0",
+  glass: "rgba(135,205,235,0.24)", shine: "rgba(255,255,255,0.4)", metal: "#495674", rail: "#ff7a3d", railLow: "#ff6500", railHi: "#ffca65",
+  plank: ["#edad70", "#f4bb80", "#e9a868", "#f8c68e"], seam: "rgba(120,70,30,0.28)", sun: "rgba(255,242,176,0.32)", shade: "rgba(30,24,40,0.13)",
+  ink: "#19192e", paper: "#fff1d6", accent: "#ff7a3d", warn: "#e8b84a", bad: "#e5584f", grey: "#8f98ab", wood: "#9a6a43", woodDark: "#7a5233",
 };
-type Skin = readonly [body: string, light: string];
-const SKINS: readonly Skin[] = [["#4fa3a0", "#7cc7c2"], ["#8b78d6", "#b1a3ec"], ["#c9a46a", "#e2c796"], ["#c96f8e", "#e39ab3"], ["#7d8aa6", "#a9b4cc"], ["#7fa35a", "#a9c784"]];
-const BROKER_SKIN: Skin = ["#4a5068", "#737b99"];
-const IDLE_SKIN: Skin = ["#8d93a3", "#bcc2cf"];
-const skin = (index: number): Skin => SKINS[index % SKINS.length] ?? BROKER_SKIN;
+/** The ring someone stands in says what they are, in the board's status colours. */
+const RING: Record<string, string> = { queued: "#81879a", running: "#008aff", pr_open: "#00b649", failed: "#ed2939", idle: "#f4e9c8" };
+const FONT = '"Space Grotesk Variable", "Inter Variable", system-ui, sans-serif';
 
-/** A goal's character as it is drawn this frame. */
+/** A goal's character as it is drawn this frame. Its point is in tiles, where its feet are. */
 export interface Actor extends Point {
   id: string;
   status: GoalStatus;
+  /** Which of the six people it is. */
   skin: number;
   /** Sitting at this desk (it has arrived). */
   desk?: number;
@@ -29,289 +33,356 @@ export interface Actor extends Point {
 
 export interface OfficeScene {
   layout: OfficeLayout;
+  screen: OfficeScreen;
   actors: Actor[];
+  /** The free desks' characters, at the coffee machine. */
+  idle: Point[];
   paused: boolean;
   /** Queued goals are being held back (review is full, or another reason the factory gives). */
   held: boolean;
   inReview: number;
   reviewSpots: number;
   merged: number;
-  /** The free desks' characters, at the coffee machine. */
-  idle: Point[];
   selectedId?: string;
 }
 
 type Ctx = CanvasRenderingContext2D;
-const R = (c: Ctx, x: number, y: number, w: number, h: number, colour: string) => {
-  c.fillStyle = colour;
-  c.fillRect(Math.round(x), Math.round(y), w, h);
-};
+type XY = [number, number];
 
-// Three by five pixels a letter, row by row.
-const FONT: Record<string, string> = { A: "010101111101101", B: "110101110101110", C: "011100100100011", D: "110101101101110", E: "111100110100111", G: "011100101101011", H: "101101111101101", I: "111010010010111", K: "101101110101101", L: "100100100100111", O: "111101101101111", P: "110101110100100", Q: "111101101111001", R: "110101110101101", S: "011100010001110", U: "101101101101111", V: "101101101101010", W: "101101111111101", Z: "111001010100111", 0: "111101101101111", 1: "010110010010111", 2: "110001010100111", 3: "110001010001110", 4: "101101111001001", 5: "111100110001110", 6: "011100111101111", 7: "111001010010010", 8: "111101111101111", 9: "111101111001110", "/": "001001010100100" };
-
-function text(c: Ctx, x: number, y: number, words: string, colour: string) {
-  for (const letter of words) {
-    const glyph = FONT[letter];
-    if (glyph) for (let i = 0; i < 15; i++) if (glyph[i] === "1") R(c, x + (i % 3), y + Math.floor(i / 3), 1, 1, colour);
-    x += 4;
-  }
+function quad(c: Ctx, points: XY[], fill: string) {
+  c.beginPath();
+  points.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+  c.closePath();
+  c.fillStyle = fill;
+  c.fill();
 }
 
-function sign(c: Ctx, x: number, y: number, words: string, background: string, colour: string): number {
-  const width = words.length * 4 + 3;
-  R(c, x - 1, y - 1, width + 2, 11, P.ink);
-  R(c, x, y, width, 9, background);
-  text(c, x + 2, y + 2, words, colour);
+/** Lettering on a wall or a counter front: `slope` 0.5 runs down to the right (the back wall), -0.5 up to the right (the left wall). */
+function plate(c: Ctx, [x, y]: XY, words: string, slope: number, o: { fill: string; ink: string; size?: number }) {
+  const size = o.size ?? 15;
+  c.save();
+  c.transform(1, slope, 0, 1, x, y);
+  c.font = `700 ${size}px ${FONT}`;
+  c.letterSpacing = "1px";
+  const width = c.measureText(words).width + size;
+  // A board with a border and a thick lower edge, like the furniture's outlines.
+  c.fillStyle = C.ink;
+  c.fillRect(-3, -3, width + 6, size * 1.5 + 9);
+  c.fillStyle = o.fill;
+  c.fillRect(0, 0, width, size * 1.5);
+  c.fillStyle = o.ink;
+  c.textBaseline = "middle";
+  c.fillText(words, size / 2, size * 0.8);
+  c.restore();
   return width;
 }
 
-function trophy(c: Ctx, x: number, y: number) {
-  R(c, x, y, 6, 4, P.warn); R(c, x - 1, y + 1, 1, 2, P.warn); R(c, x + 6, y + 1, 1, 2, P.warn);
-  R(c, x + 2, y + 4, 2, 3, P.warn); R(c, x + 1, y + 7, 4, 2, "#b98a2a"); R(c, x + 1, y, 1, 2, "#fff0b0");
+function windowOn(c: Ctx, corners: XY[], inner: XY[], skyline: Array<[XY, XY, XY, XY]>) {
+  quad(c, corners, C.frame);
+  const gradient = c.createLinearGradient(0, Math.min(...inner.map((p) => p[1])), 0, Math.max(...inner.map((p) => p[1])));
+  gradient.addColorStop(0, C.sky);
+  gradient.addColorStop(1, C.skyLow);
+  c.save();
+  c.beginPath();
+  inner.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+  c.closePath();
+  c.fillStyle = gradient;
+  c.fill();
+  c.clip();
+  const [cx, cy] = inner[3] ?? [0, 0];
+  c.fillStyle = "rgba(255,255,255,0.85)";
+  for (const [dx, dy, r] of [[10, 12, 7], [18, 10, 9], [27, 13, 6]] as const) { c.beginPath(); c.ellipse(cx + dx, cy + dy + dx * (corners[1]![1] > corners[0]![1] ? 0.5 : -0.5), r, r * 0.55, 0, 0, Math.PI * 2); c.fill(); }
+  skyline.forEach((block, i) => quad(c, block, i % 2 ? C.town : C.townFar));
+  c.restore();
 }
 
-function room(c: Ctx, scene: OfficeScene, f: number) {
-  const L = scene.layout;
-  const { room: fenced, wallY, doorX, reviewX } = L;
-  R(c, 0, 0, L.width, L.height, P.ink);
+function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
+  const L = scene.layout, { at, wall } = scene.screen;
+  const W = L.width, D = L.depth, R = L.room;
+  // The slab the office stands on.
+  quad(c, [at(0, D), at(W, D), at(W, D, -10), at(0, D, -10)], C.slab);
+  quad(c, [at(W, 0), at(W, D), at(W, D, -10), at(W, 0, -10)], C.slabSide);
   // Floors: tiles in the lobby and the corridor, wood between the desks, carpet in review.
-  for (let y = 34; y < L.height; y += 12) for (let x = 0; x < L.width; x += 12) R(c, x, y, 12, 12, ((x + y - 34) / 12) % 2 ? P.tileA : P.tileB);
-  R(c, fenced.x, fenced.y, fenced.width, fenced.height, P.woodA);
-  for (let y = fenced.y; y < wallY; y += 8) {
-    R(c, fenced.x, y + 7, fenced.width, 1, P.woodB);
-    for (let x = fenced.x + ((y / 8) % 2 ? 14 : 34); x < fenced.x + fenced.width; x += 40) R(c, x, y, 1, 7, P.woodB);
+  for (let y = 0; y < D; y++) for (let x = 0; x < W; x++) {
+    const odd = (x + y) % 2, corridor = y >= L.corridorY;
+    const fill = corridor || x < L.reviewX ? (odd ? C.tileA : C.tileB) : odd ? C.carpetA : C.carpetB;
+    quad(c, [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)], fill);
   }
-  R(c, reviewX, 34, L.width - reviewX, fenced.height + 12, P.carpetA);
-  for (let y = 36; y < wallY + 12; y += 4) for (let x = reviewX + 2 + (y % 8 ? 2 : 0); x < L.width; x += 4) R(c, x, y, 1, 1, P.carpetB);
-  // The back wall.
-  R(c, 0, 0, L.width, 34, P.wall); R(c, 0, 0, L.width, 4, P.wallTop); R(c, 0, 31, L.width, 3, P.wallLow);
-  // The lobby: the way in, the bench, a plant.
-  R(c, 40, 6, 20, 28, P.ink); R(c, 41, 7, 18, 27, P.deskLo); R(c, 43, 9, 14, 10, P.desk); R(c, 43, 21, 14, 11, P.desk); R(c, 55, 20, 2, 2, P.warn);
-  sign(c, 66, 12, "QUEUE", P.paper, P.ink);
-  R(c, 4, 40, 6, wallY - 32, P.deskLo); R(c, 4, 40, 2, wallY - 32, P.desk);
-  const py = wallY - 24;
-  R(c, 84, py + 10, 10, 8, P.deskLo); R(c, 83, py + 9, 12, 2, P.desk); R(c, 86, py, 6, 10, "#5f9a5b"); R(c, 84, py + 3, 3, 4, "#7fb86f"); R(c, 91, py + 4, 3, 4, "#7fb86f"); R(c, 88, py - 3, 2, 4, "#7fb86f");
+  c.strokeStyle = C.line;
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let x = 1; x < W; x++) { c.moveTo(...at(x, 0)); c.lineTo(...at(x, D)); }
+  for (let y = 1; y < D; y++) { c.moveTo(...at(0, y)); c.lineTo(...at(W, y)); }
+  c.stroke();
+  // Between the desks: wooden planks along the room, with staggered ends.
+  const right = R.x + R.width;
+  for (let row = 0; row < R.depth * 2; row++) {
+    const y = row / 2, shift = (row * 1.7) % 3;
+    for (let x = R.x - shift, n = row; x < right; x += 3, n++) {
+      const a = Math.max(R.x, x), b = Math.min(right, x + 3);
+      if (b > a) quad(c, [at(a, y), at(b, y), at(b, y + 0.5), at(a, y + 0.5)], C.plank[(n * 7 + row * 3) % C.plank.length] ?? C.plank[0]!);
+    }
+  }
+  c.strokeStyle = C.seam;
+  c.beginPath();
+  for (let row = 0; row <= R.depth * 2; row++) {
+    const y = row / 2, shift = (row * 1.7) % 3;
+    c.moveTo(...at(R.x, y)); c.lineTo(...at(right, y));
+    if (row < R.depth * 2) for (let x = R.x - shift + 3; x < right; x += 3) if (x > R.x) { c.moveTo(...at(x, y)); c.lineTo(...at(x, y + 0.5)); }
+  }
+  c.stroke();
+  quad(c, [at(L.doorX, L.corridorY), at(L.doorX + 2, L.corridorY), at(L.doorX + 2, L.corridorY + 1), at(L.doorX, L.corridorY + 1)], "rgba(255,122,61,0.35)");
+  // Sunlight from the upper left, falling across each floor.
+  for (const [x, y, w, d] of [[0.9, 0.5, 1.2, 2.4], [2.5, 0.5, 1.2, 2.4], [R.x + 0.8, 0.4, 1.3, R.depth - 1.2], [R.x + 3.2, 0.4, 1.3, R.depth - 1.2], [L.reviewX + 0.9, 0.5, 1.3, R.depth - 1.5], [1.2, L.corridorY + 0.6, 1.4, 2.4]] as const) {
+    quad(c, [at(x, y), at(x + w, y), at(x + w + d * 0.45, y + d), at(x + d * 0.45, y + d)], C.sun);
+  }
+  // The two back walls.
+  quad(c, [at(0, 0), at(0, D), at(0, D, wall), at(0, 0, wall)], C.wallLeft);
+  quad(c, [at(0, 0), at(W, 0), at(W, 0, wall), at(0, 0, wall)], C.wallBack);
+  quad(c, [at(0, 0, wall), at(0, D, wall), at(-0.25, D, wall), at(-0.25, -0.25, wall), at(0, -0.25, wall)], C.wallTop);
+  quad(c, [at(0, 0, wall), at(W, 0, wall), at(W, -0.25, wall), at(-0.25, -0.25, wall)], C.wallTop);
+  quad(c, [at(0, 0), at(0, D), at(0, D, 7), at(0, 0, 7)], C.wallBase);
+  quad(c, [at(0, 0), at(W, 0), at(W, 0, 7), at(0, 0, 7)], C.wallBase);
+  for (const x of [R.x, L.reviewX]) quad(c, [at(x - 0.06, 0), at(x + 0.06, 0), at(x + 0.06, 0, wall), at(x - 0.06, 0, wall)], C.joint);
+  // Windows where it is not the fenced room: the lobby's back wall, and the left wall by the corridor.
+  for (const [a, b] of [[0.5, 1.8], [2.1, 3.5]] as const) {
+    windowOn(c, [at(a, 0, 26), at(b, 0, 26), at(b, 0, wall - 14), at(a, 0, wall - 14)], [at(a + 0.08, 0, 30), at(b - 0.08, 0, 30), at(b - 0.08, 0, wall - 18), at(a + 0.08, 0, wall - 18)],
+      [0.15, 0.45, 0.7, 0.95].map((t, i) => [at(a + t, 0, 26), at(a + t + 0.28, 0, 26), at(a + t + 0.28, 0, 50 + (i % 3) * 12), at(a + t, 0, 50 + (i % 3) * 12)]));
+  }
+  const wy = L.corridorY + 0.35;
+  windowOn(c, [at(0, wy, 26), at(0, wy + 1.3, 26), at(0, wy + 1.3, wall - 14), at(0, wy, wall - 14)], [at(0, wy + 0.08, 30), at(0, wy + 1.22, 30), at(0, wy + 1.22, wall - 18), at(0, wy + 0.08, wall - 18)],
+    [0.2, 0.55, 0.9].map((t, i) => [at(0, wy + t, 26), at(0, wy + t + 0.28, 26), at(0, wy + t + 0.28, 48 + (i % 2) * 14), at(0, wy + t, 48 + (i % 2) * 14)]));
+  // The way in, and the queue's sign.
+  sprites.draw(c, "door", at(0, 1.7));
+  plate(c, at(0, 5.4, wall - 34), "QUEUE", -0.5, { fill: C.paper, ink: C.ink });
   // The egress hatch: the only way out of the fenced room, in its back wall.
-  const hx = doorX - 14;
-  R(c, hx, 6, 28, 22, P.ink); R(c, hx + 2, 8, 24, 18, "#22304a");
-  R(c, hx + 5, 11, 3, 3, "#fff6c9"); R(c, hx + 18, 14, 2, 2, "#fff6c9"); R(c, hx + 12, 19, 1, 1, "#fff6c9");
-  for (let x = hx + 7; x < hx + 26; x += 6) R(c, x, 8, 1, 18, P.grey);
-  R(c, hx + 2, 16, 24, 1, P.grey);
-  const anyRunning = scene.actors.some((a) => a.status === "running");
-  R(c, hx + 29, 8, 3, 3, P.ink); R(c, hx + 30, 9, 1, 1, anyRunning && f % 6 < 4 ? P.ok : P.grey);
-  sign(c, hx + 34, 12, "EGRESS", P.wallLow, P.paper);
+  // Drawn here, not a sprite, so it lies flat on the wall at the wall's own slope.
+  const hx = L.doorX - 0.3, wide = 1.5, low = 26, high = 80;
+  const on = (t: number, z: number): XY => at(hx + wide * t, 0, z);
+  quad(c, [on(-0.04, low - 3), on(1.04, low - 3), on(1.04, high + 3), on(-0.04, high + 3)], C.ink);
+  quad(c, [on(0, low), on(1, low), on(1, high), on(0, high)], "#4a5270");
+  quad(c, [on(0, high - 3), on(1, high - 3), on(1, high), on(0, high)], "#6f789a");
+  quad(c, [on(0.1, low + 6), on(0.9, low + 6), on(0.9, high - 6), on(0.1, high - 6)], "#12131f");
+  for (let i = 0; i < 5; i++) {
+    const t = 0.18 + i * 0.16;
+    quad(c, [on(t - 0.03, low + 6), on(t + 0.03, low + 6), on(t + 0.03, high - 6), on(t - 0.03, high - 6)], "#7a84a6");
+    quad(c, [on(t - 0.03, low + 6), on(t - 0.01, low + 6), on(t - 0.01, high - 6), on(t - 0.03, high - 6)], "#a9b2cf");
+  }
+  quad(c, [on(0.1, 51), on(0.9, 51), on(0.9, 55), on(0.1, 55)], "#7a84a6");
+  for (const [t, z] of [[0.05, low + 3], [0.95, low + 3], [0.05, high - 3], [0.95, high - 3], [0.05, 53], [0.95, 53]] as const) {
+    const [bx, by] = on(t, z);
+    c.beginPath(); c.arc(bx, by, 2.2, 0, Math.PI * 2); c.fillStyle = "#c9cfe2"; c.fill();
+  }
+  plate(c, at(L.doorX + 1.6, 0, wall - 34), "EGRESS", 0.5, { fill: "#2a2e3d", ink: C.paper });
   // Review: how full it is, and the shelf of merged work.
   const full = scene.inReview >= scene.reviewSpots;
-  const width = sign(c, reviewX + 4, 12, `REVIEW ${scene.inReview}/${scene.reviewSpots}`, full ? P.bad : P.paper, full ? P.paper : P.ink);
-  const shelf = reviewX + 8 + width;
-  R(c, shelf, 23, L.width - shelf - 4, 2, P.deskLo); R(c, shelf, 22, L.width - shelf - 4, 1, P.desk);
-  for (let i = 0; i < scene.merged && shelf + 3 + i * 9 + 8 < L.width - 4; i++) trophy(c, shelf + 3 + i * 9, 13);
-  for (const spot of L.review) {
-    for (let k = 0; k < 20; k += 4) { R(c, spot.x - 10 + k, spot.y + 18, 2, 1, P.paper); R(c, spot.x - 10 + k, spot.y + 25, 2, 1, P.paper); }
-    R(c, spot.x - 10, spot.y + 18, 1, 8, P.paper); R(c, spot.x + 9, spot.y + 18, 1, 8, P.paper);
-  }
-  // The coffee corner: a counter with the machine and a stack of mugs.
-  const kx = L.coffee.x;
-  R(c, kx + 3, 34, 38, 16, P.ink); R(c, kx + 4, 35, 36, 6, P.desk); R(c, kx + 4, 35, 36, 1, P.deskHi); R(c, kx + 4, 41, 36, 8, P.deskLo);
-  R(c, kx + 8, 21, 14, 17, P.ink); R(c, kx + 9, 22, 12, 15, P.wallLow); R(c, kx + 10, 23, 10, 4, P.grey); R(c, kx + 11, 24, 2, 2, f % 10 < 7 ? P.accent : P.warn);
-  R(c, kx + 12, 29, 6, 5, P.ink); R(c, kx + 13, 33, 4, 3, P.paper);
-  c.fillStyle = "rgba(244,241,230,0.7)";
-  c.fillRect(kx + 14 + (f % 4 < 2 ? 0 : 1), 30 - (f % 3), 1, 1);
-  for (let i = 0; i < 3; i++) { R(c, kx + 26 + i * 4, 32, 3, 4, P.paper); R(c, kx + 26 + i * 4, 32, 3, 1, P.grey); }
-  // The fence around the desks, with its one door.
-  const left = fenced.x - 8, right = fenced.x + fenced.width;
-  R(c, left, 0, 8, wallY + 12, P.wallTop); R(c, left + 7, 34, 1, fenced.height, P.wallLow);
-  R(c, right, 0, 8, wallY + 12, P.wallTop); R(c, right, 34, 1, fenced.height, P.wallLow);
-  R(c, left, wallY, right + 8 - left, 4, P.wallTop); R(c, left, wallY + 4, right + 8 - left, 8, P.wall); R(c, left, wallY + 11, right + 8 - left, 1, P.wallLow);
-  for (let y = 2; y < wallY; y += 4) { R(c, left + 3, y, 1, 1, P.accent); R(c, right + 3, y, 1, 1, P.accent); }
-  for (let x = left + 3; x < right + 6; x += 4) R(c, x, wallY + 1, 1, 1, P.accent);
-  R(c, doorX - 18, wallY, 36, 12, P.ink);
-  if (scene.paused || scene.held) {
-    R(c, doorX - 16, wallY, 32, 11, P.deskLo); R(c, doorX - 15, wallY + 1, 14, 9, P.desk); R(c, doorX + 1, wallY + 1, 14, 9, P.desk);
-  } else {
-    R(c, doorX - 16, wallY, 32, 12, P.woodB); R(c, doorX - 16, wallY, 2, 12, P.deskLo); R(c, doorX + 14, wallY, 2, 12, P.deskLo);
-  }
-  // The keys the broker holds.
-  R(c, doorX + 60, wallY + 3, 20, 8, P.ink); R(c, doorX + 61, wallY + 4, 18, 6, P.wallLow);
-  for (let i = 0; i < 3; i++) { R(c, doorX + 63 + i * 6, wallY + 5, 2, 2, P.warn); R(c, doorX + 64 + i * 6, wallY + 7, 1, 3, P.warn); }
+  plate(c, at(L.reviewX + 0.5, 0, wall - 22), `REVIEW ${scene.inReview}/${scene.reviewSpots}`, 0.5, { fill: full ? C.bad : C.paper, ink: full ? C.paper : C.ink });
+  quad(c, [at(L.reviewX + 0.6, 0, 40), at(L.reviewX + 3.6, 0, 40), at(L.reviewX + 3.6, 0, 45), at(L.reviewX + 0.6, 0, 45)], C.woodDark);
+  quad(c, [at(L.reviewX + 0.6, 0, 45), at(L.reviewX + 3.6, 0, 45), at(L.reviewX + 3.6, 0.3, 45), at(L.reviewX + 0.6, 0.3, 45)], C.wood);
+  for (let i = 0; i < Math.min(scene.merged, 5); i++) sprites.draw(c, "trophy", at(L.reviewX + 0.95 + i * 0.6, 0.15, 45));
 }
 
-function doorSign(c: Ctx, scene: OfficeScene) {
-  if (!scene.paused && !scene.held) return;
-  const words = scene.paused ? "PAUSED" : "HOLD";
-  sign(c, Math.floor(scene.layout.doorX - (words.length * 4 + 3) / 2), scene.layout.wallY + 1, words, scene.paused ? P.warn : P.paper, P.ink);
+/** One panel of the glass around the desks. The orange rail on top marks it as the fence. */
+function glass(c: Ctx, scene: OfficeScene, a: Point, b: Point) {
+  const { at } = scene.screen, H = 52;
+  quad(c, [at(a.x, a.y), at(b.x, b.y), at(b.x, b.y, 4), at(a.x, a.y, 4)], C.metal);
+  quad(c, [at(a.x, a.y, 4), at(b.x, b.y, 4), at(b.x, b.y, H), at(a.x, a.y, H)], C.glass);
+  const mix = (t: number, z: number): XY => at(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z);
+  quad(c, [mix(0.25, 8), mix(0.4, 8), mix(0.75, H - 4), mix(0.6, H - 4)], C.shine);
+  quad(c, [at(a.x, a.y, H - 1.5), at(b.x, b.y, H - 1.5), at(b.x, b.y, H), at(a.x, a.y, H)], "rgba(255,255,255,0.8)");
+  quad(c, [at(a.x, a.y, H), at(b.x, b.y, H), at(b.x, b.y, H + 2), at(a.x, a.y, H + 2)], C.railLow);
+  quad(c, [at(a.x, a.y, H + 2), at(b.x, b.y, H + 2), at(b.x, b.y, H + 5), at(a.x, a.y, H + 5)], C.rail);
+  quad(c, [at(a.x, a.y, H + 5), at(b.x, b.y, H + 5), at(b.x, b.y, H + 6.5), at(a.x, a.y, H + 6.5)], C.railHi);
+  const [px, py] = at(a.x, a.y, H);
+  c.fillStyle = C.metal;
+  c.fillRect(px - 1.5, py, 3, H);
+  c.fillStyle = "rgba(255,255,255,0.55)";
+  c.fillRect(px - 1.5, py, 1, H);
 }
 
-type Eyes = "open" | "blink" | "flat" | "x" | "happy";
-function robot(c: Ctx, cx: number, y: number, o: { skin: Skin; led: string; eyes: Eyes; legs?: boolean; cap?: boolean; stride?: number }) {
-  const x = Math.round(cx) - 6, [body, light] = o.skin, legs = o.legs !== false;
-  y = Math.round(y);
-  R(c, x, y + 2, 12, legs ? 15 : 12, P.ink); R(c, x + 4, y - 1, 4, 4, P.ink); R(c, x - 1, y + 9, 14, 5, P.ink);
-  R(c, x + 5, y, 2, 2, o.led); R(c, x + 5, y + 2, 2, 1, P.grey);
-  R(c, x + 1, y + 3, 10, 7, light); R(c, x + 2, y + 4, 8, 5, P.ink);
-  if (o.cap) { R(c, x + 1, y + 2, 10, 2, P.accent); R(c, x, y + 4, 12, 1, P.accent); }
-  if (o.eyes === "x") {
-    for (const ex of [3, 7]) { R(c, x + ex, y + 5, 1, 1, P.bad); R(c, x + ex + 1, y + 6, 1, 1, P.bad); R(c, x + ex + 1, y + 5, 1, 1, P.badLow); R(c, x + ex, y + 6, 1, 1, P.badLow); }
-    R(c, x + 4, y + 8, 4, 1, P.bad);
-  } else if (o.eyes === "flat" || o.eyes === "blink") {
-    const colour = o.eyes === "flat" ? P.grey : P.eye;
-    R(c, x + 3, y + 6, 2, 1, colour); R(c, x + 7, y + 6, 2, 1, colour);
-  } else {
-    R(c, x + 3, y + 5, 2, 2, P.eye); R(c, x + 7, y + 5, 2, 2, P.eye);
-    if (o.eyes === "happy") R(c, x + 5, y + 7, 2, 1, P.eye);
-  }
-  R(c, x + 2, y + 10, 8, 4, body); R(c, x, y + 10, 2, 3, body); R(c, x + 10, y + 10, 2, 3, body); R(c, x + 5, y + 11, 2, 2, light);
-  if (legs) {
-    const s = o.stride ?? 0;
-    R(c, x + 3, y + 14, 2, 2 - (s === 1 ? 1 : 0), P.wallLow); R(c, x + 7, y + 14, 2, 2 - (s === 2 ? 1 : 0), P.wallLow);
-  }
+function ring(c: Ctx, [x, y]: XY, colour: string, wide = 1) {
+  c.beginPath();
+  c.ellipse(x, y, 21 * wide, 10.5 * wide, 0, 0, Math.PI * 2);
+  c.fillStyle = "rgba(20,22,32,0.18)";
+  c.fill();
+  c.lineWidth = 4.5;
+  c.strokeStyle = colour;
+  c.stroke();
+  c.beginPath();
+  c.ellipse(x, y, 21 * wide - 3.5, 10.5 * wide - 3, 0, 0, Math.PI * 2);
+  c.lineWidth = 1.5;
+  c.strokeStyle = "rgba(255,255,255,0.9)";
+  c.stroke();
 }
 
-function shadow(c: Ctx, cx: number, y: number) {
-  c.fillStyle = "rgba(20,22,32,0.28)";
-  c.fillRect(Math.round(cx) - 6, Math.round(y) + 16, 12, 2);
-  c.fillRect(Math.round(cx) - 4, Math.round(y) + 18, 8, 1);
-}
-
-function desk(c: Ctx, at: Point, number: number, sitter: Actor | undefined, f: number) {
-  const { x, y } = at;
-  if (!sitter) { R(c, x - 6, y + 3, 12, 12, P.ink); R(c, x - 5, y + 4, 10, 10, P.wallTop); R(c, x - 3, y + 6, 6, 6, P.wall); }
-  c.fillStyle = "rgba(20,22,32,0.25)";
-  c.fillRect(x - 18, y + 30, 36, 2);
-  R(c, x - 20, y + 13, 40, 17, P.ink);
-  R(c, x - 19, y + 14, 38, 8, P.desk); R(c, x - 19, y + 14, 38, 1, P.deskHi); R(c, x - 19, y + 22, 38, 7, P.deskLo);
-  R(c, x - 15, y + 29, 3, 2, P.ink); R(c, x + 12, y + 29, 3, 2, P.ink);
-  const label = String(number);
-  text(c, x + 1 - label.length * 2, y + 23, label, P.deskHi);
-  if (sitter) {
-    // An open laptop, hands that type, a mug that steams.
-    R(c, x - 7, y + 8, 14, 9, P.ink); R(c, x - 6, y + 9, 12, 7, P.wall); R(c, x - 1, y + 12, 2, 2, P.accent);
-    R(c, x - 6, y + 8, 12, 1, f % 4 === 3 ? "#a9cbff" : P.run);
-    const light = skin(sitter.skin)[1], up = f % 2;
-    R(c, x - 10, y + 15 - up, 2, 2, light); R(c, x + 8, y + 14 + up, 2, 2, light);
-    R(c, x + 13, y + 15, 3, 3, P.paper); R(c, x + 16, y + 16, 1, 1, P.paper);
-    c.fillStyle = "rgba(244,241,230,0.7)";
-    c.fillRect(x + 14, y + 12 - (f % 3), 1, 1);
-  } else {
-    R(c, x - 6, y + 16, 12, 2, P.wallLow); R(c, x - 6, y + 16, 12, 1, P.wall);
-  }
+/** A soft shadow where furniture meets the floor. */
+function shadow(c: Ctx, [x, y]: XY, wide: number) {
+  c.beginPath();
+  c.ellipse(x, y, wide, wide * 0.5, 0, 0, Math.PI * 2);
+  c.fillStyle = C.shade;
+  c.fill();
 }
 
 type Bubble = "dots" | "wait" | "sleep" | "bad" | "ended";
-function bubble(c: Ctx, cx: number, y: number, kind: Bubble, f: number) {
-  cx = Math.round(cx); y = Math.round(y);
-  const x = cx - 5, by = y - 11, fill = kind === "bad" ? P.bad : kind === "ended" ? P.grey : P.paper;
-  R(c, x - 1, by + 1, 13, 6, P.ink); R(c, x, by, 11, 8, P.ink); R(c, cx - 1, by + 8, 3, 2, P.ink);
-  R(c, x, by + 1, 11, 6, fill); R(c, x + 1, by, 9, 8, fill); R(c, cx, by + 8, 1, 1, fill);
-  if (kind === "dots") for (let i = 0; i < 3; i++) R(c, x + 2 + i * 3, by + 3, 2, 2, f % 3 === i ? P.ink : P.grey);
-  if (kind === "sleep") { text(c, x + 2 + (f % 8 < 4 ? 0 : 1), by + 2, "Z", P.grey); R(c, x + 7, by + 2, 2, 1, P.grey); R(c, x + 8, by + 3, 1, 1, P.grey); R(c, x + 7, by + 4, 2, 1, P.grey); }
-  if (kind === "wait") {
-    // An hourglass.
-    R(c, x + 3, by + 2, 5, 1, P.ink); R(c, x + 4, by + 3, 3, 1, P.ink); R(c, x + 5, by + 4, 1, 1, P.ink); R(c, x + 4, by + 5, 3, 1, P.ink); R(c, x + 3, by + 6, 5, 1, P.ink);
-    R(c, x + 5, by + (f % 4 < 2 ? 3 : 5), 1, 1, P.warn);
+function bubble(c: Ctx, [x, y]: XY, kind: Bubble, f: number) {
+  const w = 28, h = 22, left = x - w / 2, top = y - h - 8;
+  const fill = kind === "bad" ? C.bad : kind === "ended" ? C.grey : C.paper;
+  c.beginPath();
+  c.roundRect(left, top, w, h, 8);
+  c.moveTo(x - 5, top + h - 1);
+  c.lineTo(x, top + h + 7);
+  c.lineTo(x + 5, top + h - 1);
+  c.fillStyle = fill;
+  c.strokeStyle = C.ink;
+  c.lineWidth = 3;
+  c.stroke();
+  c.fill();
+  c.fillStyle = kind === "bad" || kind === "ended" ? C.paper : C.ink;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  if (kind === "dots") {
+    for (let i = 0; i < 3; i++) { c.globalAlpha = f % 3 === i ? 1 : 0.35; c.beginPath(); c.arc(x - 7 + i * 7, top + h / 2, 2.4, 0, Math.PI * 2); c.fill(); }
+    c.globalAlpha = 1;
+  } else if (kind === "ended") {
+    // Ended without a merge: a bar, not a square that reads as a stop button.
+    c.fillRect(x - 7, top + h / 2 - 2, 14, 4);
+  } else {
+    c.font = `700 ${kind === "bad" ? 17 : 13}px ${FONT}`;
+    c.fillText(kind === "bad" ? "!" : kind === "sleep" ? (f % 8 < 4 ? "z z" : " zz") : "· · ·", x, top + h / 2 + 1);
   }
-  if (kind === "bad") { R(c, x + 5, by + 1, 1, 4, P.paper); R(c, x + 5, by + 6, 1, 1, P.paper); }
-  if (kind === "ended") R(c, x + 4, by + 2, 3, 4, P.paper);
-}
-
-function brackets(c: Ctx, cx: number, y: number, f: number) {
-  cx = Math.round(cx); y = Math.round(y);
-  const a = f % 4 < 2 ? 0 : 1, x0 = cx - 10 - a, y0 = y - 3 - a, x1 = cx + 9 + a, y1 = y + 18 + a;
-  for (const [x, yy, dx, dy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]] as const) {
-    R(c, Math.min(x, x + dx * 3), yy, 4, 1, P.accent); R(c, x, Math.min(yy, yy + dy * 3), 1, 4, P.accent);
-  }
-}
-
-/** The lights-off layer for a paused factory: dark, dithered away around each lamp. */
-function darkness(layout: OfficeLayout, lamps: Point[]): HTMLCanvasElement {
-  const canvas = document.createElement("canvas");
-  canvas.width = layout.width;
-  canvas.height = layout.height;
-  const c = canvas.getContext("2d");
-  if (!c) return canvas;
-  c.fillStyle = "rgba(9,11,24,0.66)";
-  for (let y = 0; y < layout.height; y += 2) for (let x = 0; x < layout.width; x += 2) {
-    let d = Infinity;
-    for (const lamp of lamps) d = Math.min(d, Math.hypot(x - lamp.x, (y - lamp.y) * 1.25));
-    if (d < 30) continue;
-    if (d < 40 && ((x + y) / 2) % 2) continue;
-    if (d < 48 && (x / 2) % 2 && (y / 2) % 2) continue;
-    c.fillRect(x, y, 2, 2);
-  }
-  return canvas;
+  c.textAlign = "start";
 }
 
 let dark: { key: string; canvas: HTMLCanvasElement } | undefined;
+/** The lights-off layer for a paused factory: dark, with a pool of light at each lamp. */
+function darkness(width: number, height: number, lamps: XY[]): HTMLCanvasElement {
+  const key = `${width}x${height}:${lamps.join(";")}`;
+  if (dark?.key === key) return dark.canvas;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const c = canvas.getContext("2d");
+  if (c) {
+    c.fillStyle = "rgba(9,11,26,0.5)";
+    c.fillRect(0, 0, width, height);
+    c.globalCompositeOperation = "destination-out";
+    for (const [x, y] of lamps) {
+      const glow = c.createRadialGradient(x, y, 20, x, y, 110);
+      glow.addColorStop(0, "rgba(0,0,0,1)");
+      glow.addColorStop(1, "rgba(0,0,0,0)");
+      c.fillStyle = glow;
+      c.fillRect(x - 110, y - 110, 220, 220);
+    }
+  }
+  dark = { key, canvas };
+  return canvas;
+}
 
-/** Draws one frame. `f` counts frames, and is what moves: typing hands, blinking, bubbles. */
-export function drawOffice(c: Ctx, scene: OfficeScene, f: number) {
-  const L = scene.layout;
-  room(c, scene, f);
+const POSE: Record<GoalStatus, "wait" | "paper" | "failed" | "ended"> = { queued: "wait", running: "wait", pr_open: "paper", failed: "failed", stopped: "ended", abandoned: "ended", no_changes: "ended", merged: "paper" };
+
+/** Draws one frame, in the screen's own pixels (the view scales the canvas). `f` counts frames, and is what moves. */
+export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: number) {
+  const L = scene.layout, { at, width, height } = scene.screen;
+  c.clearRect(0, 0, width, height);
+  room(c, scene, sprites);
+  const shut = scene.paused || scene.held;
   const seated = new Map<number, Actor>();
   for (const actor of scene.actors) if (actor.desk !== undefined) seated.set(actor.desk, actor);
-  const asleep = scene.paused || scene.held;
-  // Back to front, so what stands lower on the floor is drawn over what stands behind it.
-  const things: Array<{ y: number; draw: () => void }> = [];
-  L.desks.forEach((at, i) => {
-    const sitter = seated.get(i);
-    things.push({ y: at.y, draw: () => {
-      if (sitter) robot(c, at.x, at.y, { skin: skin(sitter.skin), led: f % 8 < 6 ? P.run : "#cfe0ff", eyes: (f + i * 5) % 23 === 0 ? "blink" : "open", legs: false });
-      desk(c, at, i + 1, sitter, f);
-      if (sitter) bubble(c, at.x, at.y, "dots", f);
-    } });
+  // Back to front: what stands further forward is drawn over what stands behind it.
+  const things: Array<{ depth: number; draw: () => void }> = [];
+  const add = (x: number, y: number, draw: () => void) => things.push({ depth: x + y, draw });
+  const R = L.room, front = L.corridorY;
+  for (let y = 0; y < R.depth; y++) {
+    add(R.x, y + 0.5, () => glass(c, scene, { x: R.x, y }, { x: R.x, y: y + 1 }));
+    add(L.reviewX, y + 0.5, () => glass(c, scene, { x: L.reviewX, y }, { x: L.reviewX, y: y + 1 }));
+  }
+  for (let x = R.x; x < L.reviewX; x++) if (x < L.doorX || x >= L.doorX + 2) add(x + 0.5, front, () => glass(c, scene, { x, y: front }, { x: x + 1, y: front }));
+  if (shut) add(L.doorX + 1, front, () => {
+    quad(c, [at(L.doorX, front), at(L.doorX + 2, front), at(L.doorX + 2, front, 58), at(L.doorX, front, 58)], "rgba(150,205,232,0.5)");
+    quad(c, [at(L.doorX, front, 56), at(L.doorX + 2, front, 56), at(L.doorX + 2, front, 60), at(L.doorX, front, 60)], C.metal);
+    quad(c, [at(L.doorX + 0.97, front), at(L.doorX + 1.03, front), at(L.doorX + 1.03, front, 56), at(L.doorX + 0.97, front, 56)], C.metal);
+  });
+  add(0.6, 5, () => { shadow(c, at(0.85, 5.1), 44); sprites.draw(c, "sofa", at(0.75, 5)); });
+  for (const [x, y] of [[3.4, 0.6], [L.width - 0.6, L.corridorY - 0.6], [0.6, L.depth - 0.6]] as const) add(x, y, () => { shadow(c, at(x, y), 16); sprites.draw(c, "plant", at(x, y)); });
+  add(L.coffee.x + 1, 0.6, () => { shadow(c, at(L.coffee.x + 1, 0.75), 38); sprites.draw(c, "coffee", at(L.coffee.x + 1, 0.6)); });
+  scene.idle.forEach((spot, i) => add(spot.x, spot.y, () => {
+    ring(c, at(spot.x, spot.y), RING.idle ?? C.grey);
+    sprites.draw(c, `mug${(i * 2 + 1) % 6}` as SpriteName, at(spot.x, spot.y));
+  }));
+  L.desks.forEach((desk, i) => {
+    const sitter = seated.get(i), centre: XY = at(desk.x + 1, desk.y + 0.5);
+    add(desk.x + 1, desk.y + 0.5, () => {
+      shadow(c, [centre[0], centre[1] + 4], 38);
+      if (sitter) ring(c, at(desk.x + 1.9, desk.y + 1.15), RING.running ?? C.grey, 0.8);
+      sprites.draw(c, sitter ? (`typing${sitter.skin}` as SpriteName) : "desk", centre);
+      // The desk's number, on a plate at its front.
+      c.save();
+      c.transform(1, 0.5, 0, 1, ...at(desk.x + 0.7, desk.y + 1, 15));
+      c.fillStyle = C.ink;
+      c.fillRect(-2, -2, 22, 26);
+      c.fillStyle = C.paper;
+      c.fillRect(0, 0, 18, 20);
+      c.fillStyle = C.ink;
+      c.font = `700 15px ${FONT}`;
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText(String(i + 1), 9, 10.5);
+      c.restore();
+      c.textAlign = "start";
+      if (sitter) bubble(c, at(desk.x + 1, desk.y - 0.35, sprites.seatedHead), "dots", f);
+    });
   });
   for (const actor of scene.actors) {
     if (actor.desk !== undefined) continue;
-    const { x, y, status } = actor, colours = skin(actor.skin), stride = actor.walking ? 1 + (f % 2) : 0;
-    things.push({ y, draw: () => {
-      shadow(c, x, y);
-      if (status === "running") {
-        robot(c, x, y, { skin: colours, led: P.run, eyes: "open", stride });
-      } else if (status === "queued") {
-        robot(c, x, y, { skin: colours, led: P.grey, eyes: asleep && !actor.walking ? "flat" : (f + Math.round(y)) % 19 === 0 ? "blink" : "open", stride });
-        if (!actor.walking) bubble(c, x, y, asleep ? "sleep" : "wait", f);
-      } else if (status === "pr_open") {
-        const bob = actor.walking || (f + Math.round(y)) % 10 < 5 ? 0 : 1, px = Math.round(x), py = Math.round(y) + bob;
-        robot(c, x, y, { skin: colours, led: P.ok, eyes: "happy", stride });
-        R(c, px + 4, py + 8, 8, 9, P.ink); R(c, px + 5, py + 9, 6, 7, P.paper);
-        R(c, px + 6, py + 11, 4, 1, P.grey); R(c, px + 6, py + 13, 3, 1, P.grey); R(c, px + 9, py + 14, 1, 1, P.ok);
-      } else {
-        const failed = status === "failed";
-        robot(c, x, y, { skin: colours, led: failed ? (f % 4 < 2 ? P.bad : P.badLow) : P.grey, eyes: failed ? "x" : "flat", stride });
-        if (!actor.walking) bubble(c, x, y, failed ? "bad" : "ended", f);
-      }
-    } });
+    const { x, y, status } = actor, bob = actor.walking && f % 2 ? 2 : 0;
+    // Someone at their review desk is drawn with it, below.
+    if (status === "pr_open" && !actor.walking && L.review.some((spot) => spot.x === x && spot.y === y)) continue;
+    add(x, y, () => {
+      const feet = at(x, y);
+      ring(c, feet, RING[status] ?? C.grey);
+      sprites.draw(c, `${POSE[status]}${actor.skin}` as SpriteName, at(x, y, bob));
+      if (actor.walking) return;
+      const head = at(x, y, sprites.head);
+      if (status === "queued") bubble(c, head, scene.paused ? "sleep" : "wait", f);
+      else if (status === "failed") bubble(c, head, "bad", f);
+      else if (status !== "pr_open" && status !== "running") bubble(c, head, "ended", f);
+    });
   }
-  scene.idle.forEach((at, i) => {
-    things.push({ y: at.y, draw: () => {
-      const sip = (f + i * 7) % 24 < 4 ? 1 : 0;
-      shadow(c, at.x, at.y);
-      robot(c, at.x, at.y, { skin: IDLE_SKIN, led: P.grey, eyes: (f + i * 11) % 17 === 0 ? "blink" : "happy" });
-      R(c, at.x + 4, at.y + 9 - sip * 2, 5, 5, P.ink); R(c, at.x + 5, at.y + 10 - sip * 2, 3, 3, P.paper);
-      c.fillStyle = "rgba(244,241,230,0.7)";
-      if (!sip) c.fillRect(at.x + 6, at.y + 7 - ((f + i) % 3), 1, 1);
-    } });
+  // Review desks: one per pull request the factory lets wait. Its owner stands in front of it with the pull request; a free one is empty.
+  L.review.forEach((spot) => {
+    const owner = scene.actors.find((actor) => actor.status === "pr_open" && !actor.walking && actor.x === spot.x && actor.y === spot.y);
+    // Smaller than a session's desk, so the row behind does not hide who stands here.
+    add(spot.x, spot.y - 0.9, () => { shadow(c, at(spot.x, spot.y - 0.8), 30); sprites.draw(c, "desk", at(spot.x, spot.y - 0.9), 0.8); });
+    if (owner) add(spot.x, spot.y, () => {
+      ring(c, at(spot.x, spot.y), RING.pr_open ?? C.grey);
+      sprites.draw(c, `paper${owner.skin}` as SpriteName, at(spot.x, spot.y));
+    });
   });
-  const b = L.broker;
-  things.push({ y: b.y, draw: () => {
-    robot(c, b.x, b.y, { skin: BROKER_SKIN, led: P.accent, eyes: f % 29 === 0 ? "blink" : "open", cap: true, legs: false });
-    R(c, b.x - 21, b.y + 12, 42, 18, P.ink);
-    R(c, b.x - 20, b.y + 13, 40, 5, P.desk); R(c, b.x - 20, b.y + 13, 40, 1, P.deskHi); R(c, b.x - 20, b.y + 18, 40, 11, P.deskLo);
-    sign(c, b.x - 13, b.y + 19, "BROKER", P.accent, P.ink);
-  } });
-  things.sort((one, other) => one.y - other.y).forEach((thing) => thing.draw());
+  things.sort((one, other) => one.depth - other.depth).forEach((thing) => thing.draw());
   if (scene.paused) {
-    // A session that was already running finishes under its own lamp; the broker keeps a light on.
-    const lamps = [...[...seated.keys()].flatMap((i) => (L.desks[i] ? [{ x: L.desks[i].x, y: L.desks[i].y + 10 }] : [])), { x: b.x, y: b.y + 10 }];
-    const key = `${L.width}x${L.height}:${lamps.map((lamp) => `${lamp.x},${lamp.y}`).join(";")}`;
-    if (dark?.key !== key) dark = { key, canvas: darkness(L, lamps) };
-    c.drawImage(dark.canvas, 0, 0);
+    // A session that was already running finishes under its own lamp; a light stays on at the gap in the glass.
+    const lamps: XY[] = [...[...seated.keys()].flatMap((i) => (L.desks[i] ? [at(L.desks[i].x + 1, L.desks[i].y + 0.3, 30)] : [])), at(L.doorX + 1, front + 0.4, 30)];
+    c.save();
+    c.globalCompositeOperation = "source-atop";
+    c.drawImage(darkness(Math.ceil(width), Math.ceil(height), lamps), 0, 0);
+    c.restore();
   }
-  doorSign(c, scene);
+  // Why the gap in the glass is shut, above it and over the dark so it can be read.
+  if (shut) plate(c, at(L.doorX + 0.1, front, 92), scene.paused ? "PAUSED" : "HOLD", 0.5, { fill: scene.paused ? C.warn : C.paper, ink: C.ink, size: 13 });
   const selected = scene.actors.find((actor) => actor.id === scene.selectedId);
   if (selected) {
-    const at = selected.desk !== undefined ? L.desks[selected.desk] : undefined;
-    brackets(c, at?.x ?? selected.x, at?.y ?? selected.y, f);
+    const desk = selected.desk !== undefined ? L.desks[selected.desk] : undefined;
+    const [x, y] = desk ? at(desk.x + 1, desk.y - 0.35, sprites.seatedHead + 44) : at(selected.x, selected.y, sprites.head + (selected.status === "pr_open" ? 14 : 44));
+    const drop = f % 4 < 2 ? 0 : 3;
+    c.beginPath();
+    c.moveTo(x - 9, y - 12 + drop);
+    c.lineTo(x + 9, y - 12 + drop);
+    c.lineTo(x, y + drop);
+    c.closePath();
+    c.fillStyle = C.accent;
+    c.strokeStyle = C.ink;
+    c.lineWidth = 2;
+    c.stroke();
+    c.fill();
   }
 }

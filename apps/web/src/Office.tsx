@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Goal } from "@cf/shared/types";
 import { STATUS } from "./format.ts";
-import { officePlan, skinOf, stepTowards, type OfficePlan, type Point } from "./office.ts";
+import { officePlan, officeRoute, officeScreen, skinOf, walk, type OfficePlan, type Point } from "./office.ts";
 import { drawOffice, type Actor } from "./officeArt.ts";
+import { loadSprites, type Sprites } from "./officeSprites.ts";
 
 const FRAME = 160;
-const SPEED = 7;
+/** Tiles a walking character covers in a frame. */
+const SPEED = 0.4;
+/** Canvas pixels for each pixel of the room, so it stays sharp when scaled up and on dense screens. */
+const DENSITY = 2;
 
 /**
- * Work as an office: every goal is a character. Running sessions type at
- * desks (one desk per session the factory may run), queued goals wait on the
- * bench, open pull requests stand at review spots (one per pull request the
- * factory lets wait), and the fence is the room itself. The same goals as the
+ * Work as an office: every goal is a person. Running sessions type at desks
+ * behind glass (one desk per session the factory may run), queued goals wait
+ * by the sofa, open pull requests stand at review desks (one per pull request
+ * the factory lets wait), and the glass is the fence. The same goals as the
  * board, and a click opens the same panel.
  */
 export function Office({ goals, status, defaultModel, selectedId, now, onSelect }: { goals: Goal[]; status?: FactoryStatus; defaultModel: string; selectedId?: string; now: number; onSelect: (id: string) => void }) {
@@ -19,8 +23,11 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   const canvas = useRef<HTMLCanvasElement>(null);
   const desksBefore = useRef(new Map<string, number>());
   const positions = useRef(new Map<string, Point>());
+  /** What is left of each walker's way, and where it leads. */
+  const routes = useRef(new Map<string, { to: Point; way: Point[] }>());
   const frame = useRef(0);
-  const [scale, setScale] = useState(2);
+  const [scale, setScale] = useState(1);
+  const sprites = useRef<Sprites | undefined>(undefined);
 
   const maxConcurrent = status?.maxConcurrent, maxOpenPullRequests = status?.maxOpenPullRequests;
   const plan = useMemo(
@@ -37,12 +44,13 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
     if (plan) desksBefore.current = new Map(plan.seats.filter((seat) => seat.place === "desk").map((seat) => [seat.goal.id, seat.index]));
   }, [plan]);
 
-  const width = plan?.layout.width;
+  const layout = plan?.layout;
+  const screen = useMemo(() => (layout ? officeScreen(layout) : undefined), [layout]);
+  const width = screen?.width;
   useEffect(() => {
     const element = stage.current;
     if (!element || !width) return;
-    // Whole and half steps keep the pixels square.
-    const fit = () => setScale(Math.max(1, Math.min(4, Math.floor((element.clientWidth / width) * 2) / 2)));
+    const fit = () => setScale(Math.max(0.7, Math.min(DENSITY, element.clientWidth / width)));
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(element);
@@ -55,22 +63,29 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
     const draw = (advance: boolean) => {
       const { plan: current, paused, held: holding, selectedId: selected } = live.current;
       const context = canvas.current?.getContext("2d");
-      if (!current || !context) return;
+      const art = sprites.current;
+      if (!current || !context || !art) return;
+      context.setTransform(DENSITY, 0, 0, DENSITY, 0, 0);
       if (advance) frame.current++;
       const at = positions.current;
       const actors: Actor[] = current.seats.map((seat) => {
         // A goal new to the room walks in through the lobby door; on the first frame everyone is simply there.
         const from = at.get(seat.goal.id) ?? (first || still ? seat : current.layout.entry);
-        const to = still ? seat : advance ? stepTowards(from, seat, SPEED) : from;
+        // The way there goes round the glass and through its gap. It is worked out once, when the goal's place changes.
+        let route = routes.current.get(seat.goal.id);
+        if (!route || route.to.x !== seat.x || route.to.y !== seat.y) route = { to: { x: seat.x, y: seat.y }, way: officeRoute(current.layout, from, seat) };
+        const step = still ? { at: seat as Point, way: [] } : advance ? walk(from, route.way, SPEED) : { at: from, way: route.way };
+        const to = step.at;
+        routes.current.set(seat.goal.id, { to: route.to, way: step.way });
         at.set(seat.goal.id, to);
         const arrived = to.x === seat.x && to.y === seat.y;
         return { id: seat.goal.id, status: seat.goal.status, skin: skinOf(seat.goal.id), x: to.x, y: to.y, walking: !arrived, ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
       });
-      for (const id of at.keys()) if (!current.seats.some((seat) => seat.goal.id === id)) at.delete(id);
+      for (const id of at.keys()) if (!current.seats.some((seat) => seat.goal.id === id)) { at.delete(id); routes.current.delete(id); }
       first = false;
-      drawOffice(context, { layout: current.layout, actors, idle: current.idle, paused, held: holding, inReview: current.seats.filter((seat) => seat.place === "review").length, reviewSpots: current.reviewSpots, merged: current.merged, selectedId: selected }, frame.current);
+      drawOffice(context, { layout: current.layout, screen: officeScreen(current.layout), actors, idle: current.idle, paused, held: holding, inReview: current.seats.filter((seat) => seat.place === "review").length, reviewSpots: current.reviewSpots, merged: current.merged, selectedId: selected }, art, frame.current);
     };
-    draw(false);
+    sprites.current = loadSprites(() => draw(false));
     redraw.current = () => draw(false);
     if (still) return;
     const timer = setInterval(() => !document.hidden && draw(true), FRAME);
@@ -80,24 +95,29 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   const redraw = useRef<() => void>(() => {});
   useEffect(() => redraw.current(), [plan, status?.paused, held, selectedId]);
 
-  if (!plan) return <p className="muted office-empty">Connecting to the factory.</p>;
-  const { layout, seats } = plan;
+  if (!plan || !layout || !screen) return <p className="muted office-empty">Connecting to the factory.</p>;
+  const { seats } = plan;
   const px = (n: number) => `${n * scale}px`;
   const running = seats.filter((seat) => seat.place === "desk").length;
   const queued = seats.filter((seat) => seat.place === "bench").length + plan.queuedHidden;
   const summary = [
     `${plan.desks} desk${plan.desks === 1 ? "" : "s"}, ${running} in use`,
-    `${plan.reviewSpots} review spot${plan.reviewSpots === 1 ? "" : "s"}, ${inReview} taken`,
-    `${queued} waiting${plan.queuedHidden ? ` (${plan.queuedHidden} not on the bench)` : ""}`,
+    `${plan.reviewSpots} review desk${plan.reviewSpots === 1 ? "" : "s"}, ${inReview} taken`,
+    `${queued} waiting${plan.queuedHidden ? ` (${plan.queuedHidden} not in the lobby)` : ""}`,
     `${plan.merged} merged this week`,
     ...(plan.closedHidden ? [`${plan.closedHidden} more closed, on the board`] : []),
   ].join(" · ");
-  const spots: Array<[x: number, y: number, w: number, h: number, title: string]> = [
-    [layout.broker.x - 22, layout.broker.y - 2, 44, 34, "The broker: it holds every credential. Clones, pushes and pull requests all pass through it."],
-    [layout.doorX - 16, 4, 78, 26, "The egress gateway: the only way out, and only to allowlisted hosts."],
-    [layout.reviewX, 4, 100, 26, `Draft pull requests waiting for review (${inReview} of ${plan.reviewSpots}), and the ones merged this week (${plan.merged}).`],
-    [layout.doorX - 18, layout.wallY, 36, 12, status?.paused ? "Paused: no new session starts." : held ? "No new session starts until there is room in review." : "The only door into the fenced room."],
-    [layout.coffee.x, 20, 44, layout.room.height, plan.idle.length ? `${plan.desks - running} free desk${plan.desks - running === 1 ? "" : "s"}: nothing to do.` : "The coffee corner. Every desk is busy."],
+  /** A box on the room around a floor point: so far left of it and above it, so wide and high. */
+  const box = (x: number, y: number, left: number, up: number, w: number, h: number) => {
+    const [sx, sy] = screen.at(x, y);
+    return { left: px(sx - left), top: px(sy - up), width: px(w), height: px(h) };
+  };
+  const free = plan.desks - running;
+  const spots: Array<[style: ReturnType<typeof box>, title: string]> = [
+    [box(layout.doorX + 1.3, 0, 60, 95, 150, 110), "The egress gateway: the only way out, and only to allowlisted hosts."],
+    [box(layout.reviewX + 2, 0, 50, 100, 130, 110), `Draft pull requests waiting for review (${inReview} of ${plan.reviewSpots}), and the ones merged this week (${plan.merged}).`],
+    [box(layout.doorX + 1, layout.corridorY, 30, 60, 60, 70), status?.paused ? "Paused: no new session starts." : held ? "No new session starts until there is room in review." : "The only gap in the glass: the way into the fenced room."],
+    [box(layout.coffee.x + 1, 0.6, 45, 80, 90, 95), plan.idle.length ? `${free} free desk${free === 1 ? "" : "s"}: nothing to do.` : "The coffee corner. Every desk is busy."],
   ];
 
   return (
@@ -105,36 +125,41 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
       <p className="office-summary muted">{summary}</p>
       <div className="office-card">
         <div className="office-stage" ref={stage}>
-          <div className={scale < 2.5 ? "office-room small" : "office-room"} style={{ width: px(layout.width), height: px(layout.height) }}>
-            <canvas ref={canvas} width={layout.width} height={layout.height} aria-hidden="true" />
-            {spots.map(([x, y, w, h, title]) => (
-              <div key={title} className="office-spot" title={title} style={{ left: px(x), top: px(y), width: px(w), height: px(h) }} />
+          <div className={scale < 1.2 ? "office-room small" : "office-room"} style={{ width: px(screen.width), height: px(screen.height) }}>
+            <canvas ref={canvas} width={Math.ceil(screen.width * DENSITY)} height={Math.ceil(screen.height * DENSITY)} aria-hidden="true" />
+            {spots.map(([style, title]) => (
+              <div key={title} className="office-spot" title={title} style={style} />
             ))}
-            {seats.map((seat) => (
-              <button
-                key={seat.goal.id}
-                className={`office-who ${seat.goal.status}${seat.goal.id === selectedId ? " selected" : ""}`}
-                style={{ left: px(seat.x - 9), top: px(seat.y - 12), width: px(18), height: px(30) }}
-                aria-label={`${seat.goal.title}: ${STATUS[seat.goal.status]}`}
-                aria-pressed={seat.goal.id === selectedId}
-                onClick={() => onSelect(seat.goal.id)}
-              >
-                <span className={seat.place === "desk" ? "office-tag below" : "office-tag right"} style={seat.place === "desk" ? { top: px(44), maxWidth: px(78) } : { top: px(13), left: px(17), maxWidth: px(70) }}>
-                  <span className="office-tag-title"><span>{seat.goal.title}</span></span>
-                  <span className="office-tag-meta">{seat.goal.repoId} · {seat.goal.model ?? defaultModel}</span>
-                </span>
-              </button>
-            ))}
+            {seats.map((seat) => {
+              // A session's box covers its desk; anyone else's covers the person.
+              const desk = seat.place === "desk";
+              const style = desk ? box(seat.x + 1, seat.y + 0.5, 46, 78, 92, 100) : box(seat.x, seat.y, 22, 76, 44, 80);
+              return (
+                <button
+                  key={seat.goal.id}
+                  className={`office-who ${seat.goal.status}${seat.goal.id === selectedId ? " selected" : ""}`}
+                  style={style}
+                  aria-label={`${seat.goal.title}: ${STATUS[seat.goal.status]}`}
+                  aria-pressed={seat.goal.id === selectedId}
+                  onClick={() => onSelect(seat.goal.id)}
+                >
+                  <span className={desk ? "office-tag below" : "office-tag right"} style={desk ? { top: px(104), maxWidth: px(150) } : { top: px(34), left: px(40), maxWidth: px(150) }}>
+                    <span className="office-tag-title"><span>{seat.goal.title}</span></span>
+                    <span className="office-tag-meta">{seat.goal.repoId} · {seat.goal.model ?? defaultModel}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
       <p className="office-legend">
-        <span><span className="status queued">Queued</span> on the bench</span>
-        <span><span className="status running">Session running</span> at a desk</span>
-        <span><span className="status pr_open">Pull request open</span> at a review spot</span>
+        <span><span className="status queued">Queued</span> in the lobby</span>
+        <span><span className="status running">Session running</span> at a desk behind the glass</span>
+        <span><span className="status pr_open">Pull request open</span> at a review desk</span>
         <span><span className="status failed">Failed</span>, stopped, abandoned or no changes: in the corridor</span>
         <span><span className="status merged">Merged</span> a trophy on the shelf</span>
-        <span className="muted">A free desk's robot is at the coffee machine.</span>
+        <span className="muted">The ring someone stands in has the colour of their status. A free desk's owner is at the coffee machine.</span>
       </p>
       {goals.length === 0 && <p className="muted">No goals yet. Start an ad hoc task to see a session run.</p>}
     </section>

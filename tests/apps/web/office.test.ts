@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Goal, GoalStatus } from "@cf/shared";
-import { officeLayout, officePlan, skinOf, stepTowards } from "../../../apps/web/src/office.ts";
+import { officeLayout, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
 const limits = { maxConcurrent: 2, maxOpenPullRequests: 3 };
@@ -61,19 +61,84 @@ test("office: the corridor shows the newest that ended without a merge, and coun
   assert.equal(plan.closedHidden, 2);
 });
 
-test("office layout: everything stands inside the room, and nothing shares a spot", () => {
+test("office layout: everything stands on its own floor, and nothing shares a spot", () => {
   for (const [desks, spots] of [[1, 1], [2, 5], [4, 3], [7, 10], [12, 2]] as const) {
     const layout = officeLayout(desks, spots);
     const { room } = layout;
-    for (const d of layout.desks) assert.ok(d.x - 20 >= room.x && d.x + 20 <= room.x + room.width && d.y - 11 >= room.y && d.y + 44 <= layout.wallY, `desk in the room for ${desks} desks`);
-    for (const r of layout.review) assert.ok(r.x >= layout.reviewX && r.y + 16 <= layout.wallY + 12, `review spot on its floor for ${spots} spots`);
-    for (const b of layout.bench) assert.ok(b.y + 16 <= layout.wallY);
-    for (const k of layout.coffee.spots) assert.ok(k.x - 6 >= layout.coffee.x && k.x + 6 <= room.x + room.width && k.y + 18 <= layout.wallY, "idlers stand in the coffee corner");
-    for (const d of layout.desks) assert.ok(d.x + 20 <= layout.coffee.x, "no desk in the coffee corner");
+    const inRoom = (p: { x: number; y: number }, w = 0, d = 0) => p.x >= room.x && p.x + w <= room.x + room.width && p.y >= 0.5 && p.y + d <= room.depth;
+    for (const d of layout.desks) assert.ok(inRoom(d, 2, 1) && d.x + 2 <= layout.coffee.x, `desk in the fenced room, clear of the coffee corner, for ${desks} desks`);
+    for (const k of layout.coffee.spots) assert.ok(inRoom(k) && k.x >= layout.coffee.x, "idlers stand in the coffee corner");
+    assert.ok(layout.coffee.spots.length >= Math.min(desks, 4), "room at the coffee machine for the free desks");
+    for (const r of layout.review) assert.ok(r.x - 1 >= layout.reviewX && r.x + 1 <= layout.width && r.y - 1.4 >= 0.5 && r.y + 0.5 <= layout.corridorY, `review desk on its floor for ${spots} spots`);
+    for (const b of layout.bench) assert.ok(b.x < room.x && b.y < layout.corridorY);
+    for (const c of layout.corridor) assert.ok(c.y > layout.corridorY && c.y < layout.depth);
+    assert.ok(layout.doorX >= room.x && layout.doorX + 2 <= layout.coffee.x, "the gap in the glass is in the room's front");
+    assert.ok(layout.lane > layout.corridorY && layout.lane < layout.depth);
     const all = [...layout.desks, ...layout.coffee.spots, ...layout.bench, ...layout.review, ...layout.corridor].map((p) => `${p.x},${p.y}`);
     assert.equal(new Set(all).size, all.length);
-    assert.equal(layout.height, layout.wallY + 52);
   }
+});
+
+test("office screen: every tile lands inside the picture, and a tile further forward is lower", () => {
+  const layout = officeLayout(4, 3);
+  const screen = officeScreen(layout);
+  for (const [x, y] of [[0, 0], [layout.width, 0], [0, layout.depth], [layout.width, layout.depth]] as const) {
+    const [px, py] = screen.at(x, y);
+    assert.ok(px >= 0 && px <= screen.width && py >= screen.wall && py <= screen.height);
+  }
+  assert.ok(screen.at(0, 0, screen.wall)[1] >= 0, "the top of the back wall is in the picture");
+  assert.ok(screen.at(3, 4)[1] > screen.at(3, 3)[1]);
+  assert.deepEqual(screen.at(2, 1, 10), [screen.at(2, 1)[0], screen.at(2, 1)[1] - 10]);
+});
+
+test("office route: nobody walks through the glass, only through its gap", () => {
+  for (const [desks, spots] of [[2, 5], [4, 3], [8, 2]] as const) {
+    const layout = officeLayout(desks, spots);
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    for (const from of places) for (const to of places) {
+      const route = officeRoute(layout, from, to);
+      assert.deepEqual(route.at(-1), to);
+      let at = from;
+      for (const next of route) {
+        // Walk the leg in small steps and watch which floor each step is on.
+        for (let i = 1; i <= 40; i++) {
+          const a = { x: at.x + ((next.x - at.x) * (i - 1)) / 40, y: at.y + ((next.y - at.y) * (i - 1)) / 40 };
+          const b = { x: at.x + ((next.x - at.x) * i) / 40, y: at.y + ((next.y - at.y) * i) / 40 };
+          const za = zoneOf(layout, a), zb = zoneOf(layout, b);
+          if (za === zb) continue;
+          const pair = [za, zb].sort().join(">");
+          assert.ok(pair !== "lobby>room" && pair !== "review>room" && pair !== "lobby>review", `${za} to ${zb} through a wall`);
+          if (pair === "corridor>room") assert.ok(b.x >= layout.doorX && b.x <= layout.doorX + 2, "in or out of the room only through the gap");
+        }
+        at = next;
+      }
+    }
+  }
+});
+
+test("office walk: every walk arrives, never turns back, and keeps to its route", () => {
+  const layout = officeLayout(4, 3);
+  const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.review, ...layout.corridor];
+  for (const from of places) for (const to of places) {
+    const route = officeRoute(layout, from, to);
+    const length = route.reduce((sum, p, i) => sum + Math.hypot(p.x - (route[i - 1] ?? from).x, p.y - (route[i - 1] ?? from).y), 0);
+    let state = { at: from, way: route }, steps = 0;
+    while (state.way.length > 0) {
+      const before = state;
+      state = walk(state.at, state.way, 0.4);
+      assert.ok(state.way.length <= before.way.length);
+      assert.ok(++steps <= Math.ceil(length / 0.4) + 1, "a walk takes no longer than its length");
+    }
+    assert.deepEqual(state.at, to);
+  }
+  assert.deepEqual(walk({ x: 0, y: 0 }, [{ x: 3, y: 0 }, { x: 3, y: 4 }], 4), { at: { x: 3, y: 1 }, way: [{ x: 3, y: 4 }] });
+});
+
+test("office route: on one floor the way is straight, and it never starts where you already are", () => {
+  const layout = officeLayout(4, 3);
+  assert.deepEqual(officeRoute(layout, layout.entry, layout.bench[0]!), [layout.bench[0]]);
+  const lane = { x: layout.doorX + 1, y: layout.lane };
+  assert.notDeepEqual(officeRoute(layout, lane, layout.desks[0]!)[0], lane);
 });
 
 test("office: a walk arrives exactly, and a goal keeps its colour", () => {

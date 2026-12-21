@@ -1,69 +1,136 @@
 import type { Goal } from "@cf/shared/types";
 
 // The Office view's logic, without any drawing: how big the room is for the
-// factory's limits, and where each goal stands in it. Sizes are in the room's
-// own pixels; the view scales them up.
+// factory's limits, and where each goal stands in it. The room is a grid of
+// floor tiles seen from a corner (isometric): x runs along the back wall to
+// the right, y towards the viewer. The view turns tiles into pixels.
 
 export interface Point {
   x: number;
   y: number;
 }
 
-/** The room for a number of desks and review spots. A character's point is its top centre. */
+/** The room for a number of desks and review spots, in tiles. A character's point is where its feet are. */
 export interface OfficeLayout {
+  /** Tiles across: the lobby, the fenced room, the review area. */
   width: number;
-  height: number;
-  /** The fenced room's floor: desks stand here. */
-  room: { x: number; y: number; width: number; height: number };
+  /** Tiles deep: the rooms, then the corridor in front. */
+  depth: number;
+  /** The fenced room's floor: desks stand here. Glass on its left, right and front. */
+  room: { x: number; y: number; width: number; depth: number };
   /** Where the review area's floor starts. */
   reviewX: number;
-  /** The top of the wall under the fenced room; the corridor is below it. */
-  wallY: number;
-  /** The middle of the fenced room's one door, and of the egress hatch above it. */
+  /** Where the corridor starts, in front of the rooms. */
+  corridorY: number;
+  /** The line people walk along in the corridor. */
+  lane: number;
+  /** The gap in the glass, on the room's front edge: from this x, two tiles wide. The egress hatch is in the back wall above it. */
   doorX: number;
+  /** A desk covers two tiles to the right of its point and one towards the viewer; its owner sits behind it. */
   desks: Point[];
-  /** The coffee corner inside the fenced room: where its machine stands, and where the free desks' characters idle. */
+  /** The coffee corner inside the fenced room: where its counter stands, and where the free desks' characters idle. */
   coffee: { x: number; spots: Point[] };
   bench: Point[];
+  /** Where someone with an open pull request stands: in front of their review desk, which is a tile behind them. */
   review: Point[];
   corridor: Point[];
-  broker: Point;
-  /** Where a new task walks in. */
+  /** Where a new task walks in: the door in the lobby's wall. */
   entry: Point;
 }
 
-const WALL = 34;
-const LOBBY = 108;
-const COLUMN = 84;
-const ROW = 58;
-const NOOK = 44;
+const LOBBY = 4;
+const CORRIDOR = 3;
+const NOOK = 2;
+const COFFEE: readonly Point[] = [{ x: 1.3, y: 1.4 }, { x: 0.5, y: 2.3 }, { x: 1.5, y: 3.1 }, { x: 0.6, y: 4.2 }, { x: 1.4, y: 5.2 }, { x: 0.7, y: 6.2 }];
 
 export function officeLayout(desks: number, reviewSpots: number): OfficeLayout {
   const columns = Math.max(2, Math.min(4, Math.ceil(desks / 2)));
   const rows = Math.max(1, Math.ceil(desks / columns));
-  const roomHeight = Math.max(130, rows * ROW + 14, reviewSpots * 26 + 14);
-  const nookX = LOBBY + columns * COLUMN;
-  const roomWidth = columns * COLUMN + NOOK;
-  const reviewX = LOBBY + roomWidth + 8;
-  const wallY = WALL + roomHeight;
-  const doorX = LOBBY + (columns * COLUMN) / 2;
-  const pad = Math.floor((roomHeight - rows * ROW - 14) / 2);
-  const step = Math.min(40, Math.floor((roomHeight - 14) / Math.max(1, reviewSpots)));
-  const corridorY = wallY + 24;
+  // Review has desks too: one column of them, or two when there are many spots.
+  const reviewColumns = reviewSpots > 4 ? 2 : 1;
+  const reviewRows = Math.ceil(reviewSpots / reviewColumns);
+  const depth = Math.ceil(Math.max(8, rows * 3.5 + 1, reviewRows * 2.8 + 0.8));
+  const roomWidth = columns * 3 + NOOK;
+  const nookX = LOBBY + roomWidth - NOOK;
+  const reviewX = LOBBY + roomWidth;
+  const doorX = LOBBY + Math.floor((columns * 3) / 2) - 1;
+  // A lone row of desks stands in the middle of the room, not against the back wall.
+  const firstRow = rows === 1 ? 3 : 1.5;
   return {
-    width: reviewX + 100,
-    height: wallY + 52,
-    room: { x: LOBBY, y: WALL, width: roomWidth, height: roomHeight },
+    width: reviewX + reviewColumns * 3 + 1,
+    depth: depth + CORRIDOR,
+    room: { x: LOBBY, y: 0, width: roomWidth, depth },
     reviewX,
-    wallY,
+    corridorY: depth,
+    lane: depth + 1,
     doorX,
-    desks: Array.from({ length: desks }, (_, i) => ({ x: LOBBY + 42 + (i % columns) * COLUMN, y: WALL + 12 + pad + Math.floor(i / columns) * ROW })),
-    coffee: { x: nookX, spots: Array.from({ length: Math.floor((roomHeight - 44) / 22) + 1 }, (_, i) => ({ x: nookX + (i % 2 ? 27 : 17), y: WALL + 24 + i * 22 })) },
-    bench: Array.from({ length: Math.floor((roomHeight - 30) / 27) + 1 }, (_, i) => ({ x: 14, y: WALL + 14 + i * 27 })),
-    review: Array.from({ length: reviewSpots }, (_, i) => ({ x: reviewX + 12, y: WALL + 14 + i * step })),
-    corridor: [{ x: 30, y: corridorY }, { x: reviewX + 16, y: corridorY }],
-    broker: { x: doorX + 40, y: wallY + 14 },
-    entry: { x: 50, y: WALL + 4 },
+    desks: Array.from({ length: desks }, (_, i) => ({ x: LOBBY + 0.6 + (i % columns) * 2.9, y: firstRow + Math.floor(i / columns) * 3.5 })),
+    coffee: { x: nookX, spots: COFFEE.filter((spot) => spot.y <= depth - 1).map((spot) => ({ x: nookX + spot.x, y: spot.y })) },
+    bench: Array.from({ length: Math.floor((depth - 3.2) / 1.6) + 1 }, (_, i) => ({ x: 1.4, y: 2.6 + i * 1.6 })),
+    review: Array.from({ length: reviewSpots }, (_, i) => ({ x: reviewX + 1.7 + (i % reviewColumns) * 3, y: 2.4 + Math.floor(i / reviewColumns) * 2.8 })),
+    corridor: [{ x: 1.6, y: depth + 2 }, { x: reviewX + 1.2, y: depth + 2 }],
+    entry: { x: 0.7, y: 1.7 },
+  };
+}
+
+export type Zone = "lobby" | "room" | "review" | "corridor";
+
+/** Which floor a point is on. The glass stands between the room and the three others; the lobby and review are open to the corridor. */
+export function zoneOf(layout: OfficeLayout, p: Point): Zone {
+  if (p.y >= layout.corridorY) return "corridor";
+  return p.x < layout.room.x ? "lobby" : p.x < layout.reviewX ? "room" : "review";
+}
+
+/**
+ * The way from one point to another on foot: the points to walk to in turn,
+ * ending with `to`. Between two floors it goes along the corridor, and in or
+ * out of the fenced room only through the gap in the glass.
+ */
+export function officeRoute(layout: OfficeLayout, from: Point, to: Point): Point[] {
+  const start = zoneOf(layout, from), end = zoneOf(layout, to);
+  if (start === end) return [to];
+  const { lane } = layout, gap = layout.doorX + 1;
+  // Out to the corridor, and back in from it.
+  const out = (zone: Zone, p: Point): Point[] => (zone === "room" ? [{ x: gap, y: layout.corridorY - 0.6 }, { x: gap, y: lane }] : zone === "corridor" ? [] : [{ x: p.x, y: lane }]);
+  const way = [...out(start, from), ...out(end, to).reverse(), to];
+  return way.filter((p, i) => (i === 0 ? p.x !== from.x || p.y !== from.y : p.x !== way[i - 1]!.x || p.y !== way[i - 1]!.y));
+}
+
+/**
+ * One frame of a walk: `speed` tiles along the way, round its corners. Returns
+ * where the walker is now and what is left of the way; keep that for the next
+ * frame, since a route worked out afresh from the middle of a leg can lead back.
+ */
+export function walk(from: Point, way: Point[], speed: number): { at: Point; way: Point[] } {
+  let at = from, left = speed, rest = way;
+  while (rest.length > 0 && left > 0) {
+    const next = rest[0]!, distance = Math.hypot(next.x - at.x, next.y - at.y);
+    if (distance <= left) { at = next; left -= distance; rest = rest.slice(1); }
+    else { at = stepTowards(at, next, left); left = 0; }
+  }
+  return { at, way: rest };
+}
+
+/** Tiles to pixels: a tile is 56 wide and 28 high on screen, and `z` lifts a point off the floor. */
+export const TILE = 28;
+const WALL = 104;
+
+export interface OfficeScreen {
+  width: number;
+  height: number;
+  /** How high the back walls stand, in pixels. */
+  wall: number;
+  at: (x: number, y: number, z?: number) => [number, number];
+}
+
+export function officeScreen(layout: OfficeLayout): OfficeScreen {
+  const originX = layout.depth * TILE + 12;
+  const originY = WALL + 14;
+  return {
+    width: (layout.width + layout.depth) * TILE + 24,
+    height: originY + ((layout.width + layout.depth) * TILE) / 2 + 30,
+    wall: WALL,
+    at: (x, y, z = 0) => [originX + (x - y) * TILE, originY + ((x + y) * TILE) / 2 - z],
   };
 }
 
