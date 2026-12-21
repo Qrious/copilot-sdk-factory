@@ -62,3 +62,74 @@ export class SimulatedPullRequests implements PullRequestWatcher {
     return Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
   }
 }
+
+/**
+ * Made-up history for `npm run dev:api`, so the Metrics view has something to
+ * show: eight weeks of goals in two repositories, with follow-ups falling
+ * over time the way a factory that is getting darker would. Never used
+ * outside dev mode.
+ */
+export async function seedHistory(store: import("./store.ts").Store, now = Date.now()): Promise<void> {
+  const hour = 3_600_000;
+  let n = 0;
+  let inReview = 0;
+  // A small deterministic generator, so the picture is the same on every start.
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let week = 7; week >= 0; week--) {
+    const perWeek = 3 + Math.round(rand() * 3) + (7 - week) / 2;
+    for (let i = 0; i < perWeek; i++) {
+      n += 1;
+      const created = now - week * 7 * 24 * hour - rand() * 5 * 24 * hour - 2 * hour;
+      const repoId = rand() < 0.6 ? "orders-api" : "portal-web";
+      const id = `seed${n.toString().padStart(3, "0")}`;
+      const roll = rand();
+      const followUps = rand() < 0.6 - (7 - week) * 0.07 ? 1 + Math.round(rand()) : 0;
+      const events: Array<[number, string, string, Record<string, unknown>?]> = [];
+      let t = created;
+      events.push([t, "factory.queued", "Task queued"]);
+      let status: Goal["status"] = "merged";
+      for (let s = 0; s <= followUps; s++) {
+        t += (0.1 + rand() * 1.5) * hour;
+        events.push([t, "factory.started", "Session pod started"]);
+        events.push([t + 0.2 * hour, "assistant.usage", "", { inputTokens: 40_000 + Math.round(rand() * 60_000), outputTokens: 3_000 + Math.round(rand() * 6_000) }]);
+        if (rand() < 0.15) events.push([t + 0.3 * hour, "permission.deny", "shell: curl https://example.invalid (not covered by a rule)"]);
+        t += (0.3 + rand() * 1.2) * hour;
+        if (s === 0 && roll < 0.1) {
+          events.push([t, "factory.failed", rand() < 0.5 ? "The changes conflict with main once linux's own commits are left out" : "The session pod disappeared without reporting a result"]);
+          status = "failed";
+          break;
+        }
+        events.push([t, "factory.pr_open", "Done"]);
+        if (s < followUps) {
+          t += (2 + rand() * 20) * hour;
+          events.push([t, "person.message", "Please also cover the edge case"]);
+        }
+      }
+      if (status !== "failed") {
+        t += (3 + rand() * 40) * hour;
+        if (t > now && inReview < 2) {
+          // Still waiting on review; at most two, so the dev board's review queue is not full.
+          status = "pr_open";
+          inReview += 1;
+        } else {
+          t = Math.min(t, now - hour);
+          if (roll > 0.92) {
+            events.push([t, "factory.abandoned", "The pull request was abandoned"]);
+            status = "abandoned";
+          } else {
+            events.push([t, "factory.merged", "The pull request was merged"]);
+          }
+        }
+      }
+      const iso = (ms: number) => new Date(Math.min(ms, now)).toISOString();
+      await store.createGoal({
+        id, title: `Example goal ${n}`, description: "Made-up history for the dev board.", source: "adhoc", repoId, tier: "routine",
+        stage: status === "failed" ? "build" : "review", status, branch: `factory/${id}`, sessions: followUps + 1,
+        ...(status === "failed" ? {} : { prUrl: `https://example.invalid/pr/${n}`, prId: 1000 + n }),
+        createdAt: iso(created), updatedAt: iso(t),
+      });
+      await store.addEvents(id, events.filter(([at]) => at <= now).map(([at, type, text, data]) => ({ at: iso(at), type, text, ...(data ? { data } : {}) })));
+    }
+  }
+}

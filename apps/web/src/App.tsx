@@ -1,9 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type SavedInstruction, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
+import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
 import { Chat } from "./Chat.tsx";
+import { STATUS, age, safeLink } from "./format.ts";
+import { FactoryView } from "./FactoryView.tsx";
+import { Inbox } from "./Inbox.tsx";
+import { Metrics } from "./Metrics.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
-import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, replyToGoal, getInstructions, deleteInstruction, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+
+const VIEWS = [
+  { id: "work", title: "Work" },
+  { id: "inbox", title: "Inbox" },
+  { id: "metrics", title: "Metrics" },
+  { id: "factory", title: "Factory" },
+] as const;
+type View = (typeof VIEWS)[number]["id"];
+
+/** The view lives in the address (#/metrics), so a reload or a bookmark keeps it. */
+function useView(): View {
+  const read = (): View => {
+    const id = window.location.hash.replace(/^#\/?/, "");
+    return (VIEWS.find((v) => v.id === id)?.id ?? "work") as View;
+  };
+  const [view, setView] = useState<View>(read);
+  useEffect(() => {
+    const onHash = () => setView(read());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return view;
+}
 
 const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "plan", title: "Plan", hint: "Your tickets, and proposals" },
@@ -11,33 +38,15 @@ const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "build", title: "Build", hint: "Tasks and code" },
   { id: "test", title: "Test", hint: "Verify" },
   { id: "review", title: "Review", hint: "Pull request" },
-  { id: "closed", title: "Closed", hint: "Merged, abandoned, stopped, failed or no changes" },
+  { id: "closed", title: "Closed", hint: "The last 7 days: merged, abandoned, stopped, failed or no changes" },
 ];
 
-const STATUS: Record<GoalStatus, string> = {
-  queued: "Queued",
-  running: "Session running",
-  pr_open: "Pull request open",
-  merged: "Merged",
-  abandoned: "Pull request abandoned",
-  no_changes: "No changes",
-  stopped: "Stopped",
-  failed: "Failed",
-};
+
 
 const isClosed = (goal: Goal) => FINAL_STATUSES.includes(goal.status);
 const column = (goal: Goal) => (isClosed(goal) ? "closed" : goal.stage);
 
-function age(iso: string, now: number): string {
-  const minutes = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
-}
 
-/** Links come from the factory's own services, but only web addresses are ever made clickable. */
-const safeLink = (url: string | undefined) => (url && /^https:\/\//.test(url) ? url : undefined);
 
 export function App() {
   const [info, setInfo] = useState<FactoryInfo>();
@@ -47,7 +56,8 @@ export function App() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const [showInstructions, setShowInstructions] = useState(false);
+  const view = useView();
+  const inboxCount = goals.filter((g) => g.status === "pr_open").length + (status?.paused && status.by === "trigger" ? 1 : 0);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(Date.now());
@@ -117,9 +127,15 @@ export function App() {
   const act = (action: () => Promise<unknown>) => action().catch((e: Error) => setError(e.message));
   const byColumn = useMemo(() => {
     const map = new Map<string, Goal[]>();
-    for (const goal of goals) map.set(column(goal), [...(map.get(column(goal)) ?? []), goal]);
+    // Closed goals stay on the board for a week; older ones are in Metrics.
+    const recent = now - 7 * 86_400_000;
+    for (const goal of goals) {
+      if (column(goal) === "closed" && Date.parse(goal.updatedAt) < recent) continue;
+      map.set(column(goal), [...(map.get(column(goal)) ?? []), goal]);
+    }
+    map.set("closed", (map.get("closed") ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     return map;
-  }, [goals]);
+  }, [goals, now]);
 
   return (
     <div className="app">
@@ -128,6 +144,14 @@ export function App() {
           <h1>Copilot Factory</h1>
           <p className="muted">{info ? info.organization.replace(/^https:\/\//, "") : "Connecting"}</p>
         </div>
+        <nav className="tabs" aria-label="Views">
+          {VIEWS.map((v) => (
+            <a key={v.id} href={`#/${v.id}`} className={view === v.id ? "tab on" : "tab"} aria-current={view === v.id ? "page" : undefined}>
+              {v.title}
+              {v.id === "inbox" && inboxCount > 0 && <span className="badge">{inboxCount}</span>}
+            </a>
+          ))}
+        </nav>
         <div className="top-right">
           <span className="meter" title="Sessions running, out of the most that run at once">
             <strong>{status?.running ?? "?"}</strong> of {status?.maxConcurrent ?? "?"} sessions
@@ -135,10 +159,6 @@ export function App() {
           <span className="meter" title="Draft pull requests waiting for review. At the limit, no new session starts.">
             <strong>{status?.openPullRequests ?? "?"}</strong> of {status?.maxOpenPullRequests ?? "?"} in review
           </span>
-          <span className="meter" title="Follow-up sessions: replies people had to give. In a dark factory this trends to zero; save repeated corrections as instructions.">
-            <strong>{status?.followUps ?? "?"}</strong> follow-up{status?.followUps === 1 ? "" : "s"}
-          </span>
-          <button onClick={() => setShowInstructions(true)}>Instructions</button>
           <span className={live ? "dot live" : "dot"} title={live ? "Live updates on" : "Reconnecting"} />
           {status?.paused ? (
             <button onClick={() => act(() => resumeFactory().then(setStatus))}>Resume</button>
@@ -184,7 +204,23 @@ export function App() {
         </p>
       )}
 
-      <main className={selected ? "layout with-detail" : "layout"}>
+      {view === "inbox" && (
+        <Inbox
+          goals={goals}
+          status={status}
+          now={now}
+          onOpen={(id) => {
+            setSelectedId(id);
+            window.location.hash = "#/work";
+          }}
+        />
+      )}
+      {view === "metrics" && <Metrics />}
+      {view === "factory" && info && (
+        <FactoryView info={info} status={status} tickets={ticketList} now={now} act={act} setStatus={setStatus} />
+      )}
+
+      {view === "work" && <main className={selected ? "layout with-detail" : "layout"}>
         <section className="board" aria-label="Goals by stage">
           {COLUMNS.map((col) => {
             const list = byColumn.get(col.id) ?? [];
@@ -226,9 +262,7 @@ export function App() {
             maxFollowUps={status?.maxFollowUps ?? 2}
           />
         )}
-      </main>
-
-      {showInstructions && <Instructions onClose={() => setShowInstructions(false)} />}
+      </main>}
 
       {creating && info && (
         <NewTask
@@ -391,52 +425,6 @@ function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal
       </details>
       <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} onReply={onReply} />
     </aside>
-  );
-}
-
-/** Instructions saved from replies. Every later session in the repository gets them, after the private instruction files. */
-function Instructions({ onClose }: { onClose: () => void }) {
-  const [list, setList] = useState<SavedInstruction[]>();
-  const [problem, setProblem] = useState<string>();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const load = useCallback(() => getInstructions().then(setList, (e: Error) => setProblem(e.message)), []);
-  useEffect(() => {
-    dialog.current?.showModal();
-    void load();
-  }, [load]);
-  return (
-    <dialog ref={dialog} onClose={onClose} className="dialog">
-      <h2>Saved instructions</h2>
-      <p className="muted">
-        Saved from replies on the board. Every later session in the repository gets them, after the private files in
-        <code> instructions/</code>. A correction that keeps coming back belongs here, so you stop having to give it.
-      </p>
-      {problem && <p className="banner" role="alert">{problem}</p>}
-      {list && list.length === 0 && <p className="muted">None yet. Tick "Also save as an instruction" when you reply.</p>}
-      {list && list.length > 0 && (
-        <ul className="instruction-list">
-          {list.map((item) => (
-            <li key={item.id}>
-              <span className="tag muted">{item.repoId}</span>
-              <span className="pre">{item.text}</span>
-              <button
-                className="danger small"
-                onClick={() => {
-                  if (window.confirm("Delete this instruction? Sessions started after this no longer get it.")) {
-                    deleteInstruction(item.id).then(load, (e: Error) => setProblem(e.message));
-                  }
-                }}
-              >
-                Delete
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="dialog-actions">
-        <button onClick={onClose}>Close</button>
-      </div>
-    </dialog>
   );
 }
 

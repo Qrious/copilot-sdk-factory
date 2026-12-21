@@ -10,6 +10,8 @@ export interface Store {
   updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined>;
   addEvents(goalId: string, events: NewSessionEvent[]): Promise<SessionEvent[]>;
   listEvents(goalId: string, afterSeq?: number): Promise<SessionEvent[]>;
+  /** Every goal's events since a moment, for the metrics. */
+  listEventsSince(since: string): Promise<SessionEvent[]>;
   getState(): Promise<FactoryState>;
   setState(state: FactoryState): Promise<void>;
   addInstruction(instruction: SavedInstruction): Promise<void>;
@@ -80,6 +82,10 @@ export class MemoryStore implements Store {
 
   async listEvents(goalId: string, afterSeq = 0): Promise<SessionEvent[]> {
     return (this.events.get(goalId) ?? []).filter((event) => event.seq > afterSeq);
+  }
+
+  async listEventsSince(since: string): Promise<SessionEvent[]> {
+    return [...this.events.values()].flat().filter((event) => event.at >= since);
   }
 }
 
@@ -195,6 +201,14 @@ export class PgStore implements Store {
     } finally {
       client.release();
     }
+  }
+
+  async listEventsSince(since: string): Promise<SessionEvent[]> {
+    const result = await this.pool.query<{ goal_id: string; seq: number; at: Date; type: string; text: string; data: Record<string, unknown> | null }>(
+      "select goal_id, seq, at, type, text, data from events where at >= $1 order by goal_id, seq",
+      [since],
+    );
+    return result.rows.map((row) => ({ goalId: row.goal_id, seq: row.seq, at: row.at.toISOString(), type: row.type, text: row.text, data: row.data ?? undefined }));
   }
 
   async listEvents(goalId: string, afterSeq = 0): Promise<SessionEvent[]> {

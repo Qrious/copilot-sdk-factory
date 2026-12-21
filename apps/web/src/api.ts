@@ -1,8 +1,11 @@
+import type { Metrics } from "@cf/shared/metrics";
 import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
   organization: string;
-  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier }>;
+  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string }>;
+  feeds: Array<{ project?: string; name: string }>;
+  tickets: { query: string; timeZone: string };
   status: FactoryStatus;
 }
 
@@ -56,3 +59,5 @@ export const replyToGoal = async (id: string, text: string, saveAsInstruction?: 
 
 export const getInstructions = async () => (await call<{ instructions: SavedInstruction[] }>("/api/instructions")).instructions;
 export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instructions/${id}/delete`);
+
+export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);

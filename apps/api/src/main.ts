@@ -1,5 +1,5 @@
 import { loadConfig, log, requireEnv } from "@cf/shared";
-import { SimulatedLauncher, SimulatedPullRequests } from "./dev.ts";
+import { SimulatedLauncher, SimulatedPullRequests, seedHistory } from "./dev.ts";
 import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
@@ -32,6 +32,8 @@ if (dev) {
   });
 }
 await store.init();
+// Dev mode only: a made-up past, so the Metrics view has something to show (DEV_HISTORY=0 for an empty board).
+if (dev && process.env.DEV_HISTORY !== "0") await seedHistory(store);
 
 const signingKey = dev ? "dev-signing-key" : requireEnv("SESSION_SIGNING_KEY");
 const internalKey = dev ? "dev-internal-key" : requireEnv("INTERNAL_KEY");

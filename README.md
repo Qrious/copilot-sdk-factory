@@ -167,6 +167,15 @@ repository), so this is where organization-specific guidance goes.
 `bootstrap/deploy.sh` loads it into the cluster; run it again after a change.
 See [instructions/README.md](instructions/README.md).
 
+### The views
+
+- **Work**: your tickets (Tasks grouped under their PBI or Bug) and the goals moving through the stages. Closed goals stay for a week.
+- **Inbox**: what is waiting on you. In a dark factory this is the main screen, and it should get shorter.
+- **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
+- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, and the instructions saved from replies.
+
+In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up history, so Metrics has something to show; `DEV_HISTORY=0` starts empty.
+
 ### Watching a session, and replying
 
 Click a goal to see its sessions as a conversation: the task and your replies,
@@ -217,6 +226,7 @@ Phase 1, the walking skeleton, is built:
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
 - The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. Read only; starting work from a ticket is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
+- Four views: **Work** (the board), **Inbox** (pull requests to review, sessions that ended without one, a stop trigger), **Metrics** (speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Factory** (limits, pause, repositories, tickets, feeds, saved instructions).
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The first three rungs of the permission handler: hard deny, rule allow, tier.

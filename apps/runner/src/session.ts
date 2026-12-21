@@ -62,10 +62,13 @@ function forward(event: SdkEvent, broker: Broker): void {
     case "skill.invoked":
       broker.event(event.type, JSON.stringify(event.data).slice(0, 300), { ...event.data } as Record<string, unknown>);
       break;
-    case "assistant.usage":
-      // Kept for the telemetry phase; not shown as a line of its own.
-      broker.event(event.type, "", { ...event.data } as Record<string, unknown>);
+    case "assistant.usage": {
+      // For the Metrics view; not shown as a line of its own. Only what the
+      // metrics use, so the event stays small.
+      const { model, inputTokens, outputTokens, cacheReadTokens, reasoningTokens, cost, duration } = event.data;
+      broker.event(event.type, "", { model, inputTokens, outputTokens, cacheReadTokens, reasoningTokens, cost, duration });
       break;
+    }
     case "session.error":
       broker.event(event.type, JSON.stringify(event.data).slice(0, 1000));
       break;

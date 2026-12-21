@@ -3,6 +3,7 @@
 // request in the fake Azure DevOps, with the review queue and the kill switch
 // holding on the way.
 import assert from "node:assert/strict";
+import type { Metrics } from "../packages/shared/src/metrics.ts";
 import type { FactoryStatus, Goal, SessionEvent, TicketDetail, TicketList } from "../packages/shared/src/types.ts";
 
 const API = process.env.E2E_API ?? "http://localhost:18080";
@@ -155,5 +156,15 @@ await call(API, `/api/goals/${c.id}/stop`, {});
 assert.equal((await goal(c.id)).goal.status, "stopped");
 await call(API, "/api/factory/resume", {});
 assert.equal((await status()).paused, false);
+
+step("Metrics count what happened");
+const metrics = await call<Metrics>(API, "/api/metrics?weeks=4");
+assert.equal(metrics.kpis.merged, 2, "A and B were merged");
+assert.equal(metrics.followUps, 1, "one reply");
+assert.equal(metrics.kpis.followUpsPerMerged, 0.5);
+assert.equal(metrics.kpis.firstPassShare, 0.5, "B needed no follow-up");
+assert.ok(metrics.sessions >= 3, `sessions counted (${metrics.sessions})`);
+assert.equal(metrics.outcomes.stopped, 1, "the goal stopped by the kill switch");
+console.log(`merged ${metrics.kpis.merged}, sessions ${metrics.sessions}, follow-ups per merged ${metrics.kpis.followUpsPerMerged}, agent ${metrics.time.agentHours} h`);
 
 console.log("\nAll end-to-end checks passed.");

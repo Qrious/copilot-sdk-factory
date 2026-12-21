@@ -59,8 +59,8 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 | `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `ado.ts` (Azure DevOps REST calls) |
 | `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, base branch, follow-ups, getting commits onto the goal's branch), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
-| `apps/web/src` | The board: `App.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `api.ts`, `styles.css` |
-| `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), session tokens, HTTP helpers |
+| `apps/web/src` | `App.tsx` (the views and the Work board), `Inbox.tsx`, `Metrics.tsx` (SVG charts), `FactoryView.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `groups.ts` (tasks under their item), `format.ts`, `api.ts`, `styles.css` |
+| `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), the metrics (`metrics.ts`, a pure function of goals and events), session tokens, HTTP helpers |
 | `deploy/` | Kustomize manifests: namespaces, fence (runtime class, admission policy, quota, RBAC), network policies, the services |
 | `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
 | `instructions/` | The owner's private instructions for the agent. Git-ignored apart from `README.md` and `*.example.md`; never commit a real one |
@@ -124,6 +124,8 @@ design discussion first, not a pull request.
 | Change which tickets the board lists | `azureDevOps.tickets.query` in `factory.yaml` (no code), or `apps/broker/src/tickets.ts` | `tests/apps/broker/tickets.test.ts`, the fake's work items in `e2e/fake-ado/server.ts` |
 | Change what a session is told | `prompt()` in `apps/runner/src/session.ts` | `tests/apps/runner/session.test.ts` |
 | Change how follow-ups work | `reply()` and `conversation()` in `apps/api/src/factory.ts`, `prepare()` in `workspace.ts` | `tests/apps/api/api.test.ts`, `tests/apps/runner/workspace.test.ts` |
+| Add or change a metric | `computeMetrics` in `packages/shared/src/metrics.ts` (from goals and events only; store nothing extra) | `tests/packages/shared/metrics.test.ts`, `apps/web/src/Metrics.tsx` |
+| Add a chart | `apps/web/src/Metrics.tsx`: one axis per chart, the `--series-*` colours in order, a hover tooltip, a legend for two or more series, a table view | Look at it in light and dark mode |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |

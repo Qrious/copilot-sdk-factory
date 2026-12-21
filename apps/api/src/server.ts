@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { HttpError, bearer, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import { HttpError, bearer, computeMetrics, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -58,6 +58,14 @@ export function publicServer(options: PublicServerOptions): Server {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (path === "/api/metrics" && req.method === "GET") {
+      const weeks = Math.min(52, Math.max(1, Number(url.searchParams.get("weeks") ?? 8) || 8));
+      const now = new Date();
+      // A goal's whole history counts (a goal can start before the period it ends in).
+      const since = new Date(now.getTime() - (weeks + 26) * 7 * 86_400_000).toISOString();
+      return sendJson(res, 200, computeMetrics(await store.listGoals(), await store.listEventsSince(since), now, weeks));
+    }
+
     if (path === "/api/tickets" && req.method === "GET") return sendJson(res, 200, tickets.get());
     const ticketMatch = /^\/api\/tickets\/(\d{1,10})$/.exec(path);
     if (ticketMatch && req.method === "GET") return sendJson(res, 200, { ticket: await tickets.detail(Number(ticketMatch[1])) });
@@ -82,7 +90,12 @@ export function publicServer(options: PublicServerOptions): Server {
     if (path === "/api/factory" && req.method === "GET") {
       return sendJson(res, 200, {
         organization: config.azureDevOps.organization,
-        repos: config.azureDevOps.repos.map((repo) => ({ id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default })),
+        repos: config.azureDevOps.repos.map((repo) => ({
+          id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default,
+          defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
+        })),
+        feeds: config.azureDevOps.feeds,
+        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone },
         status: await factory.status(),
       });
     }
