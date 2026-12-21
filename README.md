@@ -133,3 +133,7 @@ The PAT needs Packaging (read). New certificates: `bootstrap/deploy.sh --rotate-
 - The pull request is not yet linked to a work item.
 - Backpressure counts the factory's own open pull requests only. It learns a PR was merged or abandoned by asking Azure DevOps once a minute.
 - The web app has no login. `open.sh` binds it to 127.0.0.1 for that reason; do not expose it another way.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
