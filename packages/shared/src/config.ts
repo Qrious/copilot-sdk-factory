@@ -58,6 +58,13 @@ export interface TicketsConfig {
   query: string;
   /** The time zone whose date decides which sprint is current. */
   timeZone: string;
+  /**
+   * Whether a goal can be started from a task, not only from a backlog item
+   * (PBI, Bug). Off by default: the design's unit of work is the backlog item.
+   */
+  startTasks: boolean;
+  /** Work item types that count as tasks. */
+  taskTypes: string[];
 }
 
 /** Every ticket assigned to the PAT's owner that is not finished, in any project. */
@@ -150,6 +157,9 @@ export function parseConfig(text: string): FactoryConfig {
     throw new ConfigError("azureDevOps.tickets.query is only the WHERE clause, without SELECT, FROM, ORDER BY or ASOF");
   }
   const ticketProject = optStr(tickets.project, "azureDevOps.tickets.project");
+  const taskTypes = tickets.taskTypes === undefined ? ["Task"] : tickets.taskTypes;
+  if (!Array.isArray(taskTypes) || taskTypes.some((t) => typeof t !== "string" || !t.trim())) throw new ConfigError("azureDevOps.tickets.taskTypes must be a list of work item type names");
+  if (tickets.startTasks !== undefined && typeof tickets.startTasks !== "boolean") throw new ConfigError("azureDevOps.tickets.startTasks must be true or false");
   if (!Array.isArray(ado.repos) || ado.repos.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
 
   const seen = new Set<string>();
@@ -195,7 +205,7 @@ export function parseConfig(text: string): FactoryConfig {
   return {
     azureDevOps: {
       organization, organizationName, packagesUrl,
-      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone }, repos, feeds: feedList,
+      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()) }, repos, feeds: feedList,
     },
     sessions: {
       maxConcurrent,

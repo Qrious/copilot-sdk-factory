@@ -78,6 +78,9 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
         {" · "}{tickets.tickets.filter((t) => t.matched).length} yours, {tickets.tickets.filter((t) => !t.matched).length} shown as context · sprint by the date in {info.tickets.timeZone}
       </p>
       <p className="muted hint">Query (from factory.yaml): <code>{info.tickets.query}</code></p>
+      <p className="muted hint">
+        Goals start from backlog items{info.tickets.startTasks ? ` and from single tasks (${info.tickets.taskTypes.join(", ")})` : "; starting from a single task is off (tickets.startTasks)"}.
+      </p>
 
       <h3>Private feeds</h3>
       {info.feeds.length === 0 ? (

@@ -154,6 +154,8 @@ export function brokerServer(options: BrokerOptions): Server {
         const goal = pushedGoal;
         try {
           const created = await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
+            // Linked to the work item it came from (and the item a task belongs to).
+            workItemIds: [goal.workItemId, goal.parentWorkItemId].filter((id): id is number => id !== undefined),
             sourceBranch: goal.branch,
             targetBranch: repo.defaultBranch,
             title: goal.title,

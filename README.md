@@ -153,6 +153,20 @@ azureDevOps:
     query: "[System.AssignedTo] = @Me AND [System.State] NOT IN ('Done', 'Closed', 'Removed', 'Resolved')"
 ```
 
+**Starting from a ticket.** Open a ticket on the board and choose "Start in
+the factory": pick the repository (pre-selected from a `factory:repo=<id>` tag,
+or the ticket's project), the tier and an optional note. The goal gets the
+ticket's description, acceptance criteria and repro steps, and its pull
+request is linked to the work item. A ticket has one active goal at a time,
+and the board marks tickets that are in the factory.
+
+A goal is normally a backlog item (PBI or Bug). With `tickets.startTasks: true`
+a single task can be started too: its goal gets the task's own text plus its
+parent item as context, is told to do that task only, and links its pull
+request to both. Tasks of the same item run one after another, because they
+tend to touch the same code. `tickets.taskTypes` says which work item types
+count as tasks (default `["Task"]`).
+
 The query is the WHERE clause of a [WIQL](https://learn.microsoft.com/azure/devops/boards/queries/wiql-syntax)
 query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product Backlog Item', 'Bug')`.
 A ticket counts as in the current sprint when today falls between its
@@ -280,7 +294,7 @@ credentials):
 
 - The Copilot token is handed to the session as it is, not exchanged for a short-lived one.
 - There is no inbox yet, so in the routine and critical tiers a command outside the rules is denied, not asked.
-- Tickets are listed but not yet acted on: there is no accepting a ticket, no claiming, and pull requests are not linked to work items.
+- Goals start from tickets by hand on the board; there is no automatic intake (`factory:ready` tags, claiming) and no write-back of state or comments to Azure DevOps yet.
 - A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
 - For an older .NET SDK next to 10, build the runner with `--build-arg DOTNET_CHANNELS="8.0 10.0"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
 

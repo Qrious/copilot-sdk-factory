@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ConfigError, findRepo, parseConfig } from "../../../packages/shared/src/config.ts";
+import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
 const yaml = `
@@ -88,4 +89,12 @@ azureDevOps:
   assert.equal(repo(", baseBranch: linux").baseBranch, "linux");
   assert.equal(repo(", baseBranch: linux").defaultBranch, "main");
   assert.equal(repo(", baseBranch: main").baseBranch, undefined);
+});
+
+test("html to text: blocks become lines, lists bullets, links keep their address", () => {
+  assert.equal(
+    htmlToText(`<div>As a <b>user</b>&nbsp;I want</div><ul><li>One</li><li>Two &amp; three</li></ul><p>See <a href="https://x.example/spec">the spec</a>.</p><script>alert(1)</script>`),
+    "As a user I want\n\n- One\n- Two & three\n\nSee the spec (https://x.example/spec).",
+  );
+  assert.equal(htmlToText(""), "");
 });

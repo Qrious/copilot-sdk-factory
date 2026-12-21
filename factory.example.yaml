@@ -4,6 +4,7 @@ azureDevOps:
   tickets:                      # the board's Plan column lists these, from every project in the organization
     project: Tickets            # where new PBIs go (used later in Phase 2); optional
     timeZone: UTC               # whose "today" decides the current sprint, e.g. Europe/London
+    startTasks: false           # true: a single task (not only a PBI or Bug) can be started as a goal
     # The WHERE clause of a WIQL query. @Me is the owner of the PAT. This is the default:
     # query: "[System.AssignedTo] = @Me AND [System.State] NOT IN ('Done', 'Closed', 'Removed', 'Resolved')"
   feeds:                        # Azure Artifacts feeds sessions may restore from (read only, through the broker)

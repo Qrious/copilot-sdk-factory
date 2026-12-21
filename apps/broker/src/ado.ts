@@ -9,6 +9,8 @@ export function repoGitUrl(organization: string, repo: Pick<RepoConfig, "project
 }
 
 export interface PullRequestInput {
+  /** Work items to link the pull request to. */
+  workItemIds?: number[];
   sourceBranch: string;
   targetBranch: string;
   title: string;
@@ -39,6 +41,7 @@ export async function createDraftPullRequest(organization: string, repo: RepoCon
       // Azure DevOps limits a description to 4000 characters.
       description: input.description.slice(0, 4000),
       isDraft: true,
+      ...(input.workItemIds?.length ? { workItemRefs: input.workItemIds.map((id) => ({ id: String(id) })) } : {}),
     }),
     signal: AbortSignal.timeout(30_000),
   });

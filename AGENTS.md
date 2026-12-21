@@ -128,6 +128,7 @@ design discussion first, not a pull request.
 | Add or change a metric | `computeMetrics` in `packages/shared/src/metrics.ts` (from goals and events only; store nothing extra) | `tests/packages/shared/metrics.test.ts`, `apps/web/src/Metrics.tsx` |
 | Add a chart | `apps/web/src/Metrics.tsx`: one axis per chart, the `--series-*` colours in order, a hover tooltip, a legend for two or more series, a table view | Look at it in light and dark mode |
 | Change how a session runs the product | `apps/runner/bin/factory-app`, `apps/runner/src/app.ts`, the run settings in `config.ts` | The `app-*` probes in `scripted.ts`, `npm run e2e` |
+| Change what a goal from a ticket is told | `createTicketGoal` in `apps/api/src/factory.ts` (and `htmlToText` in `packages/shared/src/html.ts`) | `tests/apps/api/api.test.ts`, the last e2e step |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |

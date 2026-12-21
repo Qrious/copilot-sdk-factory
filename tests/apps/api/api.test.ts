@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseConfig, verifySessionToken, type Goal } from "@cf/shared";
-import { Factory, conversation, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
+import { parseConfig, verifySessionToken, type Goal, type TicketDetail } from "@cf/shared";
+import { Factory, conversation, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { MemoryStore } from "../../../apps/api/src/store.ts";
 
@@ -291,4 +291,47 @@ test("the session job: a repository's own resources, and Docker starts as root o
   assert.deepEqual(aspire.resources.limits, { memory: "10Gi", cpu: "4" });
   assert.equal(aspire.securityContext?.runAsUser, 0);
   assert.ok(aspire.env.some((e) => e.name === "FACTORY_DOCKER" && e.value === "1"));
+});
+
+const ticketsConfig = (startTasks: boolean) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { startTasks: ${startTasks} }
+  repos: [{ id: orders-api, project: Orders, repository: orders-api, tier: { default: routine } }]
+sessions: { maxConcurrent: 5 }
+`);
+const detail = (id: number, type: string, extra: Partial<TicketDetail> = {}): TicketDetail => ({
+  id, title: `Item ${id}`, type, state: "Active", project: "Orders", areaPath: "Orders", iterationPath: "Orders", tags: [], changedAt: "",
+  url: `https://dev.azure.com/contoso/Orders/_workitems/edit/${id}`, matched: true, done: false, comments: [], ...extra,
+});
+
+test("ticket goals: a backlog item, a task only when allowed, with its parent as context, once at a time", async () => {
+  const pbi = detail(10, "Product Backlog Item", { descriptionHtml: "<p>As a user</p>", acceptanceCriteriaHtml: "<ol><li>A button</li></ol>" });
+  const task = detail(11, "Task", { parentId: 10, descriptionHtml: "<div>Write the <b>CSV</b> writer</div>" });
+
+  const off = new Factory(ticketsConfig(false), new MemoryStore(), new FakeLauncher(), "key");
+  await assert.rejects(off.createTicketGoal(task, pbi, { repoId: "orders-api" }), /Starting from a Task is off/);
+  const item = await off.createTicketGoal(pbi, undefined, { repoId: "orders-api" });
+  assert.deepEqual([item.source, item.workItemId, item.workItemType, item.tier, item.parentWorkItemId], ["ticket", 10, "Product Backlog Item", "routine", undefined]);
+  assert.match(item.description, /## Acceptance criteria\n\n- A button/);
+  assert.match(item.branch, /^factory\/[a-z0-9]+-10-item-10$/);
+  await assert.rejects(off.createTicketGoal(pbi, undefined, { repoId: "orders-api" }), /already in the factory/);
+
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const on = new Factory(ticketsConfig(true), store, launcher, "key");
+  const first = await on.createTicketGoal(task, pbi, { repoId: "orders-api", note: "Use semicolons" });
+  assert.equal(first.parentWorkItemId, 10);
+  assert.match(first.description, /Write the CSV writer/);
+  assert.match(first.description, /Use semicolons/);
+  assert.match(first.description, /# Context: the Product Backlog Item this task belongs to\n\nProduct Backlog Item 10: Item 10/);
+  assert.match(first.description, /Do this task only/);
+  const sibling = await on.createTicketGoal(detail(12, "Task", { parentId: 10 }), pbi, { repoId: "orders-api" });
+  await on.tick();
+  assert.equal((await store.getGoal(first.id))?.status, "running");
+  assert.equal((await store.getGoal(sibling.id))?.status, "queued", "tasks of one item run one after another");
+  assert.equal(sameItem(first, sibling), true);
+  await on.finish(first.id, { outcome: "no_changes", summary: "x" });
+  await on.tick();
+  assert.equal((await store.getGoal(sibling.id))?.status, "running");
 });

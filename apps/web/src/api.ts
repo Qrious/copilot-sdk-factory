@@ -5,7 +5,7 @@ export interface FactoryInfo {
   organization: string;
   repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string }>;
   feeds: Array<{ project?: string; name: string }>;
-  tickets: { query: string; timeZone: string };
+  tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[] };
   status: FactoryStatus;
 }
 
@@ -61,3 +61,7 @@ export const getInstructions = async () => (await call<{ instructions: SavedInst
 export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instructions/${id}/delete`);
 
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
+
+/** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string }) =>
+  (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;

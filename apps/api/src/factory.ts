@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import {
-  HttpError, findRepo, log, signSessionToken, TIERS,
+  HttpError, findRepo, htmlToText, log, signSessionToken, TIERS,
   type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
-  type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type Tier,
+  type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import type { Launcher } from "./launcher.ts";
 import type { Store } from "./store.ts";
@@ -16,6 +16,13 @@ export interface PullRequestWatcher {
 
 /** How long a pod may be gone before a goal that never reported is called failed. */
 const REPORT_GRACE_MS = 30_000;
+/** Whether two goals work on the same backlog item (the item itself, or tasks of it). */
+export function sameItem(a: Goal, b: Goal): boolean {
+  const ids = (g: Goal) => [g.workItemId, g.parentWorkItemId].filter((id): id is number => id !== undefined);
+  const theirs = new Set(ids(b));
+  return a.id !== b.id && ids(a).some((id) => theirs.has(id));
+}
+
 /** Goals a person can reply to: the session has ended and the work is not closed. */
 const REPLYABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
 /** How much of the conversation a follow-up session is given. */
@@ -167,6 +174,64 @@ export class Factory {
     return goal;
   }
 
+  /**
+   * A goal from a work item: a backlog item (PBI, Bug), or a single task when
+   * `tickets.startTasks` allows it. A task's goal carries its parent item as
+   * context and is scoped to the task. A work item has at most one active goal.
+   */
+  async createTicketGoal(ticket: TicketDetail, parent: TicketDetail | undefined, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const settings = this.config.azureDevOps.tickets;
+    const isTask = settings.taskTypes.some((t) => t.toLowerCase() === ticket.type.toLowerCase());
+    if (isTask && !settings.startTasks) {
+      throw new HttpError(403, `Starting from a ${ticket.type} is off (tickets.startTasks in factory.yaml). Start its ${parent ? parent.type : "parent item"} instead.`);
+    }
+    const active = (await this.store.listGoals()).find((g) => g.workItemId === ticket.id && ["queued", "running", "pr_open"].includes(g.status));
+    if (active) throw new HttpError(409, `Work item ${ticket.id} is already in the factory: "${active.title}" is ${active.status.replace("_", " ")}`);
+    const repoId = typeof body.repoId === "string" ? body.repoId : "";
+    const repo = findRepo(this.config, repoId);
+    if (!repo) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
+    const tier = (body.tier ?? repo.tier.default) as Tier;
+    if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
+    const note = typeof body.note === "string" ? body.note.trim().slice(0, 4000) : "";
+
+    const section = (heading: string, html?: string) => (html ? [`## ${heading}`, "", htmlToText(html), ""] : []);
+    const lines = [
+      `${ticket.type} ${ticket.id}: ${ticket.title}`,
+      `Azure DevOps: ${ticket.url}`,
+      "",
+      ...section("Description", ticket.descriptionHtml),
+      ...section("Steps to reproduce", ticket.reproStepsHtml),
+      ...section("Acceptance criteria", ticket.acceptanceCriteriaHtml),
+      ...(note ? ["## Note from the person who started this", "", note, ""] : []),
+    ];
+    if (isTask && parent) {
+      lines.push(
+        `# Context: the ${parent.type} this task belongs to`,
+        "",
+        `${parent.type} ${parent.id}: ${parent.title}`,
+        "",
+        ...section("Its description", parent.descriptionHtml),
+        ...section("Its acceptance criteria", parent.acceptanceCriteriaHtml),
+        `Do this task only. The ${parent.type}'s other tasks are done separately; do not start on them.`,
+      );
+    }
+    const description = lines.join("\n").trim().slice(0, 20_000);
+    const id = newGoalId();
+    const now = new Date().toISOString();
+    const goal: Goal = {
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier,
+      workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
+      ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
+      stage: "build", status: "queued", branch: `factory/${id}-${ticket.id}-${slug(ticket.title)}`, createdAt: now, updatedAt: now,
+    };
+    await this.store.createGoal(goal);
+    this.publish({ kind: "goal", goal });
+    await this.record(id, [{ at: now, type: "factory.queued", text: `Started from ${ticket.type} ${ticket.id}` }]);
+    void this.tick();
+    return goal;
+  }
+
   async record(goalId: string, events: NewSessionEvent[]): Promise<void> {
     if (!(await this.store.getGoal(goalId))) throw new HttpError(404, "No such goal");
     for (const event of await this.store.addEvents(goalId, events)) this.publish({ kind: "event", event });
@@ -181,7 +246,10 @@ export class Factory {
   async goalForSession(goalId: string): Promise<GoalForSession> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
-    const base = { id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId };
+    const base = {
+      id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId,
+      workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId,
+    };
     if (!goal.followUp) return base;
     const events = await this.store.listEvents(goalId);
     return { ...base, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
@@ -321,6 +389,8 @@ export class Factory {
       // Backpressure: the person reviewing is the slow end; wait for them.
       // A follow-up on a goal that already has a pull request adds none.
       if (open >= this.config.sessions.maxOpenPullRequests && queued.prId === undefined) continue;
+      // Tasks of one item run one after another: they tend to touch the same code.
+      if (goals.some((g) => g.status === "running" && sameItem(g, queued))) continue;
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1 })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp }, this.signingKey);

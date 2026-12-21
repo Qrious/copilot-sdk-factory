@@ -230,7 +230,19 @@ export function App() {
                   {col.title} <span className="count">{list.length}</span>
                 </h2>
                 <p className="muted hint">{col.hint}</p>
-                {col.id === "plan" && <Tickets list={ticketList} now={now} onRefresh={() => refreshTickets().then(setTicketList, (e: Error) => setError(e.message))} />}
+                {col.id === "plan" && (
+                  <Tickets
+                    list={ticketList}
+                    now={now}
+                    info={info}
+                    goals={goals}
+                    onRefresh={() => refreshTickets().then(setTicketList, (e: Error) => setError(e.message))}
+                    onStarted={(goal) => {
+                      reload();
+                      setSelectedId(goal.id);
+                    }}
+                  />
+                )}
                 {list.map((goal) => (
                   <button key={goal.id} className={goal.id === selectedId ? "card selected" : "card"} onClick={() => setSelectedId(goal.id)}>
                     <span className="card-title">{goal.title}</span>
@@ -290,7 +302,8 @@ function readSprintOnly(): boolean {
 }
 
 /** The tickets assigned to you in Azure DevOps, from every project. Read only for now. */
-function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRefresh: () => Promise<unknown> }) {
+function Tickets({ list, now, info, goals, onRefresh, onStarted }: { list: TicketList; now: number; info?: FactoryInfo; goals: Goal[]; onRefresh: () => Promise<unknown>; onStarted: (goal: Goal) => void }) {
+  const inFactory = useMemo(() => new Map(goals.filter((g) => g.workItemId !== undefined && !["merged", "abandoned", "stopped"].includes(g.status)).map((g) => [g.workItemId!, g])), [goals]);
   const [sprintOnly, setSprintOnly] = useState(readSprintOnly);
   const [open, setOpen] = useState<Ticket>();
   const [busy, setBusy] = useState(false);
@@ -330,14 +343,18 @@ function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRe
           {sprintOnly && allGroups > 0 ? `None in the current sprint (${allGroups} outside it).` : "No tickets assigned to you."}
         </p>
       )}
-      {groups.map((group) => <TicketGroupCard key={group.item.id} group={group} onOpen={setOpen} />)}
-      {open && <TicketModal ticket={open} onClose={() => setOpen(undefined)} />}
+      {groups.map((group) => <TicketGroupCard key={group.item.id} group={group} inFactory={inFactory} onOpen={setOpen} />)}
+      {open && <TicketModal ticket={open} info={info} goals={goals} onClose={() => setOpen(undefined)} onStarted={onStarted} />}
     </div>
   );
 }
 
 /** A PBI or Bug with its tasks. Yours are marked; other people's count towards the progress. */
-function TicketGroupCard({ group, onOpen }: { group: TicketGroup; onOpen: (ticket: Ticket) => void }) {
+function InFactory({ goal }: { goal?: Goal }) {
+  return goal ? <span className={`status ${goal.status} in-factory`} title="This work item has a goal in the factory">{STATUS[goal.status]}</span> : null;
+}
+
+function TicketGroupCard({ group, inFactory, onOpen }: { group: TicketGroup; inFactory: Map<number, Goal>; onOpen: (ticket: Ticket) => void }) {
   const { item, tasks, mine, done } = group;
   return (
     <div className={item.matched ? "card ticket group" : "card ticket group context"}>
@@ -345,7 +362,7 @@ function TicketGroupCard({ group, onOpen }: { group: TicketGroup; onOpen: (ticke
         {!item.matched && <span className="context-label">Your task{mine === 1 ? "" : "s"} in</span>}
         <span className="card-title">{item.title}</span>
         <span className="card-meta">
-          <span className="ticket-id">#{item.id}</span> {item.type} · {item.state}
+          <span className="ticket-id">#{item.id}</span> {item.type} · {item.state} <InFactory goal={inFactory.get(item.id)} />
         </span>
         <span className="card-meta muted">
           {item.project}
@@ -368,7 +385,7 @@ function TicketGroupCard({ group, onOpen }: { group: TicketGroup; onOpen: (ticke
                 <button onClick={() => onOpen(task)} title="Show the details">
                   <span className="ticket-id">#{task.id}</span>
                   <span className="task-title">{task.title}</span>
-                  <span className="task-state">{task.matched ? "You · " : task.assignedTo ? `${task.assignedTo} · ` : ""}{task.state}</span>
+                  <span className="task-state">{task.matched ? "You · " : task.assignedTo ? `${task.assignedTo} · ` : ""}{task.state} <InFactory goal={inFactory.get(task.id)} /></span>
                 </button>
               </li>
             ))}
@@ -413,6 +430,15 @@ function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal
           <dd>
             <code>{goal.branch}</code>
           </dd>
+          {goal.workItemId !== undefined && (
+            <>
+              <dt>Work item</dt>
+              <dd>
+                {safeLink(goal.workItemUrl) ? <a href={goal.workItemUrl} target="_blank" rel="noreferrer noopener">#{goal.workItemId}</a> : `#${goal.workItemId}`} {goal.workItemType}
+                {goal.parentWorkItemId !== undefined && <span className="muted"> (in #{goal.parentWorkItemId})</span>}
+              </dd>
+            </>
+          )}
           <dt>Sessions</dt>
           <dd>{goal.sessions ?? 0}</dd>
           {goal.prUrl && (

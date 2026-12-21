@@ -27,6 +27,7 @@ most of it building the images (the runner carries the .NET SDK).
 8. Completing the first PR in the fake Azure DevOps marks the goal merged, and the second task then runs to its own PR.
 9. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
 10. Metrics: two merged, one follow-up (0.5 per merged pull request, half merged without one), the stopped goal, and the sessions are counted from the run.
+11. A goal started from task #104 (tickets.startTasks is on) carries its PBI #101 as context, a second start is refused while it is active, and its pull request is linked to both work items.
 
 ## Options
 

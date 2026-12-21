@@ -1,7 +1,8 @@
 import DOMPurify from "dompurify";
 import { useEffect, useRef, useState } from "react";
-import type { Ticket, TicketDetail } from "@cf/shared/types";
-import { getTicket } from "./api.ts";
+import type { Goal, Ticket, TicketDetail, Tier } from "@cf/shared/types";
+import { getTicket, startTicket, type FactoryInfo } from "./api.ts";
+import { STATUS } from "./format.ts";
 
 /**
  * A work item's details, read from Azure DevOps through the factory, in a
@@ -31,7 +32,93 @@ function Html({ html }: { html: string }) {
 const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "");
 const safeLink = (url: string | undefined) => (url && /^https:\/\//.test(url) ? url : undefined);
 
-export function TicketModal({ ticket, onClose }: { ticket: Ticket; onClose: () => void }) {
+/** The repository a ticket most likely belongs to: a factory:repo=<id> tag, else one in the ticket's project. */
+export function guessRepo(ticket: Ticket, repos: FactoryInfo["repos"]): string {
+  const tagged = ticket.tags.map((tag) => /^factory:repo=(.+)$/i.exec(tag)?.[1]).find((id) => id && repos.some((r) => r.id === id));
+  return tagged ?? repos.find((r) => r.project.toLowerCase() === ticket.project.toLowerCase())?.id ?? repos[0]?.id ?? "";
+}
+
+/** Start a factory goal from this work item, or say why it cannot or where it already is. */
+function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info: FactoryInfo; goals: Goal[]; onStarted: (goal: Goal) => void }) {
+  const isTask = info.tickets.taskTypes.some((t) => t.toLowerCase() === ticket.type.toLowerCase());
+  const existing = goals.find((g) => g.workItemId === ticket.id && ["queued", "running", "pr_open"].includes(g.status));
+  const [repoId, setRepoId] = useState(() => guessRepo(ticket, info.repos));
+  const [tier, setTier] = useState<Tier>(() => info.repos.find((r) => r.id === guessRepo(ticket, info.repos))?.defaultTier ?? "routine");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+
+  if (existing) {
+    return (
+      <section className="start-section">
+        <h3>In the factory</h3>
+        <p>
+          <span className={`status ${existing.status}`}>{STATUS[existing.status]}</span>{" "}
+          <button className="link" onClick={() => onStarted(existing)}>Open the conversation</button>
+        </p>
+      </section>
+    );
+  }
+  if (isTask && !info.tickets.startTasks) {
+    return (
+      <section className="start-section">
+        <h3>Start in the factory</h3>
+        <p className="muted hint">
+          Starting from a single task is off. Start its parent item, or set <code>tickets.startTasks: true</code> in factory.yaml.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="start-section">
+      <h3>Start in the factory</h3>
+      <p className="muted hint">
+        {isTask
+          ? "A goal for this task only, with its parent item as context. Tasks of one item run one after another."
+          : "A goal for this item: one session, a branch and a draft pull request linked to it."}
+      </p>
+      <form
+        className="start-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setBusy(true);
+          setProblem(undefined);
+          startTicket(ticket.id, { repoId, tier, ...(note.trim() ? { note: note.trim() } : {}) }).then(onStarted, (err: Error) => {
+            setProblem(err.message);
+            setBusy(false);
+          });
+        }}
+      >
+        <label>
+          Repository
+          <select value={repoId} onChange={(e) => setRepoId(e.target.value)}>
+            {info.repos.map((repo) => (
+              <option key={repo.id} value={repo.id}>{repo.id} ({repo.project})</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Tier
+          <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
+            <option value="exploration">Exploration</option>
+            <option value="routine">Routine</option>
+            <option value="critical">Critical</option>
+          </select>
+        </label>
+        <label className="wide">
+          Note for the agent (optional)
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Anything the ticket does not say" />
+        </label>
+        {problem && <p className="banner wide" role="alert">{problem}</p>}
+        <div className="wide start-actions">
+          <button className="primary" disabled={busy || !repoId}>{busy ? "Starting" : `Start ${isTask ? "this task" : "this item"}`}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export function TicketModal({ ticket, info, goals, onClose, onStarted }: { ticket: Ticket; info?: FactoryInfo; goals: Goal[]; onClose: () => void; onStarted: (goal: Goal) => void }) {
   const [detail, setDetail] = useState<TicketDetail>();
   const [problem, setProblem] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -133,6 +220,11 @@ export function TicketModal({ ticket, onClose }: { ticket: Ticket; onClose: () =
           </>
         )}
       </div>
+
+      {info && <StartSection ticket={t} info={info} goals={goals} onStarted={(goal) => {
+        dialog.current?.close();
+        onStarted(goal);
+      }} />}
 
       <div className="dialog-actions">
         {link && (

@@ -172,4 +172,15 @@ assert.ok(metrics.sessions >= 3, `sessions counted (${metrics.sessions})`);
 assert.equal(metrics.outcomes.stopped, 1, "the goal stopped by the kill switch");
 console.log(`merged ${metrics.kpis.merged}, sessions ${metrics.sessions}, follow-ups per merged ${metrics.kpis.followUpsPerMerged}, agent ${metrics.time.agentHours} h`);
 
+step("A goal from a single task, with its PBI as context and its pull request linked to both");
+const fromTask = (await call<{ goal: Goal }>(API, "/api/tickets/104/start", { repoId: "orders-api", tier: "routine", note: "Keep it small" })).goal;
+assert.deepEqual([fromTask.source, fromTask.workItemId, fromTask.parentWorkItemId, fromTask.workItemType], ["ticket", 104, 101, "Task"]);
+assert.match(fromTask.description, /# Context: the Product Backlog Item this task belongs to/);
+assert.match(fromTask.description, /Keep it small/);
+await assert.rejects(call(API, "/api/tickets/104/start", { repoId: "orders-api" }), /already in the factory/, "one goal per work item at a time");
+const doneTask = await waitForStatus(fromTask.id, "pr_open");
+const taskPr = (await call<Array<{ pullRequestId: number; workItemRefs?: Array<{ id: string }> }>>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === doneTask.prId);
+assert.deepEqual(taskPr?.workItemRefs?.map((ref) => ref.id), ["104", "101"], "linked to the task and its PBI");
+console.log(`task #104 -> ${doneTask.prUrl}`);
+
 console.log("\nAll end-to-end checks passed.");

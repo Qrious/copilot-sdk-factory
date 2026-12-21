@@ -103,7 +103,7 @@ Azure DevOps Tasks are not goals of their own:
 - The intent and the acceptance criteria live on the backlog item; a Task on its own is a fragment without them.
 - Several sessions on Tasks of one item would edit the same code and undo each other's work (the "avoid cycles" principle: one writer per piece of work).
 - The agent's own plan is `tasks.md`, accepted at the Build gate. Existing Tasks are context for the proposal, and the factory keeps them in step as work lands (and adds one per repository for a multi-repo goal).
-- A Task assigned to you under someone else's item starts a goal on that item, scoped to your Task: the item gives the context, the Task the boundary, and the pull request links both.
+- A Task can also be started as a goal of its own when `tickets.startTasks` is on (for Tasks that are good-sized units on their own). Its goal carries the parent item's description and acceptance criteria as context, is told to do that Task only, and links its pull request to both. Tasks of one item run one after another, never at the same time, so they do not edit the same code at once.
 
 The board's Plan column follows this: Tasks are grouped under their item,
 with the item's progress, and an item that is not yours shows as context for

@@ -22,7 +22,14 @@ export interface Goal {
   description: string;
   /** `adhoc` until ticket intake exists (Phase 2). */
   source: "adhoc" | "ticket";
+  /** The work item the goal was started from. */
   workItemId?: number;
+  /** Its type (Product Backlog Item, Bug, Task, ...). */
+  workItemType?: string;
+  /** For a task: the item it belongs to. Tasks of one item run one after another. */
+  parentWorkItemId?: number;
+  /** The work item's page in Azure DevOps. */
+  workItemUrl?: string;
   repoId: string;
   tier: Tier;
   stage: Stage;
@@ -114,7 +121,7 @@ export interface SessionResult {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId"> & {
   followUp?: FollowUp;
 };
 

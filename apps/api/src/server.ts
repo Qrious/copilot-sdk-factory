@@ -67,6 +67,13 @@ export function publicServer(options: PublicServerOptions): Server {
     }
 
     if (path === "/api/tickets" && req.method === "GET") return sendJson(res, 200, tickets.get());
+    const startMatch = /^\/api\/tickets\/(\d{1,10})\/start$/.exec(path);
+    if (startMatch && req.method === "POST") {
+      const input = await readJson(req);
+      const ticket = await tickets.detail(Number(startMatch[1]));
+      const parent = ticket.parentId !== undefined ? await tickets.detail(ticket.parentId).catch(() => undefined) : undefined;
+      return sendJson(res, 201, { goal: await factory.createTicketGoal(ticket, parent, input) });
+    }
     const ticketMatch = /^\/api\/tickets\/(\d{1,10})$/.exec(path);
     if (ticketMatch && req.method === "GET") return sendJson(res, 200, { ticket: await tickets.detail(Number(ticketMatch[1])) });
     if (path === "/api/tickets/refresh" && req.method === "POST") return sendJson(res, 200, await tickets.refresh());
@@ -95,7 +102,7 @@ export function publicServer(options: PublicServerOptions): Server {
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
         })),
         feeds: config.azureDevOps.feeds,
-        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone },
+        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes },
         status: await factory.status(),
       });
     }
