@@ -3,6 +3,7 @@ import { SimulatedLauncher, SimulatedPullRequests, seedHistory } from "./dev.ts"
 import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
+import { Catalog, MemoryCatalogStore, PgCatalogStore, type CatalogStore } from "./catalog.ts";
 import { BrokerTickets, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
@@ -48,8 +49,12 @@ if (simulated) simulated.factory = factory;
 const allowedHosts = (process.env.ALLOWED_HOSTS ?? "localhost,127.0.0.1").split(",").map((host) => host.trim().toLowerCase());
 const port = Number(process.env.PORT ?? 8080);
 const internalPort = Number(process.env.INTERNAL_PORT ?? 8081);
-publicServer({ config, store, factory, tickets, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
-internalServer(factory, store, internalKey).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
+// Skills and MCP servers, managed on the board.
+const catalogStore: CatalogStore = dev ? new MemoryCatalogStore() : new PgCatalogStore(requireEnv("DATABASE_URL"));
+await catalogStore.init();
+const catalog = new Catalog(config, catalogStore);
+publicServer({ config, store, factory, tickets, catalog, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
+internalServer(factory, store, internalKey, catalog).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
 
 setInterval(() => void factory.tick().catch((error) => log("tick failed", { error: String(error) })), 5000);
 void factory.tick();

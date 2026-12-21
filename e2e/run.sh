@@ -47,13 +47,21 @@ docker exec "$NAME" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:644
 until [ -n "$(kubectl get nodes -o name 2>/dev/null)" ]; do sleep 1; done
 kubectl wait node --all --for=condition=Ready --timeout=120s
 
+# IMAGE_TAG builds under another tag (for a second checkout testing at the
+# same time); inside the cluster the images are always :dev, as deploy/ expects.
+TAG="${IMAGE_TAG:-dev}"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   say "Images"
-  docker build -q -f Dockerfile.control -t copilot-factory/control:dev .
-  docker build -q -f Dockerfile.runner -t copilot-factory/runner:dev .
+  docker build -q -f Dockerfile.control -t "copilot-factory/control:$TAG" .
+  docker build -q -f Dockerfile.runner -t "copilot-factory/runner:$TAG" .
 fi
 docker pull -q postgres:17 >/dev/null
-docker save copilot-factory/control:dev copilot-factory/runner:dev postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
+docker save "copilot-factory/control:$TAG" "copilot-factory/runner:$TAG" postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
+if [ "$TAG" != "dev" ]; then
+  for image in control runner; do
+    docker exec "$NAME" ctr -n k8s.io images tag --force "docker.io/copilot-factory/$image:$TAG" "docker.io/copilot-factory/$image:dev" >/dev/null
+  done
+fi
 
 say "A certificate authority and certificate for the fake Azure DevOps"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=copilot-factory e2e CA" \

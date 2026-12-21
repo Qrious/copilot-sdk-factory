@@ -7,6 +7,7 @@ import { connect } from "node:net";
 import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { git } from "./git.ts";
+import { catalogProbes } from "./scriptedCatalog.ts";
 import { decide } from "./permissions.ts";
 import type { SessionOutcome } from "./session.ts";
 
@@ -71,6 +72,7 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
       return `started from ${assignment.baseBranch}`;
     }]);
   }
+  probes.push(...catalogProbes(assignment, brokerUrl));
   for (const [name, expected, probe] of probes) {
     let ok = false;
     let detail: string;

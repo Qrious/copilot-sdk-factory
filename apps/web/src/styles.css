@@ -295,3 +295,31 @@ button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .start-form .wide { grid-column: 1 / -1; }
 .start-actions { display: flex; justify-content: flex-end; }
 .status.in-factory { font-size: 0.7rem; padding: 0 0.3rem; margin-left: 0.2rem; }
+
+/* Skills and MCP servers (Catalog.tsx) */
+.catalog { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; }
+.catalog-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.catalog-head h3 { margin: 0; }
+.catalog-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.catalog-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.65rem 0.8rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.catalog-list li.off { opacity: 0.65; }
+.catalog-main { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.catalog-name { font-weight: 600; }
+.catalog-detail { font-size: 0.82rem; overflow-wrap: anywhere; }
+.catalog-meta { font-size: 0.8rem; }
+.catalog-actions { display: flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+.dialog label.inline, .catalog label.inline { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; font-weight: 400; }
+.dialog label.inline input, .catalog label.inline input { width: auto; }
+.toggle { font-size: 0.85rem; }
+.catalog-modal { width: min(40rem, calc(100vw - 2rem)); }
+.catalog-modal .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.85rem; }
+.catalog-modal fieldset.scope { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.7rem; display: flex; flex-direction: column; gap: 0.3rem; margin: 0; }
+.catalog-modal legend { font-weight: 600; font-size: 0.88rem; padding: 0 0.2rem; }
+.scope-repos { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; padding-left: 1.4rem; }
+.field-hint { font-weight: 400; font-size: 0.78rem; color: var(--muted); }
+.field-label { font-weight: 600; font-size: 0.88rem; }
+.headers { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; }
+.header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) max-content; gap: 0.4rem; width: 100%; }
+.note { font-size: 0.82rem; color: var(--muted); border-left: 3px solid var(--line); padding-left: 0.6rem; margin: 0; }
+.note.warn { border-left-color: var(--warn); color: var(--text); }
+@media (max-width: 40rem) { .catalog-list li { flex-direction: column; align-items: flex-start; } }

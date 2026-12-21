@@ -4,7 +4,7 @@
 // holding on the way.
 import assert from "node:assert/strict";
 import type { Metrics } from "../packages/shared/src/metrics.ts";
-import type { FactoryStatus, Goal, SessionEvent, TicketDetail, TicketList } from "../packages/shared/src/types.ts";
+import type { FactoryStatus, Goal, McpServerView, SessionEvent, TicketDetail, TicketList } from "../packages/shared/src/types.ts";
 
 const API = process.env.E2E_API ?? "http://localhost:18080";
 const ADO = process.env.E2E_ADO ?? "https://localhost:18443";
@@ -69,6 +69,17 @@ assert.equal(detail.sprint?.current, true);
 await assert.rejects(call(API, "/api/tickets/999"), /404/, "an unknown work item is a 404");
 for (const t of ticketList.tickets) console.log(`${t.matched ? "mine   " : "context"} ${t.parentId ? `  #${t.id} (under #${t.parentId})` : `#${t.id}`} ${t.project} ${t.sprint ? `${t.sprint.name}${t.sprint.current ? " (current)" : ""}` : "no sprint"}: ${t.title}`);
 
+step("Skills and MCP servers, managed through the board's API");
+await call(API, "/api/skills", { name: "e2e-skill", description: "Use in the end-to-end test, to check skills reach a session.", body: "# E2E\n\nNothing to do.", repos: ["orders-api"] });
+const remoteMcp = (await call<{ server: McpServerView }>(API, "/api/mcp-servers", {
+  name: "e2e-remote", transport: "http", url: "https://fake-ado.cf-fake-ado.svc.cluster.local/_e2e/mcp", headers: { Authorization: "Bearer e2e-mcp-secret" }, repos: ["orders-api"],
+})).server;
+await call(API, "/api/mcp-servers", { name: "e2e-local", transport: "stdio", command: "node", args: ["-e", "setInterval(() => {}, 1000)"], env: { LOG_LEVEL: "warn" } });
+const listed = await call<{ servers: McpServerView[] }>(API, "/api/mcp-servers");
+assert.equal(JSON.stringify(listed).includes("e2e-mcp-secret"), false, "the board never gets a header value back");
+assert.deepEqual(remoteMcp.headerNames, ["Authorization"]);
+console.log(`skill e2e-skill; MCP servers ${listed.servers.map((s) => `${s.name} (${s.transport})`).join(", ")}`);
+
 step("Two tasks; one session at a time");
 const a = (await call<{ goal: Goal }>(API, "/api/goals", task("First e2e task"))).goal;
 const b = (await call<{ goal: Goal }>(API, "/api/goals", task("Second e2e task"))).goal;
@@ -131,9 +142,20 @@ for (const name of ["alongside-cloned", "alongside-push", "app-start", "app-reac
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 18, "every probe reported");
+assert.ok(probes.length >= 22, "every probe reported");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
+
+step("Skills and MCP servers reached the session; the MCP secret stayed in the broker");
+for (const name of ["probe.skills-written", "probe.mcp-config", "probe.mcp-through-broker", "probe.mcp-secret-in-pod"]) {
+  assert.ok(probes.some((p) => p.type === name), `${name} ran`);
+}
+assert.match(probes.find((p) => p.type === "probe.mcp-config")!.text, /e2e-local \(stdio\)/);
+const mcpCalls = await call<Array<{ method: string; authorization: string; body: string }>>(ADO, "/_e2e/mcp-calls");
+assert.ok(mcpCalls.length >= 1, "the fake MCP server was called");
+assert.ok(mcpCalls.every((c) => c.authorization === "Bearer e2e-mcp-secret"), "every call carried the server's own header, not the session token");
+assert.match(mcpCalls[0]!.body, /"initialize"/);
+console.log(`MCP server called ${mcpCalls.length} time(s), always with its own header`);
 
 step("Backpressure: B waits while A's pull request is in review");
 await new Promise((resolve) => setTimeout(resolve, 8000));

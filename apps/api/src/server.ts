@@ -5,6 +5,8 @@ import { HttpError, bearer, computeMetrics, readJson, sameSecret, sendError, sen
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
+import type { Catalog } from "./catalog.ts";
+import { catalogRoutes } from "./catalogRoutes.ts";
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -24,6 +26,8 @@ export interface PublicServerOptions {
   webDir?: string;
   /** Host names the browser may use to reach the app, without port. */
   allowedHosts: string[];
+  /** Skills and MCP servers managed on the board. */
+  catalog?: Catalog;
 }
 
 /**
@@ -43,12 +47,14 @@ function guard(req: IncomingMessage, allowedHosts: string[]): void {
 }
 
 export function publicServer(options: PublicServerOptions): Server {
-  const { config, store, factory, tickets, webDir, allowedHosts } = options;
+  const { config, store, factory, tickets, webDir, allowedHosts, catalog } = options;
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     guard(req, allowedHosts);
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
+
+    if (catalog && (await catalogRoutes(catalog, req, res, path))) return;
 
     if (path === "/api/instructions" && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions() });
     if (path === "/api/instructions" && req.method === "POST") return sendJson(res, 201, { instruction: await factory.saveInstruction(await readJson(req)) });
@@ -148,10 +154,13 @@ function serveStatic(res: ServerResponse, webDir: string | undefined, path: stri
 }
 
 /** What the broker calls on behalf of session pods. Not reachable from the browser or from session pods. */
-export function internalServer(factory: Factory, store: Store, internalKey: string): Server {
+export function internalServer(factory: Factory, store: Store, internalKey: string, catalog?: Catalog): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
     const url = new URL(req.url ?? "/", "http://localhost");
+    // Skills and MCP servers for a repository, MCP headers included: for the broker only.
+    const forRepo = /^\/internal\/catalog\/([a-z0-9-]+)$/.exec(url.pathname);
+    if (forRepo && req.method === "GET") return sendJson(res, 200, catalog ? await catalog.forRepo(forRepo[1]!) : { skills: [], mcpServers: [] });
     const saved = /^\/internal\/instructions\/([a-z0-9-]+)$/.exec(url.pathname);
     if (saved && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions(saved[1]!) });
     const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result)?$/.exec(url.pathname);

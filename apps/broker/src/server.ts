@@ -7,6 +7,7 @@ import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
+import { mcpTarget, proxyMcp, sessionCatalog, type CatalogForRepo } from "./mcpProxy.ts";
 
 export interface BrokerOptions {
   config: FactoryConfig;
@@ -42,6 +43,21 @@ export function brokerServer(options: BrokerOptions): Server {
     const text = await response.text();
     if (!response.ok) throw new HttpError(response.status === 404 || response.status === 409 ? response.status : 502, `The factory API answered ${response.status}: ${text.slice(0, 200)}`);
     return text ? JSON.parse(text) : undefined;
+  }
+
+  // A repository's skills and MCP servers, kept for a few seconds: an MCP
+  // session makes many requests, and a change on the board is still picked up soon.
+  const catalogCache = new Map<string, { at: number; value: Promise<CatalogForRepo> }>();
+  function catalogFor(repoId: string): Promise<CatalogForRepo> {
+    const hit = catalogCache.get(repoId);
+    if (hit && Date.now() - hit.at < 15_000) return hit.value;
+    const value = api("GET", `/internal/catalog/${repoId}`).then((body) => {
+      const b = (body ?? {}) as Partial<CatalogForRepo>;
+      return { skills: b.skills ?? [], mcpServers: b.mcpServers ?? [] };
+    });
+    value.catch(() => catalogCache.delete(repoId));
+    catalogCache.set(repoId, { at: Date.now(), value });
+    return value;
   }
 
   function repoFor(claims: SessionClaims) {
@@ -112,11 +128,22 @@ export function brokerServer(options: BrokerOptions): Server {
       return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath);
     }
 
+    // Remote MCP servers: only those switched on for this session's repository.
+    const mcp = /^\/mcp\/([a-z0-9]+)(\/.*)?$/.exec(url.pathname);
+    if (mcp) {
+      const server = (await catalogFor(claims.repoId)).mcpServers.find((s) => s.id === mcp[1] && s.transport === "http");
+      if (!server) throw new HttpError(404, "No such MCP server for this session's repository");
+      const target = mcpTarget(url.pathname, url.search, server);
+      if (!target) throw new HttpError(400, "Malformed MCP path");
+      return proxyMcp(req, res, server, target);
+    }
+
     if (url.pathname === "/session" && req.method === "GET") {
       const repo = repoFor(claims);
       const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
       const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
       const instructions = withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
+      const catalog = sessionCatalog(await catalogFor(repo.id));
       const assignment: Assignment = {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
         repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
@@ -127,6 +154,7 @@ export function brokerServer(options: BrokerOptions): Server {
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
         ...(goal.followUp ? { followUp: goal.followUp } : {}),
+        ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
       return sendJson(res, 200, assignment);
     }

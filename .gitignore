@@ -1,6 +1,7 @@
 node_modules/
 dist/
-factory.yaml
+# Your own factory.yaml, at the root only: e2e/factory.yaml belongs in the repository.
+/factory.yaml
 *.log
 .env
 

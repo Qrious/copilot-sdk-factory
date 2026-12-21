@@ -1,4 +1,5 @@
 import type { Metrics } from "@cf/shared/metrics";
+import type { McpServerView, Skill } from "@cf/shared/types";
 import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
@@ -65,3 +66,11 @@ export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=$
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
 export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
+
+// Skills and MCP servers, managed on the board. Saving with an id updates that one.
+export const getSkills = async () => (await call<{ skills: Skill[] }>("/api/skills")).skills;
+export const saveSkill = async (input: Record<string, unknown>, id?: string) => (await post<{ skill: Skill }>(id ? `/api/skills/${id}` : "/api/skills", input)).skill;
+export const deleteSkill = (id: string) => post<{ ok: true }>(`/api/skills/${id}/delete`);
+export const getMcpServers = async () => (await call<{ servers: McpServerView[] }>("/api/mcp-servers")).servers;
+export const saveMcpServer = async (input: Record<string, unknown>, id?: string) => (await post<{ server: McpServerView }>(id ? `/api/mcp-servers/${id}` : "/api/mcp-servers", input)).server;
+export const deleteMcpServer = (id: string) => post<{ ok: true }>(`/api/mcp-servers/${id}/delete`);

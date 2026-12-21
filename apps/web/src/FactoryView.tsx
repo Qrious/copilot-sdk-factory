@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FactoryStatus, SavedInstruction, TicketList } from "@cf/shared/types";
 import { deleteInstruction, getInstructions, pauseFactory, resumeFactory, type FactoryInfo } from "./api.ts";
 import { age } from "./format.ts";
+import { McpSection, SkillsSection } from "./Catalog.tsx";
 
 /** How the factory is set up and running: limits, repositories, tickets, feeds and instructions. */
 export function FactoryView({ info, status, tickets, now, act, setStatus }: {
@@ -92,6 +93,9 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
           ))}
         </ul>
       )}
+
+      <SkillsSection repos={info.repos} />
+      <McpSection repos={info.repos} />
 
       <h3>Instructions saved from replies</h3>
       <p className="muted hint">

@@ -28,6 +28,9 @@ most of it building the images (the runner carries the .NET SDK).
 9. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
 10. Metrics: two merged, one follow-up (0.5 per merged pull request, half merged without one), the stopped goal, and the sessions are counted from the run.
 11. A goal started from task #104 (tickets.startTasks is on) carries its PBI #101 as context, a second start is refused while it is active, and its pull request is linked to both work items.
+12. Skills and MCP servers: created through the board's API at the start (a skill, a remote server with a secret header, a command server). The board never gets the header value back. The session writes the skill's `SKILL.md`, builds the MCP configuration (the remote server as a broker path), and calls the remote server through the broker; the fake server (`/_e2e/mcp`) sees only its own header, never the session token, and the secret is not in the session's assignment or environment.
+
+The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
 ## Options
 

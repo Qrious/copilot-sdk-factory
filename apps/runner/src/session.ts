@@ -2,8 +2,10 @@ import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
 } from "@microsoft/copilot-sdk";
+import type { MCPServerConfig } from "@microsoft/copilot-sdk";
 import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
+import { mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
 
 function toAsk(request: PermissionRequest): { ask: Ask; label: string } {
@@ -16,6 +18,8 @@ function toAsk(request: PermissionRequest): { ask: Ask; label: string } {
       return { ask: { kind: "write", path: request.fileName }, label: `write ${request.fileName}` };
     case "url":
       return { ask: { kind: "url", url: request.url }, label: `fetch ${request.url}` };
+    case "mcp":
+      return { ask: { kind: "mcp", server: request.serverName, tool: request.toolName, readOnly: request.readOnly }, label: `mcp ${request.serverName}: ${request.toolName}` };
     default:
       return { ask: { kind: "other", what: request.kind }, label: request.kind };
   }
@@ -141,6 +145,16 @@ export interface SessionOutcome {
   error?: string;
 }
 
+/** The session options for the board's skills and MCP servers, and a line in the log saying what the session got. */
+function catalogOptions(assignment: Assignment, broker: Broker): { skills?: { directories: string[] }; mcp?: { servers: Record<string, MCPServerConfig> } } {
+  const skillsDir = writeSkills(assignment.catalog);
+  const servers = mcpServers(assignment.catalog, (process.env.BROKER_URL ?? "").replace(/\/+$/, ""), process.env.SESSION_TOKEN ?? "");
+  const skills = assignment.catalog?.skills.map((s) => s.name) ?? [];
+  const mcp = assignment.catalog?.mcpServers.map((s) => s.name) ?? [];
+  if (skills.length || mcp.length) broker.event("runner.catalog", [skills.length ? `Skills: ${skills.join(", ")}` : "", mcp.length ? `MCP servers: ${mcp.join(", ")}` : ""].filter(Boolean).join(" · "));
+  return { ...(skillsDir ? { skills: { directories: [skillsDir] } } : {}), ...(servers ? { mcp: { servers } } : {}) };
+}
+
 export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker): Promise<SessionOutcome> {
   const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
@@ -154,7 +168,9 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       filesystem: { trustWorkingDirectory: "session" },
       // The factory owner's private instructions (instructions/ in the factory), after the runtime's own.
       ...(assignment.instructions ? { systemMessage: { mode: "append" as const, content: assignment.instructions } } : {}),
-      permissions: { onRequest: permissionHandler(policy, broker) },
+      permissions: { onRequest: permissionHandler({ ...policy, mcpServers: assignment.catalog?.mcpServers.map((s) => s.name) ?? [] }, broker) },
+      // Skills and MCP servers managed on the board (catalog.ts).
+      ...catalogOptions(assignment, broker),
     });
     const idle = new Promise<"idle">((resolve) => {
       session.on((event) => {
