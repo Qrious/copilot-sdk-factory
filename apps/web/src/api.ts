@@ -20,6 +20,7 @@ const post = <T,>(path: string, body: unknown = {}) =>
 /** The kill switch. With `stopRunning`, running sessions are stopped too. */
 export const pauseFactory = async (stopRunning: boolean) => (await post<{ status: FactoryStatus }>("/api/factory/pause", { stopRunning })).status;
 export const resumeFactory = async () => (await post<{ status: FactoryStatus }>("/api/factory/resume")).status;
+export const removeGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/remove`)).goal;
 export const stopGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/stop`)).goal;
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {

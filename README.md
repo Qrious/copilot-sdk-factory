@@ -259,7 +259,7 @@ See [instructions/README.md](instructions/README.md).
 
 ### The views
 
-- **Work**: your tickets (Tasks grouped under their PBI or Bug) and the goals moving through the stages. Closed goals stay for a week.
+- **Work**: your tickets (Tasks grouped under their PBI or Bug, with finished Tasks folded away and a long list scrolling) and the goals moving through the stages. Closed goals stay for a week, or until you remove them from the board; a removed goal still counts in Metrics.
 - **Inbox**: what is waiting on you. In a dark factory this is the main screen, and it should get shorter.
 - **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
 - **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.

@@ -361,3 +361,20 @@ test("ticket goals: a backlog item, a task only when allowed, with its parent as
   await on.tick();
   assert.equal((await store.getGoal(sibling.id))?.status, "running");
 });
+
+test("a finished goal can be removed from the board and stays in the store; an unfinished one cannot", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(roomy, store, new FakeLauncher(), "key");
+  const failed = await runOne(factory, { outcome: "failed", summary: "It did not build" });
+  const removed = await factory.remove(failed.id);
+  assert.ok(removed.removedAt, "the goal is marked as removed");
+  assert.equal(removed.status, "failed", "its status is kept, so Metrics still counts it");
+  assert.equal((await store.listGoals()).length, 1, "nothing is deleted");
+  assert.equal((await factory.remove(failed.id)).removedAt, removed.removedAt, "removing it again changes nothing");
+
+  const open = await runOne(factory, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/contoso/p/_git/r/pullrequest/1", prId: 1 });
+  await assert.rejects(factory.remove(open.id), /only a finished goal can be removed/);
+  const queued = await factory.createAdhocGoal(task);
+  await assert.rejects(factory.remove(queued.id), /only a finished goal can be removed/);
+  await assert.rejects(factory.remove("nope"), /No such goal/);
+});

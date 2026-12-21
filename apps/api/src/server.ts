@@ -93,6 +93,9 @@ export function publicServer(options: PublicServerOptions): Server {
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
     if (stopMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.stop(stopMatch[1]!) });
 
+    const removeMatch = /^\/api\/goals\/([a-z0-9]+)\/remove$/.exec(path);
+    if (removeMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.remove(removeMatch[1]!) });
+
     const goalMatch = /^\/api\/goals\/([a-z0-9]+)$/.exec(path);
     if (goalMatch && req.method === "GET") {
       const goal = await store.getGoal(goalMatch[1]!);

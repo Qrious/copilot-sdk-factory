@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  FINAL_STATUSES,
   HttpError, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
   type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
@@ -137,6 +138,18 @@ export class Factory {
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.stopped", text: summary }]);
     void this.tick();
     return updated;
+  }
+
+  /**
+   * Takes a finished goal off the board and out of the inbox. Nothing is
+   * deleted: Metrics still counts it, and its pull request is left alone.
+   */
+  async remove(goalId: string): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (!FINAL_STATUSES.includes(goal.status)) throw new HttpError(409, `Goal is ${goal.status}; only a finished goal can be removed from the board. Stop it first, or close its pull request.`);
+    if (goal.removedAt) return goal;
+    return (await this.update(goalId, { removedAt: new Date().toISOString() })) ?? goal;
   }
 
   subscribe(listener: (change: Change) => void): () => void {

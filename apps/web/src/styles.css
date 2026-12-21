@@ -155,7 +155,9 @@ button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .ticket-tasks summary { cursor: pointer; display: flex; flex-direction: column; gap: 0.25rem; color: var(--muted); }
 .progress { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .progress span { display: block; height: 100%; background: var(--ok); }
-.ticket-tasks ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.ticket-tasks ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.ticket-tasks .done-tasks { margin-top: 0.4rem; }
+.ticket-tasks .done-tasks summary { display: list-item; font-size: 0.8rem; }
 .ticket-tasks li button { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 0.4rem; width: 100%; padding: 0.2rem 0.25rem; border-radius: 4px; }
 .ticket-tasks li button:hover { background: var(--bg); }
 .task-title { overflow-wrap: anywhere; }

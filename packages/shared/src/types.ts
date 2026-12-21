@@ -46,6 +46,8 @@ export interface Goal {
   sessions?: number;
   /** Why the goal failed, or what the session reported when it ended. */
   summary?: string;
+  /** When a person took the finished goal off the board. It stays in the store, for Metrics. */
+  removedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -8,7 +8,7 @@ import { ModelCards, ModelChip } from "./Model.tsx";
 import { Metrics } from "./Metrics.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
-import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const VIEWS = [
   { id: "work", title: "Work" },
@@ -155,6 +155,7 @@ export function App() {
     // Closed goals stay on the board for a week; older ones are in Metrics.
     const recent = now - 7 * 86_400_000;
     for (const goal of goals) {
+      if (goal.removedAt) continue;
       if (column(goal) === "closed" && Date.parse(goal.updatedAt) < recent) continue;
       map.set(column(goal), [...(map.get(column(goal)) ?? []), goal]);
     }
@@ -228,7 +229,7 @@ export function App() {
 
       {view === "inbox" && (
         <Inbox
-          goals={goals}
+          goals={goals.filter((goal) => !goal.removedAt)}
           status={status}
           now={now}
           onOpen={(id) => {
@@ -302,6 +303,10 @@ export function App() {
             onStop={() => {
               const what = selected.status === "running" ? "Stop this session? Work it has not pushed is lost." : "Remove this task from the queue?";
               if (window.confirm(what)) act(() => stopGoal(selected.id));
+            }}
+            onRemove={() => {
+              act(() => removeGoal(selected.id).then(reload));
+              setSelectedId(undefined);
             }}
             onReply={(text, instruction, model) => replyToGoal(selected.id, text, instruction, model)}
             maxFollowUps={status?.maxFollowUps ?? 2}
@@ -390,6 +395,17 @@ function InFactory({ goal }: { goal?: Goal }) {
 
 function TicketGroupCard({ group, inFactory, onOpen }: { group: TicketGroup; inFactory: Map<number, Goal>; onOpen: (ticket: Ticket) => void }) {
   const { item, tasks, mine, done } = group;
+  const open = tasks.filter((task) => !task.done);
+  const finished = tasks.filter((task) => task.done);
+  const row = (task: Ticket) => (
+    <li key={task.id} className={[task.matched ? "mine" : "", task.done ? "done" : ""].join(" ").trim()}>
+      <button onClick={() => onOpen(task)} title="Show the details">
+        <span className="ticket-id">#{task.id}</span>
+        <span className="task-title">{task.title}</span>
+        <span className="task-state">{task.matched ? "You · " : task.assignedTo ? `${task.assignedTo} · ` : ""}{task.state} <InFactory goal={inFactory.get(task.id)} /></span>
+      </button>
+    </li>
+  );
   return (
     <div className={item.matched ? "card ticket group" : "card ticket group context"}>
       <button className="ticket-head" onClick={() => onOpen(item)} title="Show the details">
@@ -413,24 +429,21 @@ function TicketGroupCard({ group, inFactory, onOpen }: { group: TicketGroup; inF
               <span style={{ width: `${Math.round((done / tasks.length) * 100)}%` }} />
             </span>
           </summary>
-          <ul>
-            {tasks.map((task) => (
-              <li key={task.id} className={[task.matched ? "mine" : "", task.done ? "done" : ""].join(" ").trim()}>
-                <button onClick={() => onOpen(task)} title="Show the details">
-                  <span className="ticket-id">#{task.id}</span>
-                  <span className="task-title">{task.title}</span>
-                  <span className="task-state">{task.matched ? "You · " : task.assignedTo ? `${task.assignedTo} · ` : ""}{task.state} <InFactory goal={inFactory.get(task.id)} /></span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          {open.length > 0 && <ul>{open.map(row)}</ul>}
+          {/* Finished tasks stay out of the way until asked for. */}
+          {finished.length > 0 && (
+            <details className="done-tasks">
+              <summary>{finished.length} done</summary>
+              <ul>{finished.map(row)}</ul>
+            </details>
+          )}
         </details>
       )}
     </div>
   );
 }
 
-function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; onClose: () => void; onStop: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
+function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
   return (
     <aside className="detail" aria-label="Goal">
@@ -451,6 +464,11 @@ function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onReply }
         {(goal.status === "running" || goal.status === "queued") && (
           <button className="danger small" onClick={onStop}>
             {goal.status === "running" ? "Stop session" : "Remove from queue"}
+          </button>
+        )}
+        {isClosed(goal) && (
+          <button className="small" onClick={onRemove} title="Takes it off the board and out of the inbox. Metrics still counts it, and its pull request is left alone.">
+            Remove from board
           </button>
         )}
       </div>
