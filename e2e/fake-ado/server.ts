@@ -154,6 +154,10 @@ const ITERATIONS: Record<string, unknown> = {
 const WORK_ITEMS: Record<number, Record<string, unknown>> = {
   101: { "System.Title": "Export orders as CSV", "System.WorkItemType": "Product Backlog Item", "System.State": "Committed", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.Tags": "factory:ready", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(0) },
   102: { "System.Title": "Old bug from the last sprint", "System.WorkItemType": "Bug", "System.State": "Approved", "System.TeamProject": "Tickets", "System.AreaPath": "Tickets", "System.IterationPath": "Tickets\\Sprint 9", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(-1) },
+  104: { "System.Title": "Write the CSV writer", "System.WorkItemType": "Task", "System.State": "In Progress", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.AssignedTo": { displayName: "E2E User" }, "System.Parent": 101, "System.ChangedDate": day(0) },
+  105: { "System.Title": "Agree the columns", "System.WorkItemType": "Task", "System.State": "Done", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.AssignedTo": { displayName: "A Colleague" }, "System.Parent": 101, "System.ChangedDate": day(-1) },
+  106: { "System.Title": "Endpoint for delivery windows", "System.WorkItemType": "Task", "System.State": "To Do", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.AssignedTo": { displayName: "E2E User" }, "System.Parent": 107, "System.ChangedDate": day(0) },
+  107: { "System.Title": "Delivery windows (a colleague's)", "System.WorkItemType": "Product Backlog Item", "System.State": "Committed", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.AssignedTo": { displayName: "A Colleague" }, "System.ChangedDate": day(-3) },
   103: { "System.Title": "Idea with no sprint yet", "System.WorkItemType": "Product Backlog Item", "System.State": "New", "System.TeamProject": "Tickets", "System.AreaPath": "Tickets", "System.IterationPath": "Tickets", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(-2) },
 };
 let lastWiql = "";
@@ -295,9 +299,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (parts[1] === "_apis" && parts[2] === "wit" && req.method === "POST") {
     const body = JSON.parse(await readBody(req)) as { query?: string; ids?: number[] };
     if (parts[3] === "wiql") {
-      lastWiql = body.query ?? "";
+      const query = body.query ?? "";
+      // The children of the given items (a link query), one level down.
+      if (/FROM WorkItemLinks/i.test(query)) {
+        const sources = (/IN \(([\d,\s]+)\)/.exec(query)?.[1] ?? "").split(",").map((id) => Number(id.trim())).filter(Boolean);
+        const relations = sources.flatMap((source) => [
+          { rel: null, source: null, target: { id: source } },
+          ...Object.entries(WORK_ITEMS).filter(([, f]) => f["System.Parent"] === source).map(([id]) => ({ rel: "System.LinkTypes.Hierarchy-Forward", source: { id: source }, target: { id: Number(id) } })),
+        ]);
+        return json(res, 200, { queryType: "oneHop", workItemRelations: relations });
+      }
+      lastWiql = query;
       if (!/@Me\b/.test(lastWiql)) return json(res, 200, { workItems: [] });
-      return json(res, 200, { queryType: "flat", workItems: Object.keys(WORK_ITEMS).map((id) => ({ id: Number(id) })) });
+      const mine = Object.entries(WORK_ITEMS).filter(([, f]) => (f["System.AssignedTo"] as { displayName?: string })?.displayName === "E2E User");
+      return json(res, 200, { queryType: "flat", workItems: mine.map(([id]) => ({ id: Number(id) })) });
     }
     if (parts[3] === "workitemsbatch") {
       return json(res, 200, { value: (body.ids ?? []).filter((id) => WORK_ITEMS[id]).map((id) => ({ id, fields: { "System.Id": id, ...WORK_ITEMS[id] } })) });

@@ -15,8 +15,10 @@ import { basicAuthHeader } from "./ado.ts";
 
 const FIELDS = [
   "System.Id", "System.Title", "System.WorkItemType", "System.State", "System.TeamProject",
-  "System.AreaPath", "System.IterationPath", "System.Tags", "System.AssignedTo", "System.ChangedDate",
+  "System.AreaPath", "System.IterationPath", "System.Tags", "System.AssignedTo", "System.ChangedDate", "System.Parent",
 ];
+/** States that count as finished, for a parent's progress. */
+const DONE_STATES = new Set(["done", "closed", "removed", "resolved", "completed"]);
 const MAX_TICKETS = 500;
 const BATCH = 200;
 
@@ -95,27 +97,71 @@ interface WorkItem {
   fields: Record<string, unknown>;
 }
 
+/** The WIQL query for the children (one level down) of the given work items. */
+export function childrenQuery(ids: number[]): string {
+  return `SELECT [System.Id] FROM WorkItemLinks WHERE ([Source].[System.Id] IN (${ids.join(", ")})) AND ([System.Links.LinkType] = 'System.LinkTypes.Hierarchy-Forward') MODE (MustContain)`;
+}
+
+async function fetchItems(doFetch: Fetch, org: string, pat: string, ids: number[]): Promise<WorkItem[]> {
+  const items: WorkItem[] = [];
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const batch = await call<{ value: WorkItem[] }>(doFetch, `${org}/_apis/wit/workitemsbatch?api-version=7.1`, pat, { ids: ids.slice(i, i + BATCH), fields: FIELDS });
+    items.push(...batch.value);
+  }
+  return items;
+}
+
+/**
+ * The tickets the query finds, with what they need around them: the parent
+ * of each task (a PBI or Bug), and the other tasks of each item, so the board
+ * can group tasks under their item and show its progress. Context that cannot
+ * be fetched is left out; the matched tickets still come back.
+ */
 export async function listTickets(config: FactoryConfig, pat: string, doFetch: Fetch = fetch, now = new Date()): Promise<Ticket[]> {
   const org = config.azureDevOps.organization;
   const found = await call<{ workItems: Array<{ id: number }> }>(doFetch, `${org}/_apis/wit/wiql?api-version=7.1&$top=${MAX_TICKETS}`, pat, {
     query: wiql(config.azureDevOps.tickets.query),
   });
   const ids = found.workItems.map((item) => item.id).slice(0, MAX_TICKETS);
+  const matched = new Set(ids);
+  const items = await fetchItems(doFetch, org, pat, ids);
+  const have = new Set(items.map((item) => item.id));
 
-  const items: WorkItem[] = [];
-  for (let i = 0; i < ids.length; i += BATCH) {
-    const batch = await call<{ value: WorkItem[] }>(doFetch, `${org}/_apis/wit/workitemsbatch?api-version=7.1`, pat, { ids: ids.slice(i, i + BATCH), fields: FIELDS });
-    items.push(...batch.value);
+  // Up: the parents of matched tasks.
+  const parentIds = [...new Set(items.map((item) => Number(item.fields["System.Parent"])).filter((id) => Number.isInteger(id) && id > 0 && !have.has(id)))];
+  try {
+    for (const item of await fetchItems(doFetch, org, pat, parentIds.slice(0, MAX_TICKETS))) {
+      items.push(item);
+      have.add(item.id);
+    }
+  } catch {
+    // Tasks are shown without their parent.
+  }
+
+  // Down: every child of every item, for grouping and progress.
+  try {
+    const sources = [...have].slice(0, MAX_TICKETS);
+    if (sources.length > 0) {
+      const links = await call<{ workItemRelations?: Array<{ source?: { id: number } | null; target?: { id: number } }> }>(
+        doFetch, `${org}/_apis/wit/wiql?api-version=7.1`, pat, { query: childrenQuery(sources) },
+      );
+      const childIds = [...new Set((links.workItemRelations ?? []).filter((r) => r.source && r.target).map((r) => r.target!.id).filter((id) => !have.has(id)))];
+      for (const item of await fetchItems(doFetch, org, pat, childIds.slice(0, MAX_TICKETS))) {
+        items.push(item);
+        have.add(item.id);
+      }
+    }
+  } catch {
+    // Items are shown without their other tasks.
   }
 
   const projects = [...new Set(items.map((item) => String(item.fields["System.TeamProject"] ?? "")))].filter(Boolean);
   const iterations = await iterationsOf(config, pat, doFetch, projects);
-
   const day = today(config.azureDevOps.tickets.timeZone, now);
   const order = new Map(ids.map((id, i) => [id, i]));
   return items
-    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
-    .map((item) => toTicket(item, org, iterations, day));
+    .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.id - b.id)
+    .map((item) => toTicket(item, org, iterations, day, matched.has(item.id)));
 }
 
 /**
@@ -141,7 +187,7 @@ const identity = (value: unknown): string | undefined => {
   return who ? (typeof who === "string" ? who : who.displayName) : undefined;
 };
 
-function toTicket(item: WorkItem, org: string, iterations: Map<string, IterationDates>, day: string): Ticket {
+function toTicket(item: WorkItem, org: string, iterations: Map<string, IterationDates>, day: string, matched = true): Ticket {
   const f = item.fields;
   const project = String(f["System.TeamProject"] ?? "");
   const iterationPath = String(f["System.IterationPath"] ?? "");
@@ -160,6 +206,9 @@ function toTicket(item: WorkItem, org: string, iterations: Map<string, Iteration
     ...(assignedTo ? { assignedTo } : {}),
     changedAt: String(f["System.ChangedDate"] ?? ""),
     url: `${org}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`,
+    ...(Number(f["System.Parent"]) > 0 ? { parentId: Number(f["System.Parent"]) } : {}),
+    matched,
+    done: DONE_STATES.has(String(f["System.State"] ?? "").toLowerCase()),
   };
 }
 

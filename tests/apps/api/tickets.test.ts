@@ -13,7 +13,7 @@ test("ticket board: keeps the last good list when a fetch fails, and shares a fe
     async list(): Promise<Ticket[]> {
       calls += 1;
       if (fail) throw new Error("Azure DevOps rejected the access token");
-      return [{ id: calls, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x" }];
+      return [{ id: calls, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }];
     },
   };
   const board = new TicketBoard(source);

@@ -53,7 +53,7 @@ before(async () => {
       if (failPullRequest) throw new Error("TF401398: the source branch does not exist");
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
-    tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x" }],
+    tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
     pullRequestState: async (_org, repo, _pat, id) => (repo.id === "orders-api" && id === 7 ? "completed" : "active"),
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));

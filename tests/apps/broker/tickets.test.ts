@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig } from "@cf/shared";
-import { getTicket, isCurrent, iterationDates, listTickets, today, wiql } from "../../../apps/broker/src/tickets.ts";
+import { childrenQuery, getTicket, isCurrent, iterationDates, listTickets, today, wiql } from "../../../apps/broker/src/tickets.ts";
 
 const config = parseConfig(`
 azureDevOps:
@@ -107,4 +107,31 @@ test("tickets: one work item with its long fields and comments; comments are opt
   commentsFail = true;
   assert.deepEqual((await getTicket(config, "pat", 7, fakeFetch)).comments, []);
   await assert.rejects(getTicket(config, "pat", 8, fakeFetch), /answered 404/);
+});
+
+test("tickets: parents of my tasks and the other tasks of my items come along as context", async () => {
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const fields = (title: string, extra: Record<string, unknown> = {}) => ({ "System.Title": title, "System.TeamProject": "Orders", "System.IterationPath": "Orders", "System.State": "Active", ...extra });
+  const all: Record<number, Record<string, unknown>> = {
+    1: fields("My PBI", { "System.WorkItemType": "Product Backlog Item" }),
+    2: fields("My task", { "System.WorkItemType": "Task", "System.Parent": 9 }),
+    3: fields("Their task", { "System.WorkItemType": "Task", "System.Parent": 1, "System.State": "Done" }),
+    9: fields("Their PBI", { "System.WorkItemType": "Product Backlog Item" }),
+  };
+  const queries: string[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as { query?: string; ids?: number[] } : {};
+    if (url.includes("/_apis/wit/wiql")) {
+      queries.push(body.query ?? "");
+      if (/WorkItemLinks/.test(body.query ?? "")) return reply({ workItemRelations: [{ source: null, target: { id: 1 } }, { source: { id: 1 }, target: { id: 3 } }, { source: { id: 9 }, target: { id: 2 } }] });
+      return reply({ workItems: [{ id: 1 }, { id: 2 }] });
+    }
+    if (url.includes("/workitemsbatch")) return reply({ value: (body.ids ?? []).map((id) => ({ id, fields: all[id] })) });
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const tickets = await listTickets(config, "pat", fakeFetch);
+  assert.deepEqual(tickets.map((t) => [t.id, t.matched, t.parentId ?? null, t.done]), [[1, true, null, false], [2, true, 9, false], [3, false, 1, true], [9, false, null, false]]);
+  assert.equal(queries[1], childrenQuery([1, 2, 9]), "children of everything fetched, one level down");
 });

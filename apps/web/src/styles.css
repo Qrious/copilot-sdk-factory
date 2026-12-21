@@ -100,6 +100,25 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .switch { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
 button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .card.ticket { border-style: dashed; }
+.card.ticket.group { padding: 0; gap: 0; border: 1px dashed var(--line); border-radius: 6px; background: var(--surface); }
+.card.ticket.context { background: transparent; }
+.ticket-head { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 0.35rem; padding: 0.65rem 0.7rem; cursor: pointer; border-radius: 6px; }
+.ticket-head:hover .card-title { text-decoration: underline; }
+.ticket-head:focus-visible, .ticket-tasks button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.context .card-title { color: var(--muted); font-weight: 500; }
+.context-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.ticket-tasks { border-top: 1px dashed var(--line); padding: 0.4rem 0.7rem 0.5rem; font-size: 0.82rem; }
+.ticket-tasks summary { cursor: pointer; display: flex; flex-direction: column; gap: 0.25rem; color: var(--muted); }
+.progress { display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.progress span { display: block; height: 100%; background: var(--ok); }
+.ticket-tasks ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.ticket-tasks li button { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 0.4rem; width: 100%; padding: 0.2rem 0.25rem; border-radius: 4px; }
+.ticket-tasks li button:hover { background: var(--bg); }
+.task-title { overflow-wrap: anywhere; }
+.task-state { grid-column: 2; color: var(--muted); font-size: 0.75rem; }
+.ticket-tasks li.mine .task-title { font-weight: 600; }
+.ticket-tasks li:not(.mine) { color: var(--muted); }
+.ticket-tasks li.done .task-title { text-decoration: line-through; }
 .ticket-id { font-variant-numeric: tabular-nums; color: var(--muted); }
 .ticket-error { color: var(--bad); font-size: 0.85rem; margin: 0; }
 

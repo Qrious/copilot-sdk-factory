@@ -169,6 +169,16 @@ export interface Ticket {
   changedAt: string;
   /** The work item's page in Azure DevOps. */
   url: string;
+  /** The parent work item, for a task under a PBI or Bug. */
+  parentId?: number;
+  /**
+   * True when the ticket matched the query (assigned to you). False for what
+   * is fetched only to show it in context: the parent of a task of yours, and
+   * the other tasks of an item of yours.
+   */
+  matched: boolean;
+  /** Whether its state counts as finished (Done, Closed, Removed, Resolved). */
+  done: boolean;
 }
 
 /** One work item with its long fields, for the board's detail view. The HTML fields come from Azure DevOps as they are; the board cleans them before showing them. */

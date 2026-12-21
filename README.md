@@ -215,7 +215,7 @@ The design has five phases ([docs/design.md](docs/design.md#10-phases)).
 Phase 1, the walking skeleton, is built:
 
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
-- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with a "Current sprint only" switch, and shows each in a details window. Read only; starting work from a ticket is next.
+- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. Read only; starting work from a ticket is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.

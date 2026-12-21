@@ -108,16 +108,23 @@ export class SimulatedTickets implements TicketSource {
     const iso = (offset: number) => new Date(Date.now() + offset * day).toISOString().slice(0, 10) + "T00:00:00Z";
     const current = { name: "Sprint 42", start: iso(-5), finish: iso(8), current: true };
     const next = { name: "Sprint 43", start: iso(9), finish: iso(22), current: false };
-    const make = (id: number, title: string, type: string, state: string, project: string, sprint?: Ticket["sprint"]): Ticket => ({
+    const make = (id: number, title: string, type: string, state: string, project: string, sprint?: Ticket["sprint"], extra: Partial<Ticket> = {}): Ticket => ({
       id, title, type, state, project, areaPath: project, iterationPath: sprint ? `${project}\\${sprint.name}` : project,
       ...(sprint ? { sprint } : {}), tags: [], assignedTo: "You", changedAt: new Date().toISOString(),
-      url: `https://example.invalid/${project}/_workitems/edit/${id}`,
+      url: `https://example.invalid/${project}/_workitems/edit/${id}`, matched: true, done: state === "Done", ...extra,
     });
     return [
       make(4821, "Export orders as CSV", "Product Backlog Item", "Committed", "Orders", current),
       make(4830, "Order list loses its filter after saving", "Bug", "Approved", "Orders", current),
-      make(5102, "Show delivery windows in the portal", "Product Backlog Item", "New", "Portal", next),
+      make(4822, "Build the CSV writer", "Task", "In Progress", "Orders", current, { parentId: 4821 }),
+      make(4824, "Add the Download button", "Task", "To Do", "Orders", current, { parentId: 4821 }),
+      make(5103, "Delivery window API endpoint", "Task", "To Do", "Portal", current, { parentId: 5102 }),
       make(5110, "Tidy up the portal's date formatting", "Product Backlog Item", "New", "Portal"),
+      // Context: not yours, shown to group and count.
+      make(4823, "Agree the CSV columns with sales", "Task", "Done", "Orders", current, { parentId: 4821, assignedTo: "A Colleague", matched: false }),
+      make(5102, "Show delivery windows in the portal", "Product Backlog Item", "Committed", "Portal", current, { assignedTo: "A Colleague", matched: false }),
+      make(5104, "Delivery window component", "Task", "In Progress", "Portal", current, { parentId: 5102, assignedTo: "A Colleague", matched: false }),
+      make(5200, "Old idea", "Product Backlog Item", "New", "Portal", next),
     ];
   }
 }

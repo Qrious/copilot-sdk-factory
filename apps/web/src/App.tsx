@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type SavedInstruction, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
 import { Chat } from "./Chat.tsx";
+import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, replyToGoal, getInstructions, deleteInstruction, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
@@ -259,7 +260,8 @@ function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRe
   const [sprintOnly, setSprintOnly] = useState(readSprintOnly);
   const [open, setOpen] = useState<Ticket>();
   const [busy, setBusy] = useState(false);
-  const shown = sprintOnly ? list.tickets.filter((t) => t.sprint?.current) : list.tickets;
+  const groups = useMemo(() => ticketGroups(list.tickets, sprintOnly), [list.tickets, sprintOnly]);
+  const allGroups = useMemo(() => ticketGroups(list.tickets, false).length, [list.tickets]);
   const toggle = (value: boolean) => {
     setSprintOnly(value);
     try {
@@ -289,29 +291,57 @@ function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRe
       </div>
       {list.error && <p className="ticket-error" role="alert">Could not fetch tickets: {list.error}</p>}
       {!list.fetchedAt && !list.error && <p className="muted hint">Fetching your tickets…</p>}
-      {list.fetchedAt && shown.length === 0 && (
+      {list.fetchedAt && groups.length === 0 && (
         <p className="muted hint">
-          {sprintOnly && list.tickets.length > 0 ? `None in the current sprint (${list.tickets.length} outside it).` : "No tickets assigned to you."}
+          {sprintOnly && allGroups > 0 ? `None in the current sprint (${allGroups} outside it).` : "No tickets assigned to you."}
         </p>
       )}
-      {shown.map((ticket) => <TicketCard key={ticket.id} ticket={ticket} onOpen={() => setOpen(ticket)} />)}
+      {groups.map((group) => <TicketGroupCard key={group.item.id} group={group} onOpen={setOpen} />)}
       {open && <TicketModal ticket={open} onClose={() => setOpen(undefined)} />}
     </div>
   );
 }
 
-function TicketCard({ ticket, onOpen }: { ticket: Ticket; onOpen: () => void }) {
+/** A PBI or Bug with its tasks. Yours are marked; other people's count towards the progress. */
+function TicketGroupCard({ group, onOpen }: { group: TicketGroup; onOpen: (ticket: Ticket) => void }) {
+  const { item, tasks, mine, done } = group;
   return (
-    <button className="card ticket" onClick={onOpen} title="Show the details">
-      <span className="card-title">{ticket.title}</span>
-      <span className="card-meta">
-        <span className="ticket-id">#{ticket.id}</span> {ticket.type} · {ticket.state}
-      </span>
-      <span className="card-meta muted">
-        {ticket.project}
-        {ticket.sprint ? ` · ${ticket.sprint.name}` : " · no sprint"}
-      </span>
-    </button>
+    <div className={item.matched ? "card ticket group" : "card ticket group context"}>
+      <button className="ticket-head" onClick={() => onOpen(item)} title="Show the details">
+        {!item.matched && <span className="context-label">Your task{mine === 1 ? "" : "s"} in</span>}
+        <span className="card-title">{item.title}</span>
+        <span className="card-meta">
+          <span className="ticket-id">#{item.id}</span> {item.type} · {item.state}
+        </span>
+        <span className="card-meta muted">
+          {item.project}
+          {item.sprint ? ` · ${item.sprint.name}` : " · no sprint"}
+        </span>
+      </button>
+      {tasks.length > 0 && (
+        <details className="ticket-tasks" open={mine > 0}>
+          <summary>
+            <span>
+              {done} of {tasks.length} task{tasks.length === 1 ? "" : "s"} done{mine > 0 ? ` · ${mine} yours` : ""}
+            </span>
+            <span className="progress" aria-hidden="true">
+              <span style={{ width: `${Math.round((done / tasks.length) * 100)}%` }} />
+            </span>
+          </summary>
+          <ul>
+            {tasks.map((task) => (
+              <li key={task.id} className={[task.matched ? "mine" : "", task.done ? "done" : ""].join(" ").trim()}>
+                <button onClick={() => onOpen(task)} title="Show the details">
+                  <span className="ticket-id">#{task.id}</span>
+                  <span className="task-title">{task.title}</span>
+                  <span className="task-state">{task.matched ? "You · " : task.assignedTo ? `${task.assignedTo} · ` : ""}{task.state}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
   );
 }
 

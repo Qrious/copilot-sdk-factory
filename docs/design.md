@@ -94,6 +94,21 @@ Every goal carries a tier, set in the wizard and changeable until Build starts.
 
 Per repo, path patterns can force a tier (`**/Auth/**` → critical).
 
+### The unit of work: the backlog item, with Tasks as scope
+
+A goal is one backlog item (a PBI or a Bug): one OpenSpec change, and one pull
+request per repository, reviewed against that item's acceptance criteria.
+Azure DevOps Tasks are not goals of their own:
+
+- The intent and the acceptance criteria live on the backlog item; a Task on its own is a fragment without them.
+- Several sessions on Tasks of one item would edit the same code and undo each other's work (the "avoid cycles" principle: one writer per piece of work).
+- The agent's own plan is `tasks.md`, accepted at the Build gate. Existing Tasks are context for the proposal, and the factory keeps them in step as work lands (and adds one per repository for a multi-repo goal).
+- A Task assigned to you under someone else's item starts a goal on that item, scoped to your Task: the item gives the context, the Task the boundary, and the pull request links both.
+
+The board's Plan column follows this: Tasks are grouped under their item,
+with the item's progress, and an item that is not yours shows as context for
+the Tasks of yours under it.
+
 ### Tickets, and goals that span repos
 
 Azure DevOps stays the source of truth for the ticket; the change folder in the
@@ -259,15 +274,20 @@ starts a session against a guessed repo.
 
 ## 6. The web app
 
-| Screen | Shows |
+Four views. In a dark factory the Work view matters less over time, and the
+Metrics view is how you see whether it is getting darker: fewer touches by a
+person per merged pull request.
+
+| View | Shows |
 |---|---|
-| Board | Goals as cards in stage columns (Plan, Design, Build, Test, Review), with tier, repo, what each is waiting on, and age in stage |
-| Goal | The proposal, delta specs, design and tasks rendered side by side with the PBI, with task checkboxes filling in live; stage timeline; live session stream; every gate and permission decision; the PR |
-| Inbox | Everything waiting on you: gates to approve, parked permission requests, readiness problems on incoming PBIs |
-| New goal | The wizard (below) |
-| Factory | Session pods, queue, quota, egress denials, component health |
-| Telemetry | Stage lead times, rework, cost, and the skills table (section 7) |
-| Settings | The repo mapping, rules learned from the inbox, tier patterns |
+| Work | The board: your backlog in Plan (Tasks grouped under their item), goals in stage columns (Plan, Design, Build, Test, Review), each goal's sessions as a conversation, the PBI's details |
+| Inbox | Everything waiting on you: gates to approve, pull requests to review, parked permission requests, readiness problems on incoming PBIs (Phase 3) |
+| Metrics | Speed (ready to merged, time per stage, time waiting on a person against time waiting on the agent), quality (pull requests abandoned or reverted), autonomy (follow-ups, refusals and person touches per merged pull request), cost (tokens per goal), all as weekly trends and per repository; later the skills table (section 7) |
+| Factory | Session pods, queue, limits, pause, egress denials, PAT expiry, instructions, component health |
+
+The goal view (proposal, delta specs, design and tasks beside the PBI, with
+task checkboxes filling in live) and Settings (repo mapping, learned rules,
+tier patterns) arrive with Phases 2 and 3.
 
 ### The goal wizard
 

@@ -17,7 +17,7 @@ most of it building the images (the runner carries the .NET SDK).
 
 ## What it checks (`e2e/check.ts`)
 
-1. Tickets: the details of one work item (description and discussion) come through, and an unknown one is a 404. The board lists the three work items the fake returns for an `@Me` query, from two projects, with only the one whose iteration dates include today marked as the current sprint.
+1. Tickets: the details of one work item (description and discussion) come through, and an unknown one is a 404. The board lists the work items the fake returns for an `@Me` query (PBIs, a Bug and Tasks, from two projects), plus as context the parent of a Task of mine and a colleague's Task under my PBI, with only the one whose iteration dates include today marked as the current sprint.
 2. Two tasks with `maxConcurrent: 1`: the first runs, the second waits.
 3. The first ends in a draft pull request whose source branch carries the agent's commit. The session started from the base branch `linux` (which adds `LINUX_ONLY.md`), but the pull request branch is `main` plus the agent's one commit, without that file. Both instruction files in `e2e/instructions/` were used.
 4. A reply (also saved as an instruction) starts a follow-up session that gets the saved instruction and adds one commit to the same branch and pull request.

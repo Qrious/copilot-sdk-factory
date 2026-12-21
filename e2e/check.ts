@@ -53,7 +53,10 @@ const ticketList = await waitFor("the first ticket fetch", async () => {
 const wiqlSent = (await call<{ query: string }>(ADO, "/_e2e/wiql")).query;
 assert.match(wiqlSent, /\[System\.AssignedTo\] = @Me/, "the default query asks for my tickets");
 const byId = new Map(ticketList.tickets.map((t) => [t.id, t]));
-assert.deepEqual([...byId.keys()].sort(), [101, 102, 103], "tickets from both projects");
+assert.deepEqual(ticketList.tickets.filter((t) => t.matched).map((t) => t.id).sort(), [101, 102, 103, 104, 106], "my tickets from both projects, tasks included");
+assert.deepEqual(ticketList.tickets.filter((t) => !t.matched).map((t) => t.id).sort(), [105, 107], "context: a colleague's task under my PBI, and the parent of my task");
+assert.equal(byId.get(104)?.parentId, 101, "a task knows its parent");
+assert.equal(byId.get(105)?.done, true);
 assert.equal(byId.get(101)?.sprint?.current, true, "Source\\Sprint 2 is the current sprint");
 assert.equal(byId.get(102)?.sprint?.current, false, "Tickets\\Sprint 9 is over");
 assert.equal(byId.get(103)?.sprint, undefined, "no sprint");
@@ -63,7 +66,7 @@ assert.match(detail.descriptionHtml ?? "", /Details of work item 101/, "the deta
 assert.equal(detail.comments.length, 1, "and the discussion");
 assert.equal(detail.sprint?.current, true);
 await assert.rejects(call(API, "/api/tickets/999"), /404/, "an unknown work item is a 404");
-for (const t of ticketList.tickets) console.log(`#${t.id} ${t.project} ${t.sprint ? `${t.sprint.name}${t.sprint.current ? " (current)" : ""}` : "no sprint"}: ${t.title}`);
+for (const t of ticketList.tickets) console.log(`${t.matched ? "mine   " : "context"} ${t.parentId ? `  #${t.id} (under #${t.parentId})` : `#${t.id}`} ${t.project} ${t.sprint ? `${t.sprint.name}${t.sprint.current ? " (current)" : ""}` : "no sprint"}: ${t.title}`);
 
 step("Two tasks; one session at a time");
 const a = (await call<{ goal: Goal }>(API, "/api/goals", task("First e2e task"))).goal;
