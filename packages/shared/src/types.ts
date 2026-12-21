@@ -68,6 +68,12 @@ export interface Assignment {
   branch: string;
   /** Path on the broker that proxies this session's repository. */
   gitPath: string;
+  /** The folder the repository is cloned into, under the work folder. */
+  path: string;
+  /** Repositories cloned next to it, read only (fetch, no push). */
+  alongside: Array<{ name: string; gitPath: string; branch: string; path: string }>;
+  /** How the session starts the product with `factory-app`. */
+  run?: { command: string; cwd: string; ready: string; readyTimeout: number; docker: boolean };
   commands: RepoCommands;
   model: string;
   timeoutMinutes: number;

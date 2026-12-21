@@ -105,3 +105,24 @@ export async function deliver(assignment: Assignment, workspace: string, prepare
   await git(workspace, ["push", "--force", "origin", `HEAD:refs/heads/${assignment.branch}`]);
   return { commits, pushed: true };
 }
+
+/**
+ * Clones the repositories that go alongside the session's own (for example an
+ * Aspire AppHost), each into its own folder next to it. Read only: the broker
+ * forwards fetches for them and refuses pushes, and the runner never commits
+ * in them. A failed clone is reported and the session goes on without it.
+ */
+export async function cloneAlongside(assignment: Assignment, brokerUrl: string, workRoot: string, settings: Array<[string, string]> = []): Promise<Array<{ name: string; path: string; error?: string }>> {
+  const results: Array<{ name: string; path: string; error?: string }> = [];
+  for (const repo of assignment.alongside) {
+    const dir = `${workRoot}/${repo.path}`;
+    try {
+      await git(workRoot, [...settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "clone", "--depth", DEPTH, "--branch", repo.branch, `${brokerUrl}${repo.gitPath}`, dir]);
+      for (const [key, value] of settings) await git(dir, ["config", key, value]);
+      results.push({ name: repo.name, path: dir });
+    } catch (error) {
+      results.push({ name: repo.name, path: dir, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
+}

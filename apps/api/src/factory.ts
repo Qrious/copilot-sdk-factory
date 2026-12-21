@@ -325,7 +325,8 @@ export class Factory {
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp }, this.signingKey);
       try {
-        await this.launcher.launch(goal, token);
+        const repo = findRepo(this.config, goal.repoId);
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: repo?.run?.docker === true });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The session pod's entrypoint. With FACTORY_DOCKER=1 (a repository whose
+# product starts containers, such as an Aspire AppHost) it starts a Docker
+# engine first; that needs the pod to start as root, which under Sysbox and
+# hostUsers: false is an unprivileged user on the host. Then it runs the
+# runner as the unprivileged node user, which can use Docker through the
+# docker group.
+set -u
+if [ "${FACTORY_DOCKER:-}" = "1" ]; then
+  if [ "$(id -u)" = "0" ] && command -v dockerd >/dev/null; then
+    dockerd --group docker > /tmp/dockerd.log 2>&1 &
+    for _ in $(seq 1 30); do
+      [ -S /var/run/docker.sock ] && break
+      sleep 1
+    done
+    chmod 644 /tmp/dockerd.log
+  else
+    echo "Docker was asked for, but the session did not start as root or has no dockerd." > /tmp/dockerd.log
+  fi
+fi
+cd /app
+if [ "$(id -u)" = "0" ]; then
+  exec setpriv --reuid=node --regid=node --init-groups env HOME=/home/node USER=node node apps/runner/src/main.ts
+fi
+exec node apps/runner/src/main.ts

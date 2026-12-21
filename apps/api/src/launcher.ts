@@ -6,8 +6,16 @@ export type SessionState = "active" | "succeeded" | "failed" | "missing";
 
 /** Starts and watches the pod that runs one session. */
 /** Starts and watches the pod that runs one session. A goal can have several sessions (follow-ups); `goal.sessions` numbers them. */
+/** What one repository's sessions need beyond the defaults. */
+export interface SessionNeeds {
+  memory?: string;
+  cpu?: string;
+  /** Start a Docker engine in the pod (for containers the product starts, such as Aspire's). */
+  docker?: boolean;
+}
+
 export interface Launcher {
-  launch(goal: Goal, sessionToken: string): Promise<void>;
+  launch(goal: Goal, sessionToken: string, needs?: SessionNeeds): Promise<void>;
   state(goal: Goal): Promise<SessionState>;
   /** Ends the session now: the pod is killed and its work is not pushed. */
   stop(goal: Goal): Promise<void>;
@@ -34,7 +42,9 @@ export function jobName(goal: Pick<Goal, "id" | "sessions">): string {
 }
 
 /** The Job for one session. Kept apart from the HTTP calls so it can be tested. */
-export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPodSettings): Record<string, unknown> {
+export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPodSettings, needs: SessionNeeds = {}): Record<string, unknown> {
+  const memory = needs.memory ?? settings.memory;
+  const cpu = needs.cpu ?? settings.cpu;
   const labels = { "app.kubernetes.io/name": "cf-session", "copilot-factory/goal": goal.id };
   return {
     apiVersion: "batch/v1",
@@ -68,15 +78,20 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
                 { name: "BROKER_URL", value: `http://${settings.brokerHost}:8080` },
                 { name: "SESSION_TOKEN", value: sessionToken },
                 ...(settings.agent ? [{ name: "FACTORY_AGENT", value: settings.agent }] : []),
+                ...(needs.docker ? [{ name: "FACTORY_DOCKER", value: "1" }] : []),
                 { name: "FACTORY_TRUST_FILE", value: "/etc/factory-trust/ca.crt" },
               ],
               // The factory's certificate authority (public part only), which the
               // broker's feed proxy uses for the Azure Artifacts host names.
               volumeMounts: [{ name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true }],
               resources: {
-                requests: { memory: settings.memory, cpu: "250m" },
-                limits: { memory: settings.memory, cpu: settings.cpu },
+                requests: { memory, cpu: "250m" },
+                limits: { memory, cpu },
               },
+              // To start a Docker engine the entrypoint begins as root, then runs
+              // the runner as the unprivileged node user. Under Sysbox (and
+              // hostUsers: false) root in the pod is an unprivileged user on the host.
+              ...(needs.docker ? { securityContext: { runAsUser: 0, runAsGroup: 0 } } : {}),
             },
           ],
         },
@@ -97,8 +112,8 @@ export class KubernetesLauncher implements Launcher {
     this.ca = readFileSync(`${SERVICE_ACCOUNT}/ca.crt`);
   }
 
-  async launch(goal: Goal, sessionToken: string): Promise<void> {
-    const job = sessionJob(goal, sessionToken, this.settings);
+  async launch(goal: Goal, sessionToken: string, needs?: SessionNeeds): Promise<void> {
+    const job = sessionJob(goal, sessionToken, this.settings, needs);
     const response = await this.call("POST", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs`, job);
     if (response.status !== 201) throw new Error(`Kubernetes refused the session job (${response.status}): ${message(response.body)}`);
   }

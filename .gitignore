@@ -8,3 +8,6 @@ factory.yaml
 /instructions/*
 !/instructions/README.md
 !/instructions/*.example.md
+
+# Worktrees of parallel sessions
+/.claude/worktrees/

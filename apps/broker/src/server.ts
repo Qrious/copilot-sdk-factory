@@ -92,6 +92,17 @@ export function brokerServer(options: BrokerOptions): Server {
     const claims = token ? verifySessionToken(token, signingKey) : undefined;
     if (!claims) throw new HttpError(401, "Missing, invalid or expired session token");
 
+    // The repositories cloned alongside the session's own, read only.
+    const along = /^\/git\/([a-z0-9-]+)\/alongside\/(\d{1,2})\/(.+)$/.exec(url.pathname);
+    if (along) {
+      if (along[1] !== claims.repoId) throw new HttpError(403, "This session is not for that repository");
+      const target = repoFor(claims).alongside[Number(along[2])];
+      if (!target) throw new HttpError(404, "No such repository alongside");
+      const upstreamPath = gitUpstreamPath(req.method ?? "", along[3]!, url.searchParams, true);
+      if (!upstreamPath) throw new HttpError(403, "Repositories alongside are read only: only git fetch is forwarded");
+      return proxyGit(req, res, config.azureDevOps.organization, target, adoPat, upstreamPath);
+    }
+
     const git = /^\/git\/([a-z0-9-]+)\/(.+)$/.exec(url.pathname);
     if (git) {
       // A session may only reach the repository it was started for.
@@ -109,7 +120,9 @@ export function brokerServer(options: BrokerOptions): Server {
       const assignment: Assignment = {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
         repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
-        branch: goal.branch, gitPath: `/git/${repo.id}`,
+        branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
+        alongside: repo.alongside.map((a, i) => ({ name: `${a.project}/${a.repository}`, gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
+        ...(repo.run ? { run: repo.run } : {}),
         commands: repo.commands, model: config.sessions.model, timeoutMinutes: config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),

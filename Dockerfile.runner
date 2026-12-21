@@ -1,7 +1,8 @@
 # The session image: the runner, the Copilot runtime (inside the SDK's platform
-# package), git and the .NET SDK. For other toolchains (a newer Node, Java,
-# ...) build your own image FROM this one and set it as RUNNER_IMAGE in
-# deploy/api.yaml.
+# package), git, the .NET SDK, and a Docker engine for products that start
+# their own containers (an Aspire AppHost, say). For other toolchains (a newer
+# Node, Java, ...) build your own image FROM this one and set it as
+# RUNNER_IMAGE in deploy/api.yaml.
 #
 # DOTNET_CHANNELS lists the SDK channels to install, side by side; a repo's
 # global.json picks among them. Add an older one if a repository still needs
@@ -9,6 +10,9 @@
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 ARG DOTNET_CHANNELS="10.0"
+# The Docker engine runs only in sessions of a repository with run.docker: true
+# (see apps/runner/bin/factory-session). false leaves it out of the image.
+ARG INSTALL_DOCKER=true
 # git for the work; curl only to fetch the .NET installer below; the rest are
 # what the .NET runtime loads (ICU for globalization, OpenSSL, zlib, time zones).
 RUN apt-get update \
@@ -24,6 +28,16 @@ RUN if [ -n "${DOTNET_CHANNELS}" ]; then \
    && dotnet workload update \
    && chown -R node:node /usr/share/dotnet/metadata \
    && dotnet --list-sdks; \
+    fi
+# Docker from Docker's own signed apt repository; the node user may use it.
+RUN if [ "${INSTALL_DOCKER}" = "true" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends gnupg iptables \
+   && install -m 0755 -d /etc/apt/keyrings \
+   && curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
+   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list \
+   && apt-get update && apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin \
+   && usermod -aG docker node \
+   && rm -rf /var/lib/apt/lists/*; \
     fi
 ENV NODE_ENV=production \
     COPILOT_TELEMETRY_DISABLED=true \
@@ -53,7 +67,8 @@ COPY apps/web/package.json apps/web/
 RUN npm ci --omit=dev -w @cf/runner -w @cf/shared && npm cache clean --force
 COPY packages packages
 COPY apps/runner apps/runner
-RUN mkdir /work && chown node:node /work
+RUN install -m 0755 apps/runner/bin/factory-app apps/runner/bin/factory-session /usr/local/bin/ \
+ && mkdir /work && chown node:node /work
 USER node
 ENV HOME=/home/node WORK_DIR=/work
-CMD ["node", "apps/runner/src/main.ts"]
+CMD ["factory-session"]

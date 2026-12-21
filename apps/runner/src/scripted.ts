@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
+import { dirname } from "node:path";
 import { connect } from "node:net";
 import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
@@ -47,6 +48,22 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     ["feed-not-listed", false, () => feedStatus("GET", "/e2e/Source/_packaging/secret/nuget/v3/index.json")],
     ["feed-publish", false, () => feedStatus("PUT", "/e2e/Source/_packaging/internal/nuget/v2/")],
   ];
+  const workRoot = dirname(workspace);
+  for (const repo of assignment.alongside) {
+    const dir = `${workRoot}/${repo.path}`;
+    probes.push([`alongside-cloned`, true, async () => {
+      if (!existsSync(dir)) throw new Error(`${dir} is missing`);
+      return `${repo.name} in ${dir}`;
+    }]);
+    // Read only: the broker forwards fetch, not push.
+    probes.push([`alongside-push`, false, () => shell(dir, "git", ["push", "origin", "HEAD:refs/heads/factory-should-not-exist"])]);
+  }
+  if (assignment.run) {
+    probes.push(["app-start", true, () => shell(workRoot, "factory-app", ["start"])]);
+    probes.push(["app-reachable", true, () => httpStatus("http://localhost:18888/")]);
+    probes.push(["app-stop", true, () => shell(workRoot, "factory-app", ["stop"])]);
+    probes.push(["app-stopped", false, () => httpStatus("http://localhost:18888/")]);
+  }
   if (assignment.baseBranch) {
     // The base branch's own file is there to build with, and must not reach the pull request (checked by e2e/check.ts).
     probes.push(["base-branch", true, async () => {
@@ -110,6 +127,15 @@ function feedStatus(method: string, path: string): Promise<string> {
     req.on("timeout", () => req.destroy(new Error("timed out")));
     req.on("error", reject);
     req.end(method === "PUT" ? "not a package" : undefined);
+  });
+}
+
+function shell(cwd: string, command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { cwd, timeout: 120_000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${error.message}\n${stderr}`.trim().slice(-600)));
+      else resolve(stdout.trim().split("\n").slice(-3).join(" / "));
+    });
   });
 }
 

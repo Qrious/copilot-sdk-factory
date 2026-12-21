@@ -91,6 +91,25 @@ const NUPKG = zip([
   ["lib/netstandard2.0/_._", Buffer.alloc(0)],
 ]);
 
+/**
+ * The stand-in for an Aspire AppHost: a script that starts a small web server
+ * and prints Aspire's ready line, so factory-app can be tested end to end
+ * without containers (the e2e cluster has no Sysbox, so no Docker in pods).
+ */
+const APPHOST_FILES: Record<string, string> = {
+  "run.sh": `#!/usr/bin/env bash
+# Stands in for: dotnet run --project AppHost --launch-profile http
+set -e
+echo "Starting the application host"
+exec node -e '
+const http = require("http");
+http.createServer((req, res) => res.end("orders app is up")).listen(18888, () => {
+  console.log("Now listening on: http://localhost:18888");
+  console.log("Distributed application started. Press Ctrl+C to shut down.");
+});'
+`,
+};
+
 /** The seeded repository: a console app restoring from the private feed and from nuget.org. */
 const SEED_FILES: Record<string, string> = {
   ".gitignore": "bin/\nobj/\n",
@@ -176,13 +195,18 @@ for (const pair of REPOS) {
   mkdirSync(seed, { recursive: true });
   run(seed, ["init", "--initial-branch=main"]);
   writeFileSync(`${seed}/README.md`, `# ${repository}\n\nSeeded by the fake Azure DevOps.\n`);
-  for (const [path, text] of Object.entries(SEED_FILES)) {
+  // A repository ending in -aspire stands in for an Aspire AppHost that runs the product.
+  for (const [path, text] of Object.entries(repository.endsWith("-aspire") ? APPHOST_FILES : SEED_FILES)) {
     mkdirSync(`${seed}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
     writeFileSync(`${seed}/${path}`, text);
   }
   run(seed, ["add", "-A"]);
   run(seed, ["-c", "user.name=Seed", "-c", "user.email=seed@e2e.invalid", "commit", "-m", "Initial commit"]);
   run(seed, ["push", dir, "main"]);
+  if (repository.endsWith("-aspire")) {
+    console.log(`seeded ${project}/${repository}`);
+    continue;
+  }
   // A base branch that adds what the code needs here, and must not reach a pull request.
   run(seed, ["checkout", "-b", "linux"]);
   writeFileSync(`${seed}/LINUX_ONLY.md`, "Changes needed to build and run on Linux. Not for main.\n");

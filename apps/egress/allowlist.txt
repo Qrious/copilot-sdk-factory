@@ -22,3 +22,14 @@ api.nuget.org
 # address on its blob storage, which needs no credential. Confirm the host
 # against your organization in spike S3.
 *.vsblob.vsassets.io
+
+# Container registries, for products that start their own containers in the
+# session's Docker engine (an Aspire AppHost: databases, caches). Pulls only;
+# pushing needs registry credentials, which sessions never have.
+# Docker Hub: the registry, its token service and its download CDN.
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+# Microsoft's registry (SQL Server, Azure emulators) and its download hosts.
+mcr.microsoft.com
+*.data.mcr.microsoft.com

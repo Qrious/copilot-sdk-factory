@@ -95,6 +95,24 @@ export function prompt(assignment: Assignment): string {
     for (const turn of assignment.followUp.history) lines.push("", turn.role === "person" ? "The person wrote:" : "A session ended with:", "", quote(turn.text));
     lines.push("", "# The person's reply, which this session answers", "", quote(assignment.followUp.message));
   }
+  if (assignment.alongside.length > 0) {
+    lines.push("", "# Repositories alongside", "");
+    lines.push(`Your repository is in the folder "${assignment.path}". Next to it, read only (changes there are not kept):`);
+    for (const repo of assignment.alongside) lines.push(`- "${repo.path}": ${repo.name} (${repo.branch})`);
+  }
+  if (assignment.run) {
+    lines.push(
+      "",
+      "# Running the product",
+      "",
+      `Start the product the way it really runs with \`factory-app start\`: it runs \`${assignment.run.command}\` in "${assignment.run.cwd}" and waits until it is ready.`,
+      "Use `factory-app status`, `factory-app logs` and `factory-app stop`; reach it on localhost with curl. Stop it before you finish.",
+      assignment.run.docker
+        ? "It starts its own containers (databases and the like) in this session's Docker engine; `docker ps` and `docker logs` show them."
+        : "",
+      "Run it to check your change end to end, after the build and tests pass.",
+    );
+  }
   lines.push(
     "",
     "# How to work",

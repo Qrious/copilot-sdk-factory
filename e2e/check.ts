@@ -93,6 +93,8 @@ const tree = (branch: string) => call<{ files: string[]; sinceMain: string[]; on
 const treeA = await tree(a.branch);
 assert.equal(treeA.onMain, true, "the branch is built on main");
 assert.deepEqual(treeA.sinceMain, ["First e2e task"], "one commit since main: the agent's");
+const aspireBranches = await call<string[]>(ADO, "/_e2e/branches/Platform/orders-aspire");
+assert.deepEqual(aspireBranches.map((line) => line.split(" ")[0]), ["refs/heads/main"], "nothing was pushed to the repository alongside");
 assert.ok(!treeA.files.includes("LINUX_ONLY.md"), "the base branch's own file is not in the pull request");
 assert.ok(treeA.files.includes("FACTORY_E2E.md"));
 const eventsA = (await goal(a.id)).events;
@@ -125,8 +127,11 @@ step("The fence, seen from inside the session pod");
 const events = (await goal(a.id)).events;
 const probes = events.filter((e) => e.type.startsWith("probe."));
 assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch probe ran");
+for (const name of ["alongside-cloned", "alongside-push", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
+  assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
+}
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 12, "every probe reported");
+assert.ok(probes.length >= 18, "every probe reported");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
 

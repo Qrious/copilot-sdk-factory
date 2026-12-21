@@ -3,13 +3,13 @@ import { requireEnv, type SessionResult } from "@cf/shared";
 import { Broker } from "./broker.ts";
 import { runScripted } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
-import { commitLeftovers, deliver, prepare } from "./workspace.ts";
+import { dockerState, setUpApp, stopApp } from "./app.ts";
+import { cloneAlongside, commitLeftovers, deliver, prepare } from "./workspace.ts";
 
 const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
 const broker = new Broker(brokerUrl, sessionToken);
 const workRoot = process.env.WORK_DIR ?? "/work";
-const workspace = `${workRoot}/repo`;
 
 async function run(): Promise<SessionResult> {
   const assignment = await broker.assignment();
@@ -19,11 +19,20 @@ async function run(): Promise<SessionResult> {
   // credential. The header below is this session's own token: it works only
   // at the broker, only for this repository, and only until the session ends.
   mkdirSync(workRoot, { recursive: true });
+  const workspace = `${workRoot}/${assignment.path}`;
   const header = `Authorization: Bearer ${sessionToken}`;
-  const prepared = await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, [[`http.${brokerUrl}/.extraHeader`, header]]);
+  const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, header]];
+  const prepared = await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth);
   broker.event("runner.clone", assignment.baseBranch
     ? `Cloned ${assignment.repoId} from ${assignment.baseBranch}; only this goal's commits will go to ${assignment.defaultBranch}`
     : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists ? ` and continued ${assignment.branch}` : ` and created ${assignment.branch}`}`);
+  for (const repo of await cloneAlongside(assignment, brokerUrl, workRoot, auth)) {
+    broker.event(repo.error ? "runner.error" : "runner.clone", repo.error ? `Could not clone ${repo.name} alongside: ${repo.error}` : `Cloned ${repo.name} alongside, read only, into ${repo.path}`);
+  }
+  if (assignment.run) {
+    await setUpApp(assignment.run, workRoot);
+    if (assignment.run.docker) broker.event(...await dockerState());
+  }
   if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
   if (trustFactoryAuthority()) broker.event("runner.trust", "Azure Artifacts feeds are reached through the broker's feed proxy");
 
@@ -32,6 +41,7 @@ async function run(): Promise<SessionResult> {
     ? await runScripted(assignment, workspace, broker, brokerUrl)
     : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker);
   if (outcome.timedOut) broker.event("runner.timeout", `Stopped after ${assignment.timeoutMinutes} minutes`);
+  if (assignment.run) await stopApp();
 
   if (await commitLeftovers(workspace, assignment.title)) broker.event("runner.commit", "Committed changes the session left uncommitted");
   const notes = [outcome.timedOut ? `The session was stopped at its ${assignment.timeoutMinutes}-minute limit.` : "", outcome.error ? `The session reported an error: ${outcome.error}` : ""].filter(Boolean);

@@ -274,3 +274,21 @@ test("replies: capped per goal, and a reply can save an instruction for the repo
   assert.equal(await store.deleteInstruction(saved.id), true);
   assert.equal(await store.deleteInstruction(saved.id), false);
 });
+
+test("the session job: a repository's own resources, and Docker starts as root only when asked", async () => {
+  const goal = await new Factory(config, new MemoryStore(), new FakeLauncher(), "key").createAdhocGoal(task);
+  const settings = {
+    namespace: "cf-sessions", image: "cf-runner:dev", runtimeClass: "sysbox-runc", egressIp: "10.43.0.53",
+    brokerIp: "10.43.0.54", brokerHost: "broker.cf.internal", timeoutMinutes: 45, memory: "4Gi", cpu: "2",
+  };
+  type Container = { env: Array<{ name: string; value: string }>; resources: { limits: { memory: string; cpu: string } }; securityContext?: { runAsUser: number } };
+  const container = (job: Record<string, unknown>) => (job as { spec: { template: { spec: { containers: Container[] } } } }).spec.template.spec.containers[0]!;
+  const plain = container(sessionJob(goal, "tok", settings));
+  assert.equal(plain.securityContext, undefined, "the runner's own image user (node) by default");
+  assert.equal(plain.env.some((e) => e.name === "FACTORY_DOCKER"), false);
+  assert.deepEqual(plain.resources.limits, { memory: "4Gi", cpu: "2" });
+  const aspire = container(sessionJob(goal, "tok", settings, { memory: "10Gi", cpu: "4", docker: true }));
+  assert.deepEqual(aspire.resources.limits, { memory: "10Gi", cpu: "4" });
+  assert.equal(aspire.securityContext?.runAsUser, 0);
+  assert.ok(aspire.env.some((e) => e.name === "FACTORY_DOCKER" && e.value === "1"));
+});

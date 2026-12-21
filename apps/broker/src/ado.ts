@@ -4,7 +4,7 @@ function basic(pat: string): string {
   return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
 }
 
-export function repoGitUrl(organization: string, repo: RepoConfig): string {
+export function repoGitUrl(organization: string, repo: Pick<RepoConfig, "project" | "repository">): string {
   return `${organization}/${encodeURIComponent(repo.project)}/_git/${encodeURIComponent(repo.repository)}`;
 }
 

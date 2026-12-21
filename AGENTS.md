@@ -57,7 +57,8 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 |---|---|
 | `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `dev.ts` (the simulated session) |
 | `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `ado.ts` (Azure DevOps REST calls) |
-| `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, base branch, follow-ups, getting commits onto the goal's branch), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
+| `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, repositories alongside, base branch, follow-ups, getting commits onto the goal's branch), `app.ts` (factory-app settings, the Docker check), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
+| `apps/runner/bin` | `factory-session` (the pod's entrypoint: Docker first when asked, then the runner as `node`) and `factory-app` (start, check and stop the product) |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
 | `apps/web/src` | `App.tsx` (the views and the Work board), `Inbox.tsx`, `Metrics.tsx` (SVG charts), `FactoryView.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `groups.ts` (tasks under their item), `format.ts`, `api.ts`, `styles.css` |
 | `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), the metrics (`metrics.ts`, a pure function of goals and events), session tokens, HTTP helpers |
@@ -106,7 +107,7 @@ These are the reason the project exists. A change that weakens one needs a
 design discussion first, not a pull request.
 
 1. **No Azure DevOps credential in a session pod.** The PAT lives only in the broker (`cf-credentials`). Sessions authenticate to the broker with a session token (`packages/shared/src/token.ts`).
-2. **A session reaches only its own repository**, and only git fetch and push (`gitUpstreamPath`).
+2. **A session reaches only its own repository**, and only git fetch and push (`gitUpstreamPath`); the repositories configured `alongside` it are fetch only.
 3. **The feed proxy forwards only GET and HEAD for feeds listed in `factory.yaml`**, and passes redirects back instead of following them, so the PAT never goes to another host.
 4. **Session pods talk only to the broker and the egress gateway** (`deploy/networkpolicies.yaml`), run under Sysbox with `hostUsers: false` (`deploy/fence.yaml`), and use the gateway as their only name server (`launcher.ts`).
 5. **The gateway refuses names that resolve to private addresses**, and a host is added to `apps/egress/allowlist.txt` only with a comment saying why it is needed.
@@ -126,6 +127,7 @@ design discussion first, not a pull request.
 | Change how follow-ups work | `reply()` and `conversation()` in `apps/api/src/factory.ts`, `prepare()` in `workspace.ts` | `tests/apps/api/api.test.ts`, `tests/apps/runner/workspace.test.ts` |
 | Add or change a metric | `computeMetrics` in `packages/shared/src/metrics.ts` (from goals and events only; store nothing extra) | `tests/packages/shared/metrics.test.ts`, `apps/web/src/Metrics.tsx` |
 | Add a chart | `apps/web/src/Metrics.tsx`: one axis per chart, the `--series-*` colours in order, a hover tooltip, a legend for two or more series, a table view | Look at it in light and dark mode |
+| Change how a session runs the product | `apps/runner/bin/factory-app`, `apps/runner/src/app.ts`, the run settings in `config.ts` | The `app-*` probes in `scripted.ts`, `npm run e2e` |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |
@@ -139,6 +141,7 @@ design discussion first, not a pull request.
 ## Gotchas
 
 - **Fixed cluster addresses.** The gateway is `10.43.0.53` and the broker `10.43.0.54` (k3s's default service range). They appear in `deploy/`, so keep them in step.
+- **Docker in a session needs Sysbox.** Under Sysbox the inner engine gets its own storage mount; in a plain container it fails with an overlay mount error. The e2e test therefore runs with `docker: false`.
 - **No Sysbox in the e2e test.** Docker Desktop's VM has none, so `e2e/overlay` drops the admission policy and runs pods under the default runtime. Something that depends on Sysbox cannot be proven there.
 - **The e2e fake is not Azure DevOps.** It speaks the same paths and protocols, but it is a stand-in. Do not tune behaviour to the fake.
 - **.NET in the session image** runs as the unprivileged `node` user. The image records workload state at build time; without that, every build warns "An issue was encountered verifying workloads".

@@ -158,6 +158,32 @@ query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product 
 A ticket counts as in the current sprint when today falls between its
 iteration's start and finish dates, whichever project and team it belongs to.
 
+### Running the product (Aspire)
+
+When the product only runs properly through an Aspire AppHost in another
+repository, give the repository these settings in `factory.yaml`:
+
+```yaml
+    - id: orders-api
+      project: Source Project A
+      repository: orders-api
+      baseBranch: linux-support            # optional: start from the Linux-compatible branch
+      path: Orders                         # this repo's folder in the session
+      alongside:                           # cloned next to it, read only
+        - { project: Platform, repository: orders-aspire, branch: main, path: Orders.Aspire }
+      run:
+        command: dotnet run --project Orders.Aspire/src/AppHost --launch-profile http
+        cwd: "."                           # the work folder holding both
+        ready: Distributed application started
+        docker: true                       # Aspire's containers
+      session: { memory: 8Gi, cpu: "4" }
+```
+
+- The session clones the repository into `path` and each `alongside` repository into its own folder next to it, so the AppHost's relative project references resolve. Alongside repositories are fetched through the broker and are read only: pushes to them are refused.
+- `factory-app start` (in the session image) runs `run.command` in the background, waits for the `ready` text, and lists the addresses in its output; `factory-app status`, `logs` and `stop` do the rest. The agent is told about it, the permission rules allow it (and `docker ps`/`logs` and `curl` to localhost), and the runner stops the app when the session ends. Aspire runs with plain HTTP and an anonymous dashboard, since nothing outside the pod can reach it.
+- `docker: true` starts a Docker engine in the session for Aspire's containers (databases, caches). That needs Sysbox: the pod starts as root, which Sysbox maps to an unprivileged user on the host, starts the engine and runs the agent as the unprivileged `node` user. The containers stay inside the pod's network policy and the egress gateway; the allowlist has Docker Hub and Microsoft's registry for the images. Without Sysbox (the end-to-end test on a laptop) the engine does not start, and the session log says so.
+- `session.memory` and `cpu` raise the pod's limits for this repository. Keep them within the `cf-sessions` quota in `deploy/fence.yaml` (12Gi in all by default).
+
 ### Private instructions
 
 Markdown files in `instructions/` are given to the agent as system
@@ -245,7 +271,7 @@ credentials):
 
 | Spike | Question |
 |---|---|
-| S1 | Does Sysbox run under k3s on the WSL2 kernel? (The end-to-end test runs without Sysbox.) |
+| S1 | Does Sysbox run under k3s on the WSL2 kernel, and does a Docker engine start inside a session pod for Aspire? (The end-to-end test runs without Sysbox, so it checks the alongside clone and `factory-app`, not Docker.) |
 | S2 | Does a real Copilot session run headless in a pod? Which hosts does it need, and does the organization's policy let a program approve tool calls? |
 | S3 | Git, pull requests and feeds against real Azure DevOps, including the host package downloads redirect to. |
 | S4 | Does it work behind a corporate proxy or TLS inspection? The gateway connects straight out today. |

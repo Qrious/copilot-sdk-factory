@@ -16,6 +16,38 @@ export interface RepoConfig {
   baseBranch?: string;
   commands: RepoCommands;
   tier: { default: Tier; critical: string[] };
+  /** The folder this repository is cloned into, under the session's work folder. */
+  path: string;
+  /**
+   * Other repositories cloned next to this one, read only: for example an
+   * Aspire AppHost that runs the product. Their `path` is the folder they get,
+   * so relative project references between the two work.
+   */
+  alongside: AlongsideRepo[];
+  /** How a session starts the product, through the `factory-app` helper. */
+  run?: RunConfig;
+  /** Session resources for this repository, when the defaults are not enough (Aspire runs containers). */
+  session: { memory?: string; cpu?: string };
+}
+
+export interface AlongsideRepo {
+  project: string;
+  repository: string;
+  branch: string;
+  path: string;
+}
+
+export interface RunConfig {
+  /** The command that starts the product, for example `dotnet run --project Product.Aspire/AppHost --launch-profile http`. */
+  command: string;
+  /** Where it runs: a folder under the work folder (the repository's own `path`, an alongside repo's, or "." for the work folder). */
+  cwd: string;
+  /** Text in the output that means the product is up. Aspire prints "Distributed application started". */
+  ready: string;
+  /** Seconds to wait for `ready`. */
+  readyTimeout: number;
+  /** Start a Docker engine in the session for the containers the product starts (Aspire resources). Needs Sysbox. */
+  docker: boolean;
 }
 
 /** Which work items the board lists. */
@@ -144,6 +176,7 @@ export function parseConfig(text: string): FactoryConfig {
         lint: optStr(commands.lint, `${where}.commands.lint`),
       },
       tier: { default: defaultTier, critical: Array.isArray(tier.critical) ? tier.critical.map(String) : [] },
+      ...workspaceSettings(repo, where),
     };
   });
 
@@ -175,6 +208,52 @@ export function parseConfig(text: string): FactoryConfig {
       commitEmail: optStr(sessions.commitEmail, "sessions.commitEmail") ?? "copilot-factory@localhost",
     },
   };
+}
+
+const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const QUANTITY = /^\d+(\.\d+)?(Ki|Mi|Gi|m)?$/;
+
+/** The workspace layout and run settings of one repository. */
+function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<RepoConfig, "path" | "alongside" | "run" | "session"> {
+  const path = optStr(repo.path, `${where}.path`) ?? "repo";
+  if (!FOLDER.test(path)) throw new ConfigError(`${where}.path must be one folder name (letters, digits, dot, dash, underscore)`);
+
+  const list = repo.alongside === undefined || repo.alongside === null ? [] : repo.alongside;
+  if (!Array.isArray(list)) throw new ConfigError(`${where}.alongside must be a list`);
+  const folders = new Set([path]);
+  const alongside = list.map((entry, i): AlongsideRepo => {
+    const at = `${where}.alongside[${i}]`;
+    const item = obj(entry, at);
+    const folder = str(item.path, `${at}.path`);
+    if (!FOLDER.test(folder)) throw new ConfigError(`${at}.path must be one folder name (letters, digits, dot, dash, underscore)`);
+    if (folders.has(folder)) throw new ConfigError(`${at}.path "${folder}" is already used in this workspace`);
+    folders.add(folder);
+    return { project: str(item.project, `${at}.project`), repository: str(item.repository, `${at}.repository`), branch: optStr(item.branch, `${at}.branch`) ?? "main", path: folder };
+  });
+
+  let run: RunConfig | undefined;
+  if (repo.run !== undefined && repo.run !== null) {
+    const r = obj(repo.run, `${where}.run`);
+    const cwd = optStr(r.cwd, `${where}.run.cwd`) ?? path;
+    if (cwd !== "." && !folders.has(cwd)) throw new ConfigError(`${where}.run.cwd must be "." or the path of this repository or one alongside it (${[...folders].join(", ")})`);
+    const readyTimeout = Number(r.readyTimeout ?? 300);
+    if (!(readyTimeout > 0)) throw new ConfigError(`${where}.run.readyTimeout must be a number of seconds`);
+    run = {
+      command: str(r.command, `${where}.run.command`),
+      cwd,
+      ready: optStr(r.ready, `${where}.run.ready`) ?? "Distributed application started",
+      readyTimeout,
+      docker: r.docker === true,
+    };
+  }
+
+  const session = repo.session === undefined || repo.session === null ? {} : obj(repo.session, `${where}.session`);
+  const memory = optStr(session.memory, `${where}.session.memory`);
+  const cpu = optStr(session.cpu, `${where}.session.cpu`);
+  for (const [name, value] of [["memory", memory], ["cpu", cpu]] as const) {
+    if (value !== undefined && !QUANTITY.test(value)) throw new ConfigError(`${where}.session.${name} must be a Kubernetes quantity, like 8Gi or 4`);
+  }
+  return { path, alongside, ...(run ? { run } : {}), session: { ...(memory ? { memory } : {}), ...(cpu ? { cpu } : {}) } };
 }
 
 /** A base branch the same as the default branch is no base branch. */

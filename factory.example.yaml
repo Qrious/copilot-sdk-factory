@@ -21,6 +21,17 @@ azureDevOps:
       tier:
         default: routine
         critical: ["**/Auth/**", "**/Migrations/**"]
+      # Optional, for a product that runs through an Aspire AppHost in another repository:
+      # baseBranch: linux-support         # where sessions start; PRs still go to defaultBranch
+      # path: Orders                      # this repo's folder in the session (default: repo)
+      # alongside:                        # cloned next to it, read only
+      #   - { project: Platform, repository: orders-aspire, branch: main, path: Orders.Aspire }
+      # run:                              # what `factory-app start` runs in the session
+      #   command: dotnet run --project Orders.Aspire/src/AppHost --launch-profile http
+      #   cwd: "."                        # the work folder that holds both
+      #   ready: Distributed application started
+      #   docker: true                    # Aspire's containers (needs Sysbox)
+      # session: { memory: 8Gi, cpu: "4" }
     - id: portal-web
       project: Source Project B
       repository: portal-web

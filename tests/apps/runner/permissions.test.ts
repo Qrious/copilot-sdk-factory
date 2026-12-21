@@ -93,3 +93,12 @@ test("with a base branch the agent commits and the runner pushes", () => {
   assert.equal(decide({ kind: "shell", command: "git add -A && git commit -m x" }, p).verdict, "allow");
   assert.equal(decide({ kind: "shell", command: "git push -u origin factory/abc" }, { ...p, pushAllowed: true }).verdict, "allow");
 });
+
+test("running the product: factory-app, its containers and localhost pass by rule; other docker and curl do not", () => {
+  for (const command of ["factory-app start", "factory-app logs 200", "docker ps", "docker logs orders-db", "curl -s http://localhost:5000/health", "curl 'http://127.0.0.1:8080/'"]) {
+    assert.deepEqual([shell(command, "critical").verdict, shell(command, "critical").rung], ["allow", "rule"], command);
+  }
+  for (const command of ["docker run alpine", "docker rm -f x", "curl https://example.com", "curl http://localhost.evil.example/"]) {
+    assert.equal(shell(command, "routine").verdict, "deny", command);
+  }
+});

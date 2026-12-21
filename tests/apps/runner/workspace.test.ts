@@ -30,7 +30,7 @@ function server(): { root: string; url: string } {
 
 const assignment = (extra: Partial<Assignment> = {}): Assignment => ({
   goalId: "g1", title: "Task", description: "d", tier: "routine", repoId: "r", defaultBranch: "main", branch: "factory/g1-task",
-  gitPath: "/git/r", commands: {}, model: "auto", timeoutMinutes: 5, commitName: "Factory", commitEmail: "f@f.invalid", ...extra,
+  gitPath: "/git/r", path: "repo", alongside: [], commands: {}, model: "auto", timeoutMinutes: 5, commitName: "Factory", commitEmail: "f@f.invalid", ...extra,
 });
 
 function session(srv: { root: string; url: string }, a: Assignment, n: number) {

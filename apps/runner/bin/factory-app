@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# factory-app: start, check and stop the product inside a session.
+#
+#   factory-app start          start it in the background and wait until it is ready
+#   factory-app status         is it running?
+#   factory-app logs [lines]   the last lines of its output (default 100)
+#   factory-app stop           stop it and everything it started
+#
+# What it runs comes from the repository's run settings in factory.yaml,
+# passed in by the runner: FACTORY_APP_COMMAND, FACTORY_APP_CWD,
+# FACTORY_APP_READY (text that means it is up) and FACTORY_APP_TIMEOUT.
+set -u
+state=/tmp/factory-app
+log="$state/app.log"
+pidfile="$state/pid"
+mkdir -p "$state"
+
+running() { [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
+
+case "${1:-}" in
+  start)
+    if [ -z "${FACTORY_APP_COMMAND:-}" ]; then
+      echo "No run command is set up for this repository (run.command in factory.yaml)." >&2
+      exit 2
+    fi
+    if running; then
+      echo "Already running (pid $(cat "$pidfile")). 'factory-app logs' shows its output; 'factory-app stop' stops it."
+      exit 0
+    fi
+    cd "${FACTORY_APP_CWD:-.}" || exit 2
+    : > "$log"
+    # Its own process group, so stop ends everything it started.
+    setsid bash -c "$FACTORY_APP_COMMAND" >> "$log" 2>&1 < /dev/null &
+    echo $! > "$pidfile"
+    timeout="${FACTORY_APP_TIMEOUT:-300}"
+    ready="${FACTORY_APP_READY:-}"
+    echo "Started: $FACTORY_APP_COMMAND"
+    echo "In: $PWD"
+    [ -n "$ready" ] && echo "Waiting up to ${timeout}s for: $ready"
+    deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      if [ -z "$ready" ] || grep -qF -- "$ready" "$log"; then
+        echo "Ready. Addresses in its output:"
+        grep -oE 'https?://[^ "]+' "$log" | sort -u | head -20 | sed 's/^/  /'
+        exit 0
+      fi
+      if ! running; then
+        echo "It exited before it was ready. The last lines:" >&2
+        tail -n 40 "$log" >&2
+        exit 1
+      fi
+      sleep 2
+    done
+    echo "Not ready after ${timeout}s; it is still running. The last lines:" >&2
+    tail -n 40 "$log" >&2
+    exit 1
+    ;;
+  status)
+    if running; then echo "Running (pid $(cat "$pidfile"))."; else echo "Not running."; fi
+    ;;
+  logs)
+    if [ -f "$log" ]; then tail -n "${2:-100}" "$log"; else echo "No output yet."; fi
+    ;;
+  stop)
+    if running; then
+      pid="$(cat "$pidfile")"
+      kill -TERM -- "-$pid" 2>/dev/null
+      for _ in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 1; done
+      kill -KILL -- "-$pid" 2>/dev/null
+      rm -f "$pidfile"
+      echo "Stopped."
+    else
+      echo "Not running."
+    fi
+    ;;
+  *)
+    echo "usage: factory-app start | status | logs [lines] | stop" >&2
+    exit 2
+    ;;
+esac
