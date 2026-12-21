@@ -98,6 +98,13 @@ function windowOn(c: Ctx, corners: XY[], inner: XY[], skyline: Array<[XY, XY, XY
   c.restore();
 }
 
+/** Where the fenced room's windows are in its back wall, from x to x: panes of about two tiles behind the desks, up to the sign. */
+function roomWindows(L: OfficeLayout): Array<[number, number]> {
+  const from = L.room.x + 0.5, to = L.doorX + 1.3, panes = Math.max(1, Math.round((to - from) / 2));
+  const wide = (to - from) / panes;
+  return Array.from({ length: panes }, (_, i) => [from + i * wide + (i ? 0.15 : 0), from + (i + 1) * wide - (i < panes - 1 ? 0.15 : 0)]);
+}
+
 function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
   const L = scene.layout, { at, wall } = scene.screen;
   const W = L.width, D = L.depth, R = L.room;
@@ -134,8 +141,9 @@ function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
   }
   c.stroke();
   quad(c, [at(L.doorX, L.corridorY), at(L.doorX + 2, L.corridorY), at(L.doorX + 2, L.corridorY + 1), at(L.doorX, L.corridorY + 1)], "rgba(255,122,61,0.35)");
-  // Sunlight on the floor, only where a window is: the lobby's two in the back wall, and the one in the left wall by the corridor.
+  // Sunlight on the floor, only where a window is: the back wall's in the lobby and behind the desks, and the one in the left wall by the corridor.
   for (const [a, b] of [[0.5, 1.8], [2.1, 3.5]] as const) quad(c, [at(a, 0.15), at(b, 0.15), at(b + 0.4, 2.5), at(a + 0.4, 2.5)], C.sun);
+  for (const [a, b] of roomWindows(L)) quad(c, [at(a, 0.15), at(b, 0.15), at(b + 0.4, 2.2), at(a + 0.4, 2.2)], C.sun);
   const sy = L.corridorY + 0.35;
   quad(c, [at(0.15, sy), at(0.15, sy + 1.3), at(2.4, sy + 2.1), at(2.4, sy + 0.8)], C.sun);
   // The two back walls.
@@ -146,7 +154,7 @@ function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
   quad(c, [at(0, 0), at(0, D), at(0, D, 7), at(0, 0, 7)], C.wallBase);
   quad(c, [at(0, 0), at(W, 0), at(W, 0, 7), at(0, 0, 7)], C.wallBase);
   for (const x of [R.x, L.reviewX]) quad(c, [at(x - 0.06, 0), at(x + 0.06, 0), at(x + 0.06, 0, wall), at(x - 0.06, 0, wall)], C.joint);
-  // Windows where it is not the fenced room: the lobby's back wall, and the left wall by the corridor.
+  // Windows in the lobby's back wall, and in the left wall by the corridor.
   for (const [a, b] of [[0.5, 1.8], [2.1, 3.5]] as const) {
     windowOn(c, [at(a, 0, 26), at(b, 0, 26), at(b, 0, wall - 14), at(a, 0, wall - 14)], [at(a + 0.08, 0, 30), at(b - 0.08, 0, 30), at(b - 0.08, 0, wall - 18), at(a + 0.08, 0, wall - 18)],
       [0.15, 0.45, 0.7, 0.95].map((t, i) => [at(a + t, 0, 26), at(a + t + 0.28, 0, 26), at(a + t + 0.28, 0, 50 + (i % 3) * 12), at(a + t, 0, 50 + (i % 3) * 12)]));
@@ -157,23 +165,13 @@ function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
   // The way in, and the queue's sign.
   sprites.draw(c, "door", at(0, 1.7));
   plate(c, at(0, 5.4, wall - 34), "QUEUE", -0.5, { fill: C.paper, ink: C.ink });
-  // The egress hatch: the only way out of the fenced room, in its back wall.
-  // Drawn here, not a sprite, so it lies flat on the wall at the wall's own slope.
-  const hx = L.doorX - 0.3, wide = 1.5, low = 26, high = 80;
-  const on = (t: number, z: number): XY => at(hx + wide * t, 0, z);
-  quad(c, [on(-0.04, low - 3), on(1.04, low - 3), on(1.04, high + 3), on(-0.04, high + 3)], C.ink);
-  quad(c, [on(0, low), on(1, low), on(1, high), on(0, high)], "#4a5270");
-  quad(c, [on(0, high - 3), on(1, high - 3), on(1, high), on(0, high)], "#6f789a");
-  quad(c, [on(0.1, low + 6), on(0.9, low + 6), on(0.9, high - 6), on(0.1, high - 6)], "#12131f");
-  for (let i = 0; i < 5; i++) {
-    const t = 0.18 + i * 0.16;
-    quad(c, [on(t - 0.03, low + 6), on(t + 0.03, low + 6), on(t + 0.03, high - 6), on(t - 0.03, high - 6)], "#7a84a6");
-    quad(c, [on(t - 0.03, low + 6), on(t - 0.01, low + 6), on(t - 0.01, high - 6), on(t - 0.03, high - 6)], "#a9b2cf");
-  }
-  quad(c, [on(0.1, 51), on(0.9, 51), on(0.9, 55), on(0.1, 55)], "#7a84a6");
-  for (const [t, z] of [[0.05, low + 3], [0.95, low + 3], [0.05, high - 3], [0.95, high - 3], [0.05, 53], [0.95, 53]] as const) {
-    const [bx, by] = on(t, z);
-    c.beginPath(); c.arc(bx, by, 2.2, 0, Math.PI * 2); c.fillStyle = "#c9cfe2"; c.fill();
+  // The fenced room's own windows, along the wall behind the desks.
+  for (const [a, b] of roomWindows(L)) {
+    windowOn(c, [at(a, 0, 26), at(b, 0, 26), at(b, 0, wall - 14), at(a, 0, wall - 14)], [at(a + 0.08, 0, 30), at(b - 0.08, 0, 30), at(b - 0.08, 0, wall - 18), at(a + 0.08, 0, wall - 18)],
+      Array.from({ length: Math.floor((b - a - 0.3) / 0.3) }, (_, i) => [at(a + 0.15 + i * 0.3, 0, 26), at(a + 0.43 + i * 0.3, 0, 26), at(a + 0.43 + i * 0.3, 0, 46 + ((i * 5) % 3) * 12), at(a + 0.15 + i * 0.3, 0, 46 + ((i * 5) % 3) * 12)]));
+    // A sill, and a bar across the pane.
+    quad(c, [at(a, 0, (26 + wall - 14) / 2 - 1), at(b, 0, (26 + wall - 14) / 2 - 1), at(b, 0, (26 + wall - 14) / 2 + 1), at(a, 0, (26 + wall - 14) / 2 + 1)], C.frame);
+    quad(c, [at(a - 0.05, 0, 23), at(b + 0.05, 0, 23), at(b + 0.05, 0.14, 23), at(a - 0.05, 0.14, 23)], C.wallTop);
   }
   plate(c, at(L.doorX + 1.6, 0, wall - 34), "EGRESS", 0.5, { fill: "#2a2e3d", ink: C.paper });
   // Review: how full it is, and the shelf of merged work.

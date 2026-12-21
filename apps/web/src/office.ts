@@ -22,7 +22,7 @@ export interface OfficeLayout {
   reviewX: number;
   /** Where the corridor starts, in front of the rooms. */
   corridorY: number;
-  /** The gap in the glass, on the room's front edge: from this x, two tiles wide. The egress hatch is in the back wall above it. */
+  /** The gap in the glass, on the room's front edge: from this x, two tiles wide. The EGRESS sign is on the back wall above it. */
   doorX: number;
   /** A desk covers two tiles to the right of its point and one towards the viewer; its owner sits behind it. */
   desks: Point[];

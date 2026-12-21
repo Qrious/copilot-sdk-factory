@@ -26,6 +26,8 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   const walkers = useRef(new Map<string, Walker>());
   const frame = useRef(0);
   const [scale, setScale] = useState(1);
+  /** Where the people still on their way are, so their button and label go with them and do not wait at the desk. */
+  const [onWay, setOnWay] = useState<Record<string, Point>>({});
   const sprites = useRef<Sprites | undefined>(undefined);
 
   const maxConcurrent = status?.maxConcurrent, maxOpenPullRequests = status?.maxOpenPullRequests;
@@ -86,6 +88,8 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
         return { id: walker.id, status: seat.goal.status, skin: skinOf(walker.id), x: walker.at.x, y: walker.at.y, walking: !arrived, ...(moving ? { heading: headingOf(walker.at, walker.way[0] ?? walker.to) } : {}), ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
       });
       first = false;
+      const walking = Object.fromEntries(all.filter((walker) => walker.way.length > 0).map((walker) => [walker.id, walker.at]));
+      setOnWay((was) => (Object.keys(was).length === 0 && Object.keys(walking).length === 0 ? was : walking));
       drawOffice(context, { layout: current.layout, screen: officeScreen(current.layout), actors, idle: current.idle, paused, held: holding, inReview: current.seats.filter((seat) => seat.place === "review").length, reviewSpots: current.reviewSpots, merged: current.merged, selectedId: selected }, art, frame.current);
     };
     sprites.current = loadSprites(() => draw(false));
@@ -117,7 +121,7 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   };
   const free = plan.desks - running;
   const spots: Array<[style: ReturnType<typeof box>, title: string]> = [
-    [box(layout.doorX + 1.3, 0, 60, 95, 150, 110), "The egress gateway: the only way out, and only to allowlisted hosts."],
+    [box(layout.doorX + 1.6, 0, 0, 80, 110, 110), "The egress gateway: the only way out, and only to allowlisted hosts."],
     [box(layout.reviewX + 2, 0, 50, 100, 130, 110), `Draft pull requests waiting for review (${inReview} of ${plan.reviewSpots}), and the ones merged this week (${plan.merged}).`],
     [box(layout.doorX + 1, layout.corridorY, 30, 60, 60, 70), status?.paused ? "Paused: no new session starts." : held ? "No new session starts until there is room in review." : "The only gap in the glass: the way into the fenced room."],
     [box(layout.coffee.x + 1, 0.6, 45, 80, 90, 95), plan.idle.length ? `${free} free desk${free === 1 ? "" : "s"}: nothing to do.` : "The coffee corner. Every desk is busy."],
@@ -134,9 +138,9 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
               <div key={title} className="office-spot" title={title} style={style} />
             ))}
             {seats.map((seat) => {
-              // A session's box covers its desk; anyone else's covers the person.
-              const desk = seat.place === "desk";
-              const style = desk ? box(seat.x + 1, seat.y + 0.5, 46, 78, 92, 100) : box(seat.x, seat.y, 22, 76, 44, 80);
+              // A session's box covers its desk once they sit there; anyone else's covers the person, also on the way.
+              const walking = onWay[seat.goal.id], desk = seat.place === "desk" && !walking;
+              const style = desk ? box(seat.x + 1, seat.y + 0.5, 46, 78, 92, 100) : box(walking?.x ?? seat.x, walking?.y ?? seat.y, 22, 76, 44, 80);
               return (
                 <button
                   key={seat.goal.id}
