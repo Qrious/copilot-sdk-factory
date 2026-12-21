@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
-  HttpError, findRepo, htmlToText, log, signSessionToken, TIERS,
+  HttpError, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
   type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -148,6 +148,19 @@ export class Factory {
     for (const listener of this.listeners) listener(change);
   }
 
+  /**
+   * The model a person picked, checked against what factory.yaml offers.
+   * Nothing picked gives undefined: the goal then follows sessions.model.
+   */
+  private model(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    const offered = offeredModels(this.config);
+    if (typeof value !== "string" || !offered.includes(value)) {
+      throw new HttpError(400, `Pick one of the models the factory offers (${offered.join(", ")}). Add others under sessions.models in factory.yaml.`);
+    }
+    return value;
+  }
+
   async createAdhocGoal(input: unknown): Promise<Goal> {
     const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
     const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -159,11 +172,12 @@ export class Factory {
     if (!repo) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
     const tier = (body.tier ?? "exploration") as Tier;
     if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
+    const model = this.model(body.model);
 
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title, description, source: "adhoc", repoId, tier,
+      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}),
       // An ad hoc task skips Plan and Design until the OpenSpec flow exists (Phase 2).
       stage: "build", status: "queued", branch: `factory/${id}-${slug(title)}`, createdAt: now, updatedAt: now,
     };
@@ -194,6 +208,7 @@ export class Factory {
     const tier = (body.tier ?? repo.tier.default) as Tier;
     if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 4000) : "";
+    const model = this.model(body.model);
 
     const section = (heading: string, html?: string) => (html ? [`## ${heading}`, "", htmlToText(html), ""] : []);
     const lines = [
@@ -220,7 +235,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier,
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
       stage: "build", status: "queued", branch: `factory/${id}-${ticket.id}-${slug(ticket.title)}`, createdAt: now, updatedAt: now,
@@ -248,7 +263,7 @@ export class Factory {
     if (!goal) throw new HttpError(404, "No such goal");
     const base = {
       id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId,
-      workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId,
+      workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}),
     };
     if (!goal.followUp) return base;
     const events = await this.store.listEvents(goalId);
@@ -267,6 +282,8 @@ export class Factory {
     if (text.length < 2 || text.length > 20_000) throw new HttpError(400, "Write a reply of 2 to 20,000 characters");
     const instruction = typeof body.saveAsInstruction === "string" ? body.saveAsInstruction.trim() : "";
     if (instruction.length > 4000) throw new HttpError(400, "Keep an instruction under 4,000 characters");
+    // A reply may switch the model; the follow-up session and any after it use it.
+    const model = this.model(body.model);
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     const max = this.config.sessions.maxFollowUps;
@@ -283,7 +300,7 @@ export class Factory {
     }
     // Saved first, so the follow-up session already gets it.
     if (instruction.length >= 2) await this.saveInstruction({ repoId: goal.repoId, text: instruction, goalId });
-    const updated = (await this.update(goalId, { status: "queued", stage: "build", followUp: text })) ?? goal;
+    const updated = (await this.update(goalId, { status: "queued", stage: "build", followUp: text, ...(model ? { model } : {}) })) ?? goal;
     await this.record(goalId, [{ at: new Date().toISOString(), type: "person.message", text }]);
     if (instruction.length >= 2) await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.instruction", text: `Saved as an instruction for ${goal.repoId}: ${instruction}` }]);
     void this.tick();

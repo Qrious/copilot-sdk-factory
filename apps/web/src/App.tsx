@@ -4,6 +4,7 @@ import { Chat } from "./Chat.tsx";
 import { STATUS, age, safeLink } from "./format.ts";
 import { FactoryView } from "./FactoryView.tsx";
 import { Inbox } from "./Inbox.tsx";
+import { ModelCards, ModelChip } from "./Model.tsx";
 import { Metrics } from "./Metrics.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
@@ -42,6 +43,30 @@ const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
 ];
 
 
+
+/** The factory's mark: a saw-tooth roof. */
+function Logo() {
+  return (
+    <svg className="logo" aria-hidden="true" width="26" height="26" viewBox="0 0 26 26">
+      <rect width="26" height="26" rx="7" />
+      <path d="M7 18V11l4 3v-3l4 3V8h4v10z" />
+    </svg>
+  );
+}
+
+/** A count against its limit, with one segment per place when the limit is small enough to draw. */
+function Meter({ value, max, label, tone, title }: { value?: number; max?: number; label: string; tone: "run" | "ok"; title: string }) {
+  return (
+    <span className="meter" title={title}>
+      {value !== undefined && max !== undefined && max <= 10 && (
+        <span className="meter-bar" aria-hidden="true">
+          {Array.from({ length: max }, (_, i) => <i key={i} className={i < value ? `on ${tone}` : ""} />)}
+        </span>
+      )}
+      <span><strong>{value ?? "?"}</strong>/{max ?? "?"} {label}</span>
+    </span>
+  );
+}
 
 const isClosed = (goal: Goal) => FINAL_STATUSES.includes(goal.status);
 const column = (goal: Goal) => (isClosed(goal) ? "closed" : goal.stage);
@@ -140,9 +165,10 @@ export function App() {
   return (
     <div className="app">
       <header className="top">
-        <div>
+        <div className="brand">
+          <Logo />
           <h1>Copilot Factory</h1>
-          <p className="muted">{info ? info.organization.replace(/^https:\/\//, "") : "Connecting"}</p>
+          <span className="org">{info ? info.organization.replace(/^https:\/\/(dev\.azure\.com\/)?/, "") : "Connecting"}</span>
         </div>
         <nav className="tabs" aria-label="Views">
           {VIEWS.map((v) => (
@@ -153,13 +179,9 @@ export function App() {
           ))}
         </nav>
         <div className="top-right">
-          <span className="meter" title="Sessions running, out of the most that run at once">
-            <strong>{status?.running ?? "?"}</strong> of {status?.maxConcurrent ?? "?"} sessions
-          </span>
-          <span className="meter" title="Draft pull requests waiting for review. At the limit, no new session starts.">
-            <strong>{status?.openPullRequests ?? "?"}</strong> of {status?.maxOpenPullRequests ?? "?"} in review
-          </span>
-          <span className={live ? "dot live" : "dot"} title={live ? "Live updates on" : "Reconnecting"} />
+          <Meter value={status?.running} max={status?.maxConcurrent} label="sessions" tone="run" title="Sessions running, out of the most that run at once" />
+          <Meter value={status?.openPullRequests} max={status?.maxOpenPullRequests} label="in review" tone="ok" title="Draft pull requests waiting for review. At the limit, no new session starts." />
+          <span className={live ? "live on" : "live"} role="status"><i aria-hidden="true" />{live ? "Live" : "Reconnecting"}</span>
           {status?.paused ? (
             <button onClick={() => act(() => resumeFactory().then(setStatus))}>Resume</button>
           ) : (
@@ -168,7 +190,7 @@ export function App() {
             </button>
           )}
           <button className="primary" onClick={() => setCreating(true)} disabled={!info}>
-            New ad hoc task
+            New task
           </button>
         </div>
       </header>
@@ -224,12 +246,20 @@ export function App() {
         <section className="board" aria-label="Goals by stage">
           {COLUMNS.map((col) => {
             const list = byColumn.get(col.id) ?? [];
+            // A stage with nothing in it folds to a rail, so the stages with work get the room.
+            if (list.length === 0 && col.id !== "plan") {
+              return (
+                <div className="column rail" key={col.id} title={`${col.title}: ${col.hint}. Nothing here now.`}>
+                  <span className="count">0</span>
+                  <h2>{col.title}</h2>
+                </div>
+              );
+            }
             return (
-              <div className="column" key={col.id}>
+              <div className="column" key={col.id} title={col.hint}>
                 <h2>
                   {col.title} <span className="count">{list.length}</span>
                 </h2>
-                <p className="muted hint">{col.hint}</p>
                 {col.id === "plan" && (
                   <Tickets
                     list={ticketList}
@@ -248,9 +278,12 @@ export function App() {
                     <span className="card-title">{goal.title}</span>
                     <span className="card-meta">
                       <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span>
+                      <span className="muted"> · {age(goal.updatedAt, now)}</span>
                     </span>
-                    <span className="card-meta muted">
-                      {goal.repoId} · {goal.tier} · {age(goal.updatedAt, now)}
+                    <span className="chips">
+                      <span className="chip">{goal.repoId}</span>
+                      <span className="chip">{goal.tier}</span>
+                      {info && <ModelChip model={goal.model ?? info.models.default} />}
                     </span>
                   </button>
                 ))}
@@ -270,8 +303,9 @@ export function App() {
               const what = selected.status === "running" ? "Stop this session? Work it has not pushed is lost." : "Remove this task from the queue?";
               if (window.confirm(what)) act(() => stopGoal(selected.id));
             }}
-            onReply={(text, instruction) => replyToGoal(selected.id, text, instruction)}
+            onReply={(text, instruction, model) => replyToGoal(selected.id, text, instruction, model)}
             maxFollowUps={status?.maxFollowUps ?? 2}
+            models={info?.models ?? { default: "auto", offered: ["auto"] }}
           />
         )}
       </main>}
@@ -396,18 +430,19 @@ function TicketGroupCard({ group, inFactory, onOpen }: { group: TicketGroup; inF
   );
 }
 
-function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; onClose: () => void; onStop: () => void; onReply: (text: string, saveAsInstruction?: string) => Promise<unknown> }) {
+function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; onClose: () => void; onStop: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
   return (
     <aside className="detail" aria-label="Goal">
       <div className="detail-head">
         <h2>{goal.title}</h2>
-        <button onClick={onClose} aria-label="Close">
-          Close
+        <button className="icon" onClick={onClose} aria-label="Close">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M2 2l8 8M10 2l-8 8" /></svg>
         </button>
       </div>
       <div className="detail-status">
         <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span>
+        <ModelChip model={goal.model ?? models.default} />
         {pr && (
           <a href={pr} target="_blank" rel="noreferrer">
             Pull request
@@ -426,6 +461,8 @@ function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal
           <dd>{goal.repoId}</dd>
           <dt>Tier</dt>
           <dd>{goal.tier}</dd>
+          <dt>Model</dt>
+          <dd><code>{goal.model ?? models.default}</code>{goal.model ? "" : " (the factory's default)"}</dd>
           <dt>Branch</dt>
           <dd>
             <code>{goal.branch}</code>
@@ -449,16 +486,23 @@ function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal
           )}
         </dl>
       </details>
-      <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} onReply={onReply} />
+      <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} models={models} onReply={onReply} />
     </aside>
   );
 }
+
+const TIER_CHOICES: Array<{ id: Tier; title: string; hint: string }> = [
+  { id: "exploration", title: "Exploration", hint: "Any command inside the workspace." },
+  { id: "routine", title: "Routine", hint: "Only git and the repository's declared commands." },
+  { id: "critical", title: "Critical", hint: "The same rules as routine for now." },
+];
 
 function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () => void; onCreated: (goal: Goal) => void }) {
   const [repoId, setRepoId] = useState(info.repos[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [tier, setTier] = useState<Tier>("exploration");
+  const [model, setModel] = useState(info.models.default);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -470,7 +514,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });
@@ -479,34 +523,42 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
   return (
     <dialog ref={dialog} onClose={onClose} className="dialog">
       <form onSubmit={submit}>
-        <h2>New ad hoc task</h2>
-        <p className="muted">Runs one session in the repository you pick. It pushes a branch and opens a draft pull request.</p>
-        <label>
-          Repository
-          <select value={repoId} onChange={(e) => setRepoId(e.target.value)}>
-            {info.repos.map((repo) => (
-              <option key={repo.id} value={repo.id}>
-                {repo.id} ({repo.project})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Title
-          <input value={title} onChange={(e) => setTitle(e.target.value)} minLength={3} maxLength={120} required autoFocus />
-        </label>
+        <div className="dialog-head">
+          <h2>New task</h2>
+          <p className="muted">One session in the repository you pick. It pushes a branch and opens a draft pull request.</p>
+        </div>
+        <div className="field-row">
+          <label>
+            Repository
+            <select className="mono" value={repoId} onChange={(e) => setRepoId(e.target.value)}>
+              {info.repos.map((repo) => (
+                <option key={repo.id} value={repo.id}>
+                  {repo.id} ({repo.project})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Title
+            <input value={title} onChange={(e) => setTitle(e.target.value)} minLength={3} maxLength={120} required autoFocus />
+          </label>
+        </div>
         <label>
           What should be done
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={7} minLength={10} required />
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} minLength={10} required />
         </label>
-        <label>
-          Tier
-          <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
-            <option value="exploration">Exploration: any command inside the workspace</option>
-            <option value="routine">Routine: only git and the repository's declared commands</option>
-            <option value="critical">Critical: same rules as routine for now</option>
-          </select>
-        </label>
+        <ModelCards models={info.models} value={model} onChange={setModel} />
+        <fieldset className="choice">
+          <legend>Tier</legend>
+          <div className="segmented wide">
+            {TIER_CHOICES.map((choice) => (
+              <button type="button" key={choice.id} className={tier === choice.id ? "on" : ""} aria-pressed={tier === choice.id} onClick={() => setTier(choice.id)}>
+                {choice.title}
+              </button>
+            ))}
+          </div>
+          <p className="field-hint">{TIER_CHOICES.find((choice) => choice.id === tier)?.hint}</p>
+        </fieldset>
         {problem && (
           <p className="banner" role="alert">
             {problem}

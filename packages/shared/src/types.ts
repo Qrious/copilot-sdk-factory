@@ -35,6 +35,8 @@ export interface Goal {
   stage: Stage;
   status: GoalStatus;
   branch: string;
+  /** The model this goal's sessions run with. Absent: the factory's default (sessions.model). */
+  model?: string;
   prUrl?: string;
   /** The pull request's number in its repository, to follow what becomes of it. */
   prId?: number;
@@ -123,7 +125,7 @@ export interface SessionResult {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
   followUp?: FollowUp;
 };
 
@@ -246,8 +248,12 @@ export interface McpServer {
   transport: "http" | "stdio";
   /** http: the server's address. */
   url?: string;
+  /** http: how the server knows who is calling. Absent on older records: headers when there are any, else none. */
+  auth?: McpAuth;
   /** http: headers the broker adds, such as Authorization. Kept on the control side; never sent to the board or a session. */
   headers?: Record<string, string>;
+  /** http with OAuth: the sign-in setup and its tokens. Kept by the API only; the broker gets a ready header. */
+  oauth?: McpOAuth;
   /** stdio: the command and its arguments, run in the session pod. */
   command?: string;
   args?: string[];
@@ -261,8 +267,54 @@ export interface McpServer {
   updatedAt: string;
 }
 
-/** An MCP server as the board sees it: header names, never their values. */
-export type McpServerView = Omit<McpServer, "headers"> & { headerNames: string[] };
+/** How a remote MCP server is told who is calling: nothing, stored headers (an API key), or an OAuth sign-in. */
+export type McpAuth = "none" | "headers" | "oauth";
+
+/**
+ * A remote MCP server's OAuth setup and tokens. All of it stays in the API:
+ * the board sees McpOAuthView, the broker gets an Authorization header, and
+ * a session pod gets neither.
+ */
+export interface McpOAuth {
+  /** The authorization server, from the MCP server's own metadata. */
+  issuer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  /** Where the factory can register itself as a client, when the server allows that. */
+  registrationEndpoint?: string;
+  /** The MCP server's address, named in every token request so the token is for it alone. */
+  resource: string;
+  scopes?: string[];
+  clientId?: string;
+  clientSecret?: string;
+  /** True when the factory registered the client itself, for redirectUri. */
+  registered?: boolean;
+  redirectUri?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: string;
+  signedInAt?: string;
+  /** A sign-in a person has started and not finished. */
+  pending?: { state: string; verifier: string; redirectUri: string; startedAt: string };
+  /** Why the sign-in ended, in words for the board. */
+  problem?: string;
+}
+
+/** What the board sees of an OAuth setup: no tokens, no secret. */
+export interface McpOAuthView {
+  /** The host a person signs in at. */
+  issuer: string;
+  status: "signed_in" | "needed";
+  signedInAt?: string;
+  problem?: string;
+  scopes?: string[];
+  /** A client ID a person filled in; one the factory registered itself is not shown. */
+  clientId?: string;
+  hasClientSecret: boolean;
+}
+
+/** An MCP server as the board sees it: header names, never their values, and no tokens. */
+export type McpServerView = Omit<McpServer, "headers" | "oauth" | "auth"> & { headerNames: string[]; auth: McpAuth; oauth?: McpOAuthView };
 
 /** What a session gets from the board's catalog. */
 export interface SessionCatalog {

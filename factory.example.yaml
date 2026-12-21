@@ -45,7 +45,8 @@ sessions:
   maxOpenPullRequests: 5        # backpressure: no new session while this many draft PRs wait for review
   pauseAfterFailures: 3         # stop trigger: pause the factory after this many failed sessions in a row
   maxFollowUps: 2               # replies per goal (each starts a follow-up session); 0 turns replies off
-  model: auto
+  model: auto                   # what a session runs with unless its task picks another; auto lets Copilot choose
+  models: [gpt-5, claude-sonnet-4.5]  # more models the board's picker offers; use the ids your Copilot plan has
   timeoutMinutes: 45
   commitName: Copilot Factory   # who the session's commits are from
   commitEmail: copilot-factory@your-org.example

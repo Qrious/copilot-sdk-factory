@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { FactoryInfo } from "./api.ts";
+import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Goal, SessionEvent } from "@cf/shared/types";
@@ -109,12 +111,14 @@ export interface ChatProps {
   events: SessionEvent[];
   /** Replies a goal may have; past it the reply box explains what to do instead. */
   maxFollowUps: number;
-  onReply: (text: string, saveAsInstruction?: string) => Promise<unknown>;
+  /** The models a reply can switch to; the follow-up session and any after it use the choice. */
+  models: FactoryInfo["models"];
+  onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown>;
 }
 
 const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
 
-export function Chat({ goal, events, maxFollowUps, onReply }: ChatProps) {
+export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps) {
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
   const working = goal.status === "running" || goal.status === "queued";
   const used = Math.max(0, (goal.sessions ?? 1) - 1);
@@ -125,6 +129,9 @@ export function Chat({ goal, events, maxFollowUps, onReply }: ChatProps) {
   const [instruction, setInstruction] = useState("");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string>();
+  const current = goal.model ?? models.default;
+  const [model, setModel] = useState(current);
+  useEffect(() => setModel(current), [current]);
   const thread = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -146,7 +153,7 @@ export function Chat({ goal, events, maxFollowUps, onReply }: ChatProps) {
     if (text.length < 2 || sending) return;
     setSending(true);
     setProblem(undefined);
-    onReply(text, save && instruction.trim().length >= 2 ? instruction.trim() : undefined).then(
+    onReply(text, save && instruction.trim().length >= 2 ? instruction.trim() : undefined, model !== current ? model : undefined).then(
       () => {
         setDraft("");
         setSave(false);
@@ -271,6 +278,7 @@ export function Chat({ goal, events, maxFollowUps, onReply }: ChatProps) {
           />
         )}
         <div className="composer-actions">
+          {canReply && <ModelSelect models={models} value={model} onChange={setModel} disabled={sending} />}
           <span className="muted hint">
             {canReply ? `Follow-up ${used + 1} of ${maxFollowUps} · Ctrl+Enter to send` : ""}
           </span>

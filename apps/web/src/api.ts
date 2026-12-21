@@ -6,6 +6,8 @@ export interface FactoryInfo {
   organization: string;
   repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string }>;
   feeds: Array<{ project?: string; name: string }>;
+  /** What sessions run with unless a task picks another, and what the picker offers (sessions.model and sessions.models). */
+  models: { default: string; offered: string[] };
   tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[] };
   status: FactoryStatus;
 }
@@ -36,6 +38,7 @@ export interface NewTask {
   description: string;
   repoId: string;
   tier: Tier;
+  model?: string;
 }
 
 export const createTask = async (task: NewTask) =>
@@ -55,8 +58,8 @@ export const refreshTickets = () => post<TicketList>("/api/tickets/refresh");
 export const getTicket = async (id: number) => (await call<{ ticket: TicketDetail }>(`/api/tickets/${id}`)).ticket;
 
 /** A reply to a goal whose session has ended; it starts a follow-up session. */
-export const replyToGoal = async (id: string, text: string, saveAsInstruction?: string) =>
-  (await post<{ goal: Goal }>(`/api/goals/${id}/reply`, { text, ...(saveAsInstruction ? { saveAsInstruction } : {}) })).goal;
+export const replyToGoal = async (id: string, text: string, saveAsInstruction?: string, model?: string) =>
+  (await post<{ goal: Goal }>(`/api/goals/${id}/reply`, { text, ...(saveAsInstruction ? { saveAsInstruction } : {}), ...(model ? { model } : {}) })).goal;
 
 export const getInstructions = async () => (await call<{ instructions: SavedInstruction[] }>("/api/instructions")).instructions;
 export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instructions/${id}/delete`);
@@ -64,7 +67,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string }) =>
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.
@@ -74,3 +77,8 @@ export const deleteSkill = (id: string) => post<{ ok: true }>(`/api/skills/${id}
 export const getMcpServers = async () => (await call<{ servers: McpServerView[] }>("/api/mcp-servers")).servers;
 export const saveMcpServer = async (input: Record<string, unknown>, id?: string) => (await post<{ server: McpServerView }>(id ? `/api/mcp-servers/${id}` : "/api/mcp-servers", input)).server;
 export const deleteMcpServer = (id: string) => post<{ ok: true }>(`/api/mcp-servers/${id}/delete`);
+
+// OAuth sign-in for a remote MCP server. The tokens stay in the factory; the board only learns whether it is signed in.
+export const probeMcpServer = (url: string) => post<{ oauth: boolean; issuer?: string; reason?: string }>("/api/mcp-servers/probe", { url });
+export const startMcpSignIn = async (id: string) => (await post<{ url: string }>(`/api/mcp-servers/${id}/oauth/start`)).url;
+export const signOutMcpServer = async (id: string) => (await post<{ server: McpServerView }>(`/api/mcp-servers/${id}/oauth/signout`)).server;

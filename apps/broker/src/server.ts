@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, bearer, findRepo, log, readJson, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, bearer, findRepo, log, offeredModels, readJson, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
 } from "@cf/shared";
 import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
@@ -23,6 +23,14 @@ export interface BrokerOptions {
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
   /** Where the private instructions are mounted (instructions/ in the repo). */
   instructionsDir?: string;
+}
+
+/**
+ * The model a session runs with: the goal's own when factory.yaml still offers
+ * it, otherwise the default. The list can change after a goal was created.
+ */
+export function sessionModel(config: FactoryConfig, picked: string | undefined): string {
+  return picked && offeredModels(config).includes(picked) ? picked : config.sessions.model;
 }
 
 /** The only service a session pod can reach, and the only one that holds credentials. */
@@ -150,7 +158,7 @@ export function brokerServer(options: BrokerOptions): Server {
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
         alongside: repo.alongside.map((a, i) => ({ name: `${a.project}/${a.repository}`, gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
         ...(repo.run ? { run: repo.run } : {}),
-        commands: repo.commands, model: config.sessions.model, timeoutMinutes: config.sessions.timeoutMinutes,
+        commands: repo.commands, model: sessionModel(config, goal.model), timeoutMinutes: config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
         ...(goal.followUp ? { followUp: goal.followUp } : {}),

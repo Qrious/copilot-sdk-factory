@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, findRepo, parseConfig } from "../../../packages/shared/src/config.ts";
+import { ConfigError, findRepo, offeredModels, parseConfig } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -23,6 +23,15 @@ test("config: defaults and trimming", () => {
   assert.equal(repo?.defaultBranch, "main");
   assert.equal(repo?.tier.default, "routine");
   assert.equal(repo?.commands.lint, undefined);
+});
+
+test("config: the model picker offers the default, auto and the listed models", () => {
+  assert.deepEqual(offeredModels(parseConfig(yaml)), ["auto"]);
+  const config = parseConfig(yaml + "sessions: { model: gpt-5, models: [claude-sonnet-4.5, gpt-5] }\n");
+  assert.deepEqual(offeredModels(config), ["gpt-5", "auto", "claude-sonnet-4.5"]);
+  assert.throws(() => parseConfig(yaml + "sessions: { models: gpt-5 }\n"), /sessions.models must be a list/);
+  assert.throws(() => parseConfig(yaml + "sessions: { models: ['two words'] }\n"), /sessions.models must be a list/);
+  assert.throws(() => parseConfig(yaml + "sessions: { model: 'two words' }\n"), /sessions.model must be a model id/);
 });
 
 test("config: rejects a duplicate repo id and a bad organization", () => {

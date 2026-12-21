@@ -220,7 +220,7 @@ See [instructions/README.md](instructions/README.md).
 - **Work**: your tickets (Tasks grouped under their PBI or Bug) and the goals moving through the stages. Closed goals stay for a week.
 - **Inbox**: what is waiting on you. In a dark factory this is the main screen, and it should get shorter.
 - **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
-- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the skills and MCP servers sessions get, and the instructions saved from replies.
+- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.
 
 In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up history, so Metrics has something to show; `DEV_HISTORY=0` starts empty.
 
@@ -253,6 +253,16 @@ the rest. Phase 3 adds asking a person.
 **Egress** is set in [apps/egress/allowlist.txt](apps/egress/allowlist.txt):
 the Copilot hosts, npm, nuget.org, and Azure Artifacts' download storage.
 
+### The model a session runs with
+
+`sessions.model` in `factory.yaml` is the default (`auto` lets Copilot
+choose). List more under `sessions.models` and the board offers them: in the
+New task dialog, when you start from a ticket, and next to the reply box,
+where a choice applies to the follow-up session and any after it. Cards and
+the session's header show which model a goal runs with. The list is yours to
+keep: the factory does not ask Copilot which models your plan has, so an id
+your plan lacks fails when the session starts.
+
 ### Skills and MCP servers
 
 Managed in the Factory view, no deploy needed. Each applies to all
@@ -261,6 +271,7 @@ deleting it; sessions started after a change get it.
 
 - **Skills**: a name, when to use it (the agent decides from this), and the instructions in Markdown. A session gets them as `SKILL.md` files in a folder outside the repository, so they never end up in a commit. The chat shows when the agent loads one.
 - **Remote MCP servers** (streamable HTTP, `https` only): sessions reach them through the broker. You can give headers, such as `Authorization: Bearer ...`; the factory keeps their values, the broker adds them to each request, and they are never shown again or given to a session. A remote server needs no place on the egress allowlist, because the broker makes the connection. Legacy SSE-only servers are not supported.
+- **Remote MCP servers with OAuth sign-in**: choose "OAuth sign-in" and the factory asks the server where to sign in (the MCP authorization spec: protected resource metadata, authorization server metadata, PKCE). **Save and sign in** opens the server's sign-in page in a new tab of your own browser; when it sends you back to `/oauth/callback` on the board, the factory keeps the tokens and renews them before they run out. The broker gets a ready `Authorization` header; a session gets neither a token nor the server's address. A server nobody is signed in to is left out of new sessions, and the Factory view shows "Sign-in needed" with a button. The factory registers itself with the sign-in server when that is allowed (dynamic client registration); otherwise register a client by hand, with the redirect address the form shows, and fill in its client ID under Advanced. Sign in from the address you normally open the board at, since the redirect address is that address.
 - **Command MCP servers** (stdio, such as `npx -y <package>`): they run inside the session pod, so their environment is visible to the agent (never put a secret in it) and they reach only allowlisted hosts.
 - A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, tools that declare themselves read-only by rule, everything else by the goal's tier.
 
@@ -275,6 +286,7 @@ but a shell command can be written in more ways than its rules can read.
 - No Azure DevOps credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push.
 - Private feeds go through the broker's feed proxy, without changing a repository's `nuget.config`. The gateway hands `pkgs.dev.azure.com` connections to the broker, which presents a certificate from the factory's own authority (name-constrained to the Azure Artifacts hosts, key deleted after signing), allows only reads of listed feeds, and adds the PAT.
 - Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository.
+- OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a single-use state that lasts ten minutes, `https` addresses only), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
 - Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
 - The web app has no login. It is bound to 127.0.0.1 and refuses cross-site requests and unknown host names. Do not expose it another way.
 
@@ -291,6 +303,7 @@ Phase 1, the walking skeleton, is built:
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The first three rungs of the permission handler: hard deny, rule allow, tier.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
+- A model per task, from a list in `factory.yaml`, and OAuth sign-in for remote MCP servers.
 - A session image with git, Node 24 and the .NET 10 SDK.
 
 **Verified** on macOS with Docker Desktop, by the end-to-end test. Session pods
@@ -299,6 +312,13 @@ pod, the broker and allowlisted names are reachable; unlisted names, cluster
 names, the Kubernetes API and public addresses are not. `dotnet run` restores
 from a private feed and from nuget.org, builds and runs. Backpressure, pull
 request follow-up, and pause and stop all hold.
+
+OAuth sign-in for MCP servers is checked by unit tests against a stand-in
+sign-in server, and its discovery step was tried once against a public MCP
+server. A whole sign-in with a real provider, and a real session calling a
+server signed in to that way, have not been run. The model choice is checked
+up to the assignment a session gets; that a real Copilot session honours it is
+part of spike S2.
 
 **Not verified yet** (the Phase 0 spikes, which need a Windows machine and real
 credentials):

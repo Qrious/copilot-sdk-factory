@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { parseConfig, signSessionToken } from "@cf/shared";
 import { gitUpstreamPath } from "../../../apps/broker/src/gitProxy.ts";
-import { brokerServer } from "../../../apps/broker/src/server.ts";
+import { brokerServer, sessionModel } from "../../../apps/broker/src/server.ts";
 
 test("only git's own three requests are forwarded", () => {
   const q = (s: string) => new URLSearchParams(s);
@@ -81,6 +81,14 @@ test("the assignment names the session's own repository", async () => {
   assert.equal(assignment.gitPath, "/git/orders-api");
   assert.equal(assignment.branch, "factory/g1-add-csv-export");
   assert.equal(assignment.defaultBranch, "main");
+});
+
+test("a session runs with its goal's model while factory.yaml offers it, otherwise with the default", () => {
+  const offering = parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: r, project: P, repository: r }]\nsessions: { model: gpt-5, models: [claude-sonnet-4.5] }\n");
+  assert.equal(sessionModel(offering, undefined), "gpt-5");
+  assert.equal(sessionModel(offering, "claude-sonnet-4.5"), "claude-sonnet-4.5");
+  assert.equal(sessionModel(offering, "auto"), "auto");
+  assert.equal(sessionModel(offering, "no-longer-listed"), "gpt-5");
 });
 
 test("git is refused for another repository and for anything but fetch and push", async () => {

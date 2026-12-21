@@ -241,6 +241,29 @@ test("replies: only to a finished goal; a follow-up keeps the pull request, skip
   assert.equal(done.prId, 1);
 });
 
+test("model: a task and a reply may pick one the factory offers; nothing picked follows the default", async () => {
+  const picky = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { model: gpt-5, models: [claude-sonnet-4.5] }
+`);
+  const store = new MemoryStore();
+  const factory = new Factory(picky, store, new FakeLauncher(), "key", { pullRequests: new FakePullRequests(), prCheckMs: 0 });
+  const plain = await factory.createAdhocGoal(task);
+  assert.equal(plain.model, undefined);
+  assert.equal((await factory.goalForSession(plain.id)).model, undefined, "the broker fills in the default");
+  await assert.rejects(factory.createAdhocGoal({ ...task, model: "made-up" }), /gpt-5, auto, claude-sonnet-4.5\). Add others under sessions.models/);
+
+  const goal = await factory.createAdhocGoal({ ...task, title: "With a model", model: "claude-sonnet-4.5" });
+  assert.equal((await factory.goalForSession(goal.id)).model, "claude-sonnet-4.5");
+  await factory.stop(plain.id);
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/1", prId: 1 });
+  await assert.rejects(factory.reply(goal.id, { text: "Try again", model: "nope" }), /Pick one of the models/);
+  assert.equal((await factory.reply(goal.id, { text: "Same model" })).model, "claude-sonnet-4.5", "a reply without a model keeps the goal's");
+});
+
 test("conversation: replies and session endings, oldest first, without the newest reply", () => {
   const event = (seq: number, type: string, text: string) => ({ goalId: "g", seq, at: "", type, text });
   assert.deepEqual(conversation([

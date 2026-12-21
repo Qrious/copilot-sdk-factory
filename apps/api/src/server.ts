@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { HttpError, bearer, computeMetrics, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import { HttpError, bearer, computeMetrics, offeredModels, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -108,6 +108,7 @@ export function publicServer(options: PublicServerOptions): Server {
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
         })),
         feeds: config.azureDevOps.feeds,
+        models: { default: config.sessions.model, offered: offeredModels(config) },
         tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes },
         status: await factory.status(),
       });

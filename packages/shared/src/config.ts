@@ -106,7 +106,10 @@ export interface FactoryConfig {
      * stopgap: a correction that keeps coming back belongs in an instruction.
      */
     maxFollowUps: number;
+    /** The model a session runs with unless its task picks another. `auto` lets Copilot choose. */
     model: string;
+    /** The models a person can pick for a task, besides the default and `auto`. */
+    models: string[];
     timeoutMinutes: number;
     /** Who the session's commits are from. */
     commitName: string;
@@ -115,6 +118,14 @@ export interface FactoryConfig {
 }
 
 export class ConfigError extends Error {}
+
+/** A model id as Copilot names them. */
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** What the board offers in its model picker: the default first, then `auto`, then the listed ones. */
+export function offeredModels(config: Pick<FactoryConfig, "sessions">): string[] {
+  return [...new Set([config.sessions.model, "auto", ...config.sessions.models])];
+}
 
 function str(value: unknown, where: string): string {
   if (typeof value !== "string" || value.trim() === "") throw new ConfigError(`${where} must be a non-empty string`);
@@ -202,6 +213,13 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
 
+  const model = optStr(sessions.model, "sessions.model") ?? "auto";
+  if (!MODEL.test(model)) throw new ConfigError("sessions.model must be a model id such as gpt-5, or auto");
+  const listed = sessions.models ?? [];
+  if (!Array.isArray(listed) || listed.some((m) => typeof m !== "string" || !MODEL.test(m))) {
+    throw new ConfigError("sessions.models must be a list of model ids, such as [gpt-5, claude-sonnet-4.5]");
+  }
+
   return {
     azureDevOps: {
       organization, organizationName, packagesUrl,
@@ -213,7 +231,8 @@ export function parseConfig(text: string): FactoryConfig {
       pauseAfterFailures,
       maxFollowUps,
       timeoutMinutes,
-      model: optStr(sessions.model, "sessions.model") ?? "auto",
+      model,
+      models: [...new Set(listed as string[])],
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",
       commitEmail: optStr(sessions.commitEmail, "sessions.commitEmail") ?? "copilot-factory@localhost",
     },

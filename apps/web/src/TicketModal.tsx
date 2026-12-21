@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import { useEffect, useRef, useState } from "react";
 import type { Goal, Ticket, TicketDetail, Tier } from "@cf/shared/types";
 import { getTicket, startTicket, type FactoryInfo } from "./api.ts";
+import { ModelSelect } from "./Model.tsx";
 import { STATUS } from "./format.ts";
 
 /**
@@ -45,6 +46,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
   const [repoId, setRepoId] = useState(() => guessRepo(ticket, info.repos));
   const [tier, setTier] = useState<Tier>(() => info.repos.find((r) => r.id === guessRepo(ticket, info.repos))?.defaultTier ?? "routine");
   const [note, setNote] = useState("");
+  const [model, setModel] = useState(info.models.default);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
 
@@ -83,7 +85,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
           e.preventDefault();
           setBusy(true);
           setProblem(undefined);
-          startTicket(ticket.id, { repoId, tier, ...(note.trim() ? { note: note.trim() } : {}) }).then(onStarted, (err: Error) => {
+          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}) }).then(onStarted, (err: Error) => {
             setProblem(err.message);
             setBusy(false);
           });
@@ -104,6 +106,10 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
             <option value="routine">Routine</option>
             <option value="critical">Critical</option>
           </select>
+        </label>
+        <label className="wide">
+          Model
+          <ModelSelect models={info.models} value={model} onChange={setModel} />
         </label>
         <label className="wide">
           Note for the agent (optional)

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
-import { HttpError, findRepo, type FactoryConfig, type McpServer, type McpServerView, type RepoScope, type Skill } from "@cf/shared";
+import { HttpError, findRepo, type FactoryConfig, type McpAuth, type McpOAuth, type McpServer, type McpServerView, type RepoScope, type Skill } from "@cf/shared";
+import { McpOAuthFlow, SIGN_IN_MS } from "./mcpOAuth.ts";
 
 /**
  * Skills and MCP servers, managed on the board. Each applies to every
@@ -9,6 +10,10 @@ import { HttpError, findRepo, type FactoryConfig, type McpServer, type McpServer
  * MCP headers can hold secrets (an API key). They are stored here, on the
  * control side, given to the broker (which adds them to the requests it
  * forwards), and never returned to the board or put in a session pod.
+ *
+ * A server with OAuth sign-in keeps its tokens here too. The broker gets an
+ * Authorization header made from the current access token, renewed here when
+ * it is about to run out; the refresh token and client secret never leave.
  */
 
 export interface CatalogStore {
@@ -90,19 +95,43 @@ export function inScope(scope: RepoScope, repoId: string): boolean {
   return scope === "all" || scope.includes(repoId);
 }
 
-/** What the board sees of a server: no header values. */
+/** How a server is told who is calling. Records from before OAuth have no `auth`. */
+export function authOf(server: Pick<McpServer, "transport" | "auth" | "headers">): McpAuth {
+  if (server.transport !== "http") return "none";
+  return server.auth ?? (Object.keys(server.headers ?? {}).length > 0 ? "headers" : "none");
+}
+
+/** What the board sees of a server: no header values, no tokens, no client secret. */
 export function view(server: McpServer): McpServerView {
-  const { headers, ...rest } = server;
-  return { ...rest, headerNames: Object.keys(headers ?? {}).sort() };
+  const { headers, oauth, auth: _auth, ...rest } = server;
+  const auth = authOf(server);
+  return {
+    ...rest, auth, headerNames: Object.keys(headers ?? {}).sort(),
+    ...(auth === "oauth" && oauth ? {
+      oauth: {
+        issuer: new URL(oauth.issuer).host,
+        status: oauth.accessToken ? "signed_in" as const : "needed" as const,
+        ...(oauth.signedInAt && oauth.accessToken ? { signedInAt: oauth.signedInAt } : {}),
+        ...(oauth.problem ? { problem: oauth.problem } : {}),
+        ...(oauth.scopes ? { scopes: oauth.scopes } : {}),
+        ...(oauth.clientId && !oauth.registered ? { clientId: oauth.clientId } : {}),
+        hasClientSecret: Boolean(oauth.clientSecret) && !oauth.registered,
+      },
+    } : {}),
+  };
 }
 
 export class Catalog {
   private config: FactoryConfig;
   private store: CatalogStore;
+  private oauth: McpOAuthFlow;
+  /** One token renewal per server at a time: a refresh token is often good for one use. */
+  private renewing = new Map<string, Promise<McpServer>>();
 
-  constructor(config: FactoryConfig, store: CatalogStore) {
+  constructor(config: FactoryConfig, store: CatalogStore, oauth = new McpOAuthFlow()) {
     this.config = config;
     this.store = store;
+    this.oauth = oauth;
   }
 
   private scope(value: unknown): RepoScope {
@@ -194,7 +223,11 @@ export class Catalog {
       }
       if (parsed.protocol !== "https:") throw new HttpError(400, "A remote MCP server must use https");
       if (parsed.username || parsed.password) throw new HttpError(400, "Put credentials in a header, not in the address");
-      const given = body.headers === undefined ? Object.fromEntries(Object.keys(existing?.headers ?? {}).map((k) => [k, null])) : body.headers;
+      const was = existing ? authOf(existing) : undefined;
+      const auth = (body.auth ?? was ?? (body.headers && Object.keys(body.headers).length > 0 ? "headers" : "none")) as McpAuth;
+      if (auth !== "none" && auth !== "headers" && auth !== "oauth") throw new HttpError(400, "Sign-in must be none, headers or oauth");
+      // Headers belong to the headers kind only; switching away drops the stored ones.
+      const given = auth !== "headers" ? {} : body.headers === undefined ? Object.fromEntries(Object.keys(existing?.headers ?? {}).map((k) => [k, null])) : body.headers;
       if (typeof given !== "object" || given === null || Array.isArray(given)) throw new HttpError(400, "Headers must be name and value pairs");
       const headers: Record<string, string> = {};
       for (const [key, value] of Object.entries(given)) {
@@ -209,7 +242,9 @@ export class Catalog {
           throw new HttpError(400, `The header "${key}" needs a value of one line, up to 4,096 characters`);
         }
       }
-      server = { ...base, url: parsed.toString(), headers };
+      if (auth === "headers" && Object.keys(headers).length === 0) throw new HttpError(400, "Add the header that carries the key, or choose no sign-in");
+      server = { ...base, url: parsed.toString(), auth, headers };
+      if (auth === "oauth") server.oauth = await this.oauthSetup(body.oauth, parsed.toString(), existing);
     } else {
       const command = text(body.command ?? existing?.command);
       if (!command || command.length > 200 || /\s/.test(command)) throw new HttpError(400, "Give the command without arguments, such as npx; put the arguments in the list");
@@ -228,16 +263,153 @@ export class Catalog {
     return view(server);
   }
 
+  /**
+   * The OAuth setup for a server being saved. The server's metadata is read
+   * again when the address changed or OAuth was just chosen; otherwise the
+   * setup and its tokens are kept. A client ID from the form replaces one the
+   * factory registered, and ends the sign-in made with the old one.
+   */
+  private async oauthSetup(input: unknown, url: string, existing: McpServer | undefined): Promise<McpOAuth> {
+    const form = asBody(input);
+    const kept = existing?.oauth && existing.oauth.resource === url && authOf(existing) === "oauth" ? existing.oauth : undefined;
+    let oauth: McpOAuth = kept ?? (await this.oauth.discover(url));
+    if (form.scopes !== undefined) {
+      const scopes = this.stringList(form.scopes, "Scopes", /^[\x21\x23-\x5B\x5D-\x7E]{1,200}$/);
+      const { scopes: _s, ...rest } = oauth;
+      oauth = { ...rest, ...(scopes.length > 0 ? { scopes } : {}) };
+    }
+    if (form.clientId !== undefined) {
+      const clientId = text(form.clientId);
+      if (clientId.length > 400 || /\s/.test(clientId)) throw new HttpError(400, "The client ID is one word of up to 400 characters");
+      const manual = oauth.registered ? undefined : oauth.clientId;
+      if (clientId !== (manual ?? "")) {
+        const { clientId: _c, clientSecret: _k, registered: _r, redirectUri: _u, accessToken: _a, refreshToken: _f, expiresAt: _e, signedInAt: _i, pending: _p, ...rest } = oauth;
+        oauth = { ...rest, ...(clientId ? { clientId } : {}) };
+      }
+    }
+    // A text replaces the stored secret; null or nothing keeps it (the board never has it to send back).
+    if (typeof form.clientSecret === "string" && form.clientSecret.length > 0) {
+      if (form.clientSecret.length > 4096 || /[\r\n]/.test(form.clientSecret)) throw new HttpError(400, "The client secret is one line of up to 4,096 characters");
+      if (!oauth.clientId || oauth.registered) throw new HttpError(400, "Give the client ID that the secret belongs to");
+      oauth = { ...oauth, clientSecret: form.clientSecret };
+    }
+    return oauth;
+  }
+
+  /** Whether an address offers OAuth sign-in, for the form to say so before saving. */
+  async probe(input: unknown): Promise<{ oauth: boolean; issuer?: string; reason?: string }> {
+    const url = text(asBody(input).url);
+    try {
+      if (new URL(url).protocol !== "https:") throw new HttpError(400, "A remote MCP server must use https");
+    } catch (error) {
+      throw error instanceof HttpError ? error : new HttpError(400, "Give the server's address, such as https://mcp.example.com/mcp");
+    }
+    try {
+      return { oauth: true, issuer: new URL((await this.oauth.discover(url)).issuer).host };
+    } catch (error) {
+      if (error instanceof HttpError) return { oauth: false, reason: error.message };
+      throw error;
+    }
+  }
+
+  private async oauthServer(id: string): Promise<McpServer & { oauth: McpOAuth }> {
+    const server = (await this.store.listServers()).find((s) => s.id === id);
+    if (!server) throw new HttpError(404, "No such MCP server");
+    if (authOf(server) !== "oauth" || !server.oauth) throw new HttpError(409, `The MCP server ${server.name} does not use OAuth sign-in`);
+    return server as McpServer & { oauth: McpOAuth };
+  }
+
+  /** Starts a sign-in: where to send the person's browser. `origin` is the board's own address. */
+  async startSignIn(id: string, origin: string): Promise<string> {
+    const server = await this.oauthServer(id);
+    const { url, oauth } = await this.oauth.start(server.oauth, `${origin}/oauth/callback`);
+    await this.store.putServer({ ...server, oauth });
+    return url;
+  }
+
+  /**
+   * The browser came back from the sign-in server. The state says which
+   * sign-in this is; it works once, and for ten minutes.
+   */
+  async finishSignIn(params: URLSearchParams): Promise<McpServerView> {
+    const state = params.get("state") ?? "";
+    const server = state ? (await this.store.listServers()).find((s) => s.oauth?.pending?.state === state) : undefined;
+    if (!server?.oauth?.pending) throw new HttpError(400, "This sign-in is not one the factory started, or it was already used. Start again from the board.");
+    const { pending, ...settled } = server.oauth;
+    if (this.oauth.now() - Date.parse(pending.startedAt) > SIGN_IN_MS) {
+      await this.store.putServer({ ...server, oauth: settled });
+      throw new HttpError(400, "The sign-in took longer than ten minutes. Start again from the board.");
+    }
+    const code = params.get("code");
+    if (params.get("error") || !code) {
+      await this.store.putServer({ ...server, oauth: settled });
+      throw new HttpError(400, params.get("error") === "access_denied" ? "The sign-in was cancelled." : "The sign-in server reported a problem. Start again from the board.");
+    }
+    let oauth: McpOAuth;
+    try {
+      oauth = await this.oauth.finish(server.oauth, code);
+    } catch (error) {
+      await this.store.putServer({ ...server, oauth: settled });
+      throw error;
+    }
+    const saved = { ...server, oauth, updatedAt: new Date().toISOString() };
+    await this.store.putServer(saved);
+    return view(saved);
+  }
+
+  /** Forgets the tokens. The client registration stays, so signing in again is one step. */
+  async signOut(id: string): Promise<McpServerView> {
+    const server = await this.oauthServer(id);
+    const { accessToken: _a, refreshToken: _r, expiresAt: _e, signedInAt: _s, pending: _p, problem: _q, ...oauth } = server.oauth;
+    const saved = { ...server, oauth };
+    await this.store.putServer(saved);
+    return view(saved);
+  }
+
+  /** The server with a token that is good for a while yet, renewed and stored when it was about to run out. */
+  private fresh(server: McpServer & { oauth: McpOAuth }): Promise<McpServer> {
+    if (!server.oauth.accessToken || !this.oauth.due(server.oauth)) return Promise.resolve(server);
+    const running = this.renewing.get(server.id);
+    if (running) return running;
+    const renewal = (async () => {
+      try {
+        const saved = { ...server, oauth: await this.oauth.refresh(server.oauth) };
+        await this.store.putServer(saved);
+        return saved;
+      } catch {
+        // The sign-in server could not be reached: the old token is used while it lasts.
+        return server;
+      } finally {
+        this.renewing.delete(server.id);
+      }
+    })();
+    this.renewing.set(server.id, renewal);
+    return renewal;
+  }
+
   async deleteServer(id: string): Promise<void> {
     if (!(await this.store.deleteServer(id))) throw new HttpError(404, "No such MCP server");
   }
 
-  /** For the broker: what is switched on for a repository, with the MCP headers. Internal only. */
+  /**
+   * For the broker: what is switched on for a repository, with the MCP
+   * headers. Internal only. A server with OAuth sign-in comes with an
+   * Authorization header made from its current token and without its OAuth
+   * setup; one nobody is signed in to is left out, so sessions start without it.
+   */
   async forRepo(repoId: string): Promise<{ skills: Skill[]; mcpServers: McpServer[] }> {
     const [skills, servers] = await Promise.all([this.store.listSkills(), this.store.listServers()]);
-    return {
-      skills: skills.filter((s) => s.enabled && inScope(s.repos, repoId)),
-      mcpServers: servers.filter((s) => s.enabled && inScope(s.repos, repoId)),
-    };
+    const mcpServers: McpServer[] = [];
+    for (const server of servers.filter((s) => s.enabled && inScope(s.repos, repoId))) {
+      const { oauth: setup, ...plain } = server;
+      if (authOf(server) !== "oauth") {
+        mcpServers.push(plain);
+        continue;
+      }
+      if (!setup) continue;
+      const { oauth } = await this.fresh({ ...server, oauth: setup });
+      if (oauth && this.oauth.usable(oauth)) mcpServers.push({ ...plain, headers: { Authorization: `Bearer ${oauth.accessToken}` } });
+    }
+    return { skills: skills.filter((s) => s.enabled && inScope(s.repos, repoId)), mcpServers };
   }
 }

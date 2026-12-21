@@ -3,6 +3,7 @@ import type { FactoryStatus, SavedInstruction, TicketList } from "@cf/shared/typ
 import { deleteInstruction, getInstructions, pauseFactory, resumeFactory, type FactoryInfo } from "./api.ts";
 import { age } from "./format.ts";
 import { McpSection, SkillsSection } from "./Catalog.tsx";
+import { modelNote } from "./Model.tsx";
 
 /** How the factory is set up and running: limits, repositories, tickets, feeds and instructions. */
 export function FactoryView({ info, status, tickets, now, act, setStatus }: {
@@ -93,6 +94,19 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
           ))}
         </ul>
       )}
+
+      <h3>Models</h3>
+      <p className="muted hint">
+        A task runs with <code>{info.models.default}</code> unless it picks another. The picker offers what <code>sessions.models</code> in factory.yaml lists.
+      </p>
+      <ul className="model-list">
+        {info.models.offered.map((model) => (
+          <li key={model}>
+            <span className="mono">{model}</span>
+            <span className="muted">{modelNote(model, info.models)}</span>
+          </li>
+        ))}
+      </ul>
 
       <SkillsSection repos={info.repos} />
       <McpSection repos={info.repos} />
