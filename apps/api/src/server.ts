@@ -50,11 +50,24 @@ export function publicServer(options: PublicServerOptions): Server {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
 
+    if (path === "/api/instructions" && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions() });
+    if (path === "/api/instructions" && req.method === "POST") return sendJson(res, 201, { instruction: await factory.saveInstruction(await readJson(req)) });
+    const deleteMatch = /^\/api\/instructions\/([a-z0-9]+)\/delete$/.exec(path);
+    if (deleteMatch && req.method === "POST") {
+      if (!(await store.deleteInstruction(deleteMatch[1]!))) throw new HttpError(404, "No such instruction");
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (path === "/api/tickets" && req.method === "GET") return sendJson(res, 200, tickets.get());
+    const ticketMatch = /^\/api\/tickets\/(\d{1,10})$/.exec(path);
+    if (ticketMatch && req.method === "GET") return sendJson(res, 200, { ticket: await tickets.detail(Number(ticketMatch[1])) });
     if (path === "/api/tickets/refresh" && req.method === "POST") return sendJson(res, 200, await tickets.refresh());
 
     if (path === "/api/goals" && req.method === "GET") return sendJson(res, 200, { goals: await store.listGoals() });
     if (path === "/api/goals" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createAdhocGoal(await readJson(req)) });
+
+    const replyMatch = /^\/api\/goals\/([a-z0-9]+)\/reply$/.exec(path);
+    if (replyMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.reply(replyMatch[1]!, await readJson(req)) });
 
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
     if (stopMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.stop(stopMatch[1]!) });
@@ -115,10 +128,12 @@ function serveStatic(res: ServerResponse, webDir: string | undefined, path: stri
 }
 
 /** What the broker calls on behalf of session pods. Not reachable from the browser or from session pods. */
-export function internalServer(factory: Factory, internalKey: string): Server {
+export function internalServer(factory: Factory, store: Store, internalKey: string): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
     const url = new URL(req.url ?? "/", "http://localhost");
+    const saved = /^\/internal\/instructions\/([a-z0-9-]+)$/.exec(url.pathname);
+    if (saved && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions(saved[1]!) });
     const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result)?$/.exec(url.pathname);
     if (!match) throw new HttpError(404, "Not found");
     const goalId = match[1]!;

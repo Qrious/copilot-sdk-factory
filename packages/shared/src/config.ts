@@ -6,7 +6,14 @@ export interface RepoConfig {
   id: string;
   project: string;
   repository: string;
+  /** Where pull requests go. */
   defaultBranch: string;
+  /**
+   * Where sessions start, when it is not defaultBranch: a branch that carries
+   * what the code needs to build and run in a session (for example Linux
+   * support). Only the agent's own commits go into the pull request.
+   */
+  baseBranch?: string;
   commands: RepoCommands;
   tier: { default: Tier; critical: string[] };
 }
@@ -55,6 +62,11 @@ export interface FactoryConfig {
     maxOpenPullRequests: number;
     /** Stop trigger: the factory pauses itself after this many failed sessions in a row. */
     pauseAfterFailures: number;
+    /**
+     * Replies a goal may have (each starts a follow-up session). Replies are a
+     * stopgap: a correction that keeps coming back belongs in an instruction.
+     */
+    maxFollowUps: number;
     model: string;
     timeoutMinutes: number;
     /** Who the session's commits are from. */
@@ -125,6 +137,7 @@ export function parseConfig(text: string): FactoryConfig {
       project: str(repo.project, `${where}.project`),
       repository: str(repo.repository, `${where}.repository`),
       defaultBranch: optStr(repo.defaultBranch, `${where}.defaultBranch`) ?? "main",
+      ...branchSetting(optStr(repo.baseBranch, `${where}.baseBranch`), optStr(repo.defaultBranch, `${where}.defaultBranch`) ?? "main"),
       commands: {
         build: optStr(commands.build, `${where}.commands.build`),
         test: optStr(commands.test, `${where}.commands.test`),
@@ -140,6 +153,8 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) throw new ConfigError("sessions.maxConcurrent must be a whole number of at least 1");
   const maxOpenPullRequests = Number(sessions.maxOpenPullRequests ?? 5);
   const pauseAfterFailures = Number(sessions.pauseAfterFailures ?? 3);
+  const maxFollowUps = Number(sessions.maxFollowUps ?? 2);
+  if (!Number.isInteger(maxFollowUps) || maxFollowUps < 0) throw new ConfigError("sessions.maxFollowUps must be a whole number of 0 or more (0 turns replies off)");
   if (!Number.isInteger(maxOpenPullRequests) || maxOpenPullRequests < 1) throw new ConfigError("sessions.maxOpenPullRequests must be a whole number of at least 1");
   if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
@@ -153,12 +168,18 @@ export function parseConfig(text: string): FactoryConfig {
       maxConcurrent,
       maxOpenPullRequests,
       pauseAfterFailures,
+      maxFollowUps,
       timeoutMinutes,
       model: optStr(sessions.model, "sessions.model") ?? "auto",
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",
       commitEmail: optStr(sessions.commitEmail, "sessions.commitEmail") ?? "copilot-factory@localhost",
     },
   };
+}
+
+/** A base branch the same as the default branch is no base branch. */
+function branchSetting(baseBranch: string | undefined, defaultBranch: string): { baseBranch?: string } {
+  return baseBranch && baseBranch !== defaultBranch ? { baseBranch } : {};
 }
 
 /** The organization's name from https://dev.azure.com/<org> or https://<org>.visualstudio.com. */

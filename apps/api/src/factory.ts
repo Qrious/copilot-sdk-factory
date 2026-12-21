@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   HttpError, findRepo, log, signSessionToken, TIERS,
   type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
-  type PullRequestState, type SessionEvent, type Tier,
+  type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type Tier,
 } from "@cf/shared";
 import type { Launcher } from "./launcher.ts";
 import type { Store } from "./store.ts";
@@ -16,6 +16,24 @@ export interface PullRequestWatcher {
 
 /** How long a pod may be gone before a goal that never reported is called failed. */
 const REPORT_GRACE_MS = 30_000;
+/** Goals a person can reply to: the session has ended and the work is not closed. */
+const REPLYABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
+/** How much of the conversation a follow-up session is given. */
+const HISTORY_TURNS = 20;
+const HISTORY_CHARS = 4000;
+
+/** The conversation on a goal, as the next session reads it: the person's replies and how each session ended. */
+export function conversation(events: SessionEvent[]): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  for (const event of events) {
+    if (event.type === "person.message") turns.push({ role: "person", text: event.text });
+    else if (/^factory\.(pr_open|no_changes|failed|stopped)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
+  }
+  // The newest reply is the follow-up message itself, given separately.
+  if (turns.at(-1)?.role === "person") turns.pop();
+  return turns.slice(-HISTORY_TURNS).map((turn) => ({ ...turn, text: turn.text.slice(0, HISTORY_CHARS) }));
+}
+
 /** How often one pull request is looked up. */
 const PR_CHECK_MS = 60_000;
 
@@ -59,12 +77,14 @@ export class Factory {
     const openPullRequests = goals.filter((g) => g.status === "pr_open").length;
     const { maxConcurrent, maxOpenPullRequests } = this.config.sessions;
     let held: string | undefined;
-    if (goals.some((g) => g.status === "queued")) {
+    const queued = goals.filter((g) => g.status === "queued");
+    if (queued.length > 0) {
       if (state.paused) held = "The factory is paused";
-      else if (openPullRequests >= maxOpenPullRequests) held = `${openPullRequests} draft pull request${openPullRequests === 1 ? " is" : "s are"} waiting for review (the limit is ${maxOpenPullRequests})`;
+      else if (queued.every((g) => g.prId === undefined) && openPullRequests >= maxOpenPullRequests) held = `${openPullRequests} draft pull request${openPullRequests === 1 ? " is" : "s are"} waiting for review (the limit is ${maxOpenPullRequests})`;
       else if (running >= maxConcurrent) held = `${running} session${running === 1 ? " is" : "s are"} running (the limit is ${maxConcurrent})`;
     }
-    return { ...state, running, maxConcurrent, openPullRequests, maxOpenPullRequests, held };
+    const followUps = goals.reduce((sum, g) => sum + Math.max(0, (g.sessions ?? 0) - 1), 0);
+    return { ...state, running, maxConcurrent, openPullRequests, maxOpenPullRequests, held, followUps, maxFollowUps: this.config.sessions.maxFollowUps };
   }
 
   /** Publishes the factory's status when it has changed since it was last published. */
@@ -104,7 +124,7 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "queued" && goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}; only a queued or running goal can be stopped`);
-    if (goal.status === "running") await this.launcher.stop(goalId);
+    if (goal.status === "running") await this.launcher.stop(goal);
     const summary = goal.status === "running" ? "Stopped by you. Work the session had not pushed is gone." : "Stopped by you before it started.";
     const updated = (await this.update(goalId, { status: "stopped", summary })) ?? goal;
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.stopped", text: summary }]);
@@ -161,7 +181,60 @@ export class Factory {
   async goalForSession(goalId: string): Promise<GoalForSession> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
-    return { id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch };
+    const base = { id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId };
+    if (!goal.followUp) return base;
+    const events = await this.store.listEvents(goalId);
+    return { ...base, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
+  }
+
+  /**
+   * A person's reply to a goal whose session has ended. It starts a follow-up
+   * session on the same goal: same branch, same pull request, with the
+   * conversation so far. Sessions do not stay alive waiting for an answer;
+   * the next one picks up from the branch and the record.
+   */
+  async reply(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (text.length < 2 || text.length > 20_000) throw new HttpError(400, "Write a reply of 2 to 20,000 characters");
+    const instruction = typeof body.saveAsInstruction === "string" ? body.saveAsInstruction.trim() : "";
+    if (instruction.length > 4000) throw new HttpError(400, "Keep an instruction under 4,000 characters");
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    const max = this.config.sessions.maxFollowUps;
+    const used = Math.max(0, (goal.sessions ?? 1) - 1);
+    if (used >= max) {
+      throw new HttpError(409, max === 0
+        ? "Replies are turned off (sessions.maxFollowUps is 0). Save what was missing as an instruction, or start a new task."
+        : `This goal has had ${used} follow-up${used === 1 ? "" : "s"}, the limit. If the same correction keeps coming back, save it as an instruction; otherwise start a new task.`);
+    }
+    if (!REPLYABLE.includes(goal.status)) {
+      throw new HttpError(409, goal.status === "running" || goal.status === "queued"
+        ? "The session is still going; you can reply once it has finished"
+        : `The goal is ${goal.status}; start a new task instead`);
+    }
+    // Saved first, so the follow-up session already gets it.
+    if (instruction.length >= 2) await this.saveInstruction({ repoId: goal.repoId, text: instruction, goalId });
+    const updated = (await this.update(goalId, { status: "queued", stage: "build", followUp: text })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "person.message", text }]);
+    if (instruction.length >= 2) await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.instruction", text: `Saved as an instruction for ${goal.repoId}: ${instruction}` }]);
+    void this.tick();
+    return updated;
+  }
+
+  /** An instruction a person saved; every later session in the repository gets it. */
+  async saveInstruction(input: unknown): Promise<SavedInstruction> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    const repoId = typeof body.repoId === "string" ? body.repoId : "";
+    if (text.length < 2 || text.length > 4000) throw new HttpError(400, "Write an instruction of 2 to 4,000 characters");
+    if (!findRepo(this.config, repoId)) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
+    const instruction: SavedInstruction = {
+      id: newGoalId(), repoId, text, createdAt: new Date().toISOString(),
+      ...(typeof body.goalId === "string" ? { goalId: body.goalId } : {}),
+    };
+    await this.store.addInstruction(instruction);
+    return instruction;
   }
 
   /** The session's own report, relayed by the broker. Only a running goal can be finished. */
@@ -175,9 +248,11 @@ export class Factory {
     const prId = Number.isInteger(body.prId) ? (body.prId as number) : undefined;
     let patch: Partial<Goal>;
     if (body.outcome === "pushed" && prUrl) patch = { status: "pr_open", stage: "review", prUrl, prId, summary };
+    // A follow-up that only answered (no new commits) leaves an open pull request open.
+    else if (body.outcome === "no_changes" && goal.prId !== undefined) patch = { status: "pr_open", stage: "review", summary };
     else if (body.outcome === "no_changes") patch = { status: "no_changes", summary };
     else patch = { status: "failed", summary: summary || "The session failed without saying why" };
-    const updated = (await this.update(goalId, patch)) ?? goal;
+    const updated = (await this.update(goalId, { ...patch, followUp: undefined })) ?? goal;
     await this.record(goalId, [{ at: new Date().toISOString(), type: `factory.${updated.status}`, text: updated.summary ?? updated.status }]);
     await this.countOutcome(updated.status === "failed");
     void this.tick();
@@ -230,7 +305,7 @@ export class Factory {
     const goals = await this.store.listGoals();
     let running = 0;
     for (const goal of goals.filter((g) => g.status === "running")) {
-      const state = await this.launcher.state(goal.id);
+      const state = await this.launcher.state(goal);
       const quietFor = Date.now() - Date.parse(goal.updatedAt);
       if (state !== "active" && quietFor > REPORT_GRACE_MS) {
         await this.failGoal(goal.id, `The session pod ${state === "missing" ? "disappeared" : "ended"} without reporting a result`);
@@ -240,11 +315,13 @@ export class Factory {
     }
     const state = await this.store.getState();
     const open = goals.filter((g) => g.status === "pr_open").length;
-    for (const goal of goals.filter((g) => g.status === "queued")) {
+    for (const queued of goals.filter((g) => g.status === "queued")) {
       if (state.paused) break;
       if (running >= this.config.sessions.maxConcurrent) break;
       // Backpressure: the person reviewing is the slow end; wait for them.
-      if (open >= this.config.sessions.maxOpenPullRequests) break;
+      // A follow-up on a goal that already has a pull request adds none.
+      if (open >= this.config.sessions.maxOpenPullRequests && queued.prId === undefined) continue;
+      const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1 })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp }, this.signingKey);
       try {

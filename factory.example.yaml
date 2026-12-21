@@ -32,6 +32,7 @@ sessions:
   maxConcurrent: 2              # sessions running at once
   maxOpenPullRequests: 5        # backpressure: no new session while this many draft PRs wait for review
   pauseAfterFailures: 3         # stop trigger: pause the factory after this many failed sessions in a row
+  maxFollowUps: 2               # replies per goal (each starts a follow-up session); 0 turns replies off
   model: auto
   timeoutMinutes: 45
   commitName: Copilot Factory   # who the session's commits are from

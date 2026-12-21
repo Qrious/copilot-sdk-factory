@@ -46,6 +46,7 @@ spec:
             - { name: API_INTERNAL_URL, value: "http://cf-api:8081" }
             - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
             - { name: FEED_PROXY_TLS_DIR, value: /etc/feed-proxy-tls }
+            - { name: INSTRUCTIONS_DIR, value: /etc/factory-instructions }
           ports:
             - { containerPort: 8080 }
             - { containerPort: 8443 }
@@ -59,9 +60,13 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /etc/factory, readOnly: true }
             - { name: feed-proxy-tls, mountPath: /etc/feed-proxy-tls, readOnly: true }
+            - { name: instructions, mountPath: /etc/factory-instructions, readOnly: true }
       volumes:
         - name: config
           configMap: { name: factory-config }
         # Made by deploy.sh (bootstrap/feed-proxy-cert.sh).
         - name: feed-proxy-tls
           secret: { secretName: cf-feed-proxy-tls, optional: true }
+        # The private instructions (instructions/, git-ignored), made by deploy.sh.
+        - name: instructions
+          configMap: { name: factory-instructions, optional: true }

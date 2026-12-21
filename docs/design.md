@@ -128,6 +128,12 @@ every principle applies as written. Here is where each one lands:
 | The loop cannot rewrite its own instructions | Sessions cannot edit `skills/`, the factory's rules or another stage's accepted artifacts (hard deny in the handler). Changes to instructions come from a person, or from a separate supervisor step that a person approves. The review session runs on a different model from the one that wrote the code. | 1 (deny), 3, 5 |
 | Stop triggers and a kill switch | Pause button on the board (start nothing; optionally stop running sessions), a stop button per goal, and a stop trigger: `sessions.pauseAfterFailures` failed sessions in a row pause the factory until a person resumes it. A pause survives a restart. | 1 |
 
+### Follow-ups, instructions and base branches (built ahead of their phases)
+
+- **Follow-ups.** A session does not wait for a person. When it has ended, a person can reply on the board, which starts a follow-up session on the same goal: same branch, same pull request, with the conversation so far (the person's replies and how each session ended) in the prompt. Replies are a stopgap: they are capped per goal (`sessions.maxFollowUps`), counted on the board, and a reply can be saved as an instruction for the repository, so a correction becomes harness instead of conversation. In the dark factory this aims at, the count trends to zero.
+- **Instructions.** The owner's private guidance lives in git-ignored files (`instructions/_all.md`, `instructions/<repo-id>.md`), loaded into a ConfigMap only the broker reads, plus the instructions saved from replies. They reach the agent as appended system instructions. Sessions cannot write either.
+- **Base branch.** A repository can name a `baseBranch` that carries what the code needs to build and run in a session. Sessions start from it; at the end the runner rebases only the agent's commits onto `defaultBranch` and pushes those, and a follow-up re-applies them on top of the base branch. Work that only applies on top of the base branch is pushed to a side branch and no pull request is opened.
+
 ## 3. Architecture
 
 ```

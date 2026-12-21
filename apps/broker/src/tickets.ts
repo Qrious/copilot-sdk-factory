@@ -1,4 +1,4 @@
-import type { FactoryConfig, Ticket } from "@cf/shared";
+import type { FactoryConfig, Ticket, TicketDetail } from "@cf/shared";
 import { basicAuthHeader } from "./ado.ts";
 
 /**
@@ -108,9 +108,22 @@ export async function listTickets(config: FactoryConfig, pat: string, doFetch: F
     items.push(...batch.value);
   }
 
-  // One iteration tree per project the tickets are in. A project whose tree
-  // cannot be read still lists its tickets, without sprint dates.
   const projects = [...new Set(items.map((item) => String(item.fields["System.TeamProject"] ?? "")))].filter(Boolean);
+  const iterations = await iterationsOf(config, pat, doFetch, projects);
+
+  const day = today(config.azureDevOps.tickets.timeZone, now);
+  const order = new Map(ids.map((id, i) => [id, i]));
+  return items
+    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+    .map((item) => toTicket(item, org, iterations, day));
+}
+
+/**
+ * One iteration tree per project. A project whose tree cannot be read still
+ * lists its tickets, without sprint dates.
+ */
+async function iterationsOf(config: FactoryConfig, pat: string, doFetch: Fetch, projects: string[]): Promise<Map<string, IterationDates>> {
+  const org = config.azureDevOps.organization;
   const iterations = new Map<string, IterationDates>();
   await Promise.all(projects.map(async (project) => {
     try {
@@ -120,30 +133,66 @@ export async function listTickets(config: FactoryConfig, pat: string, doFetch: F
       // Left without dates.
     }
   }));
-
-  const day = today(config.azureDevOps.tickets.timeZone, now);
-  const order = new Map(ids.map((id, i) => [id, i]));
-  return items
-    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
-    .map((item): Ticket => {
-      const f = item.fields;
-      const project = String(f["System.TeamProject"] ?? "");
-      const iterationPath = String(f["System.IterationPath"] ?? "");
-      const dates = iterations.get(iterationPath.toLowerCase());
-      const assigned = f["System.AssignedTo"] as { displayName?: string } | string | undefined;
-      return {
-        id: item.id,
-        title: String(f["System.Title"] ?? ""),
-        type: String(f["System.WorkItemType"] ?? ""),
-        state: String(f["System.State"] ?? ""),
-        project,
-        areaPath: String(f["System.AreaPath"] ?? ""),
-        iterationPath,
-        ...(dates ? { sprint: { ...dates, current: isCurrent(dates, day) } } : {}),
-        tags: String(f["System.Tags"] ?? "").split(";").map((tag) => tag.trim()).filter(Boolean),
-        ...(assigned ? { assignedTo: typeof assigned === "string" ? assigned : assigned.displayName } : {}),
-        changedAt: String(f["System.ChangedDate"] ?? ""),
-        url: `${org}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`,
-      };
-    });
+  return iterations;
 }
+
+const identity = (value: unknown): string | undefined => {
+  const who = value as { displayName?: string } | string | undefined;
+  return who ? (typeof who === "string" ? who : who.displayName) : undefined;
+};
+
+function toTicket(item: WorkItem, org: string, iterations: Map<string, IterationDates>, day: string): Ticket {
+  const f = item.fields;
+  const project = String(f["System.TeamProject"] ?? "");
+  const iterationPath = String(f["System.IterationPath"] ?? "");
+  const dates = iterations.get(iterationPath.toLowerCase());
+  const assignedTo = identity(f["System.AssignedTo"]);
+  return {
+    id: item.id,
+    title: String(f["System.Title"] ?? ""),
+    type: String(f["System.WorkItemType"] ?? ""),
+    state: String(f["System.State"] ?? ""),
+    project,
+    areaPath: String(f["System.AreaPath"] ?? ""),
+    iterationPath,
+    ...(dates ? { sprint: { ...dates, current: isCurrent(dates, day) } } : {}),
+    tags: String(f["System.Tags"] ?? "").split(";").map((tag) => tag.trim()).filter(Boolean),
+    ...(assignedTo ? { assignedTo } : {}),
+    changedAt: String(f["System.ChangedDate"] ?? ""),
+    url: `${org}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`,
+  };
+}
+
+const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
+const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/** One work item with its long fields and latest comments, for the board's detail view. */
+export async function getTicket(config: FactoryConfig, pat: string, id: number, doFetch: Fetch = fetch, now = new Date()): Promise<TicketDetail> {
+  const org = config.azureDevOps.organization;
+  const item = await call<WorkItem>(doFetch, `${org}/_apis/wit/workitems/${id}?api-version=7.1`, pat);
+  const f = item.fields;
+  const project = String(f["System.TeamProject"] ?? "");
+  const iterations = await iterationsOf(config, pat, doFetch, project ? [project] : []);
+  let comments: TicketDetail["comments"] = [];
+  try {
+    const reply = await call<{ comments?: Array<{ text?: string; createdBy?: unknown; createdDate?: string; isDeleted?: boolean }> }>(
+      doFetch, `${org}/${encodeURIComponent(project)}/_apis/wit/workItems/${id}/comments?$top=20&order=desc&api-version=7.1-preview.4`, pat,
+    );
+    comments = (reply.comments ?? []).filter((c) => !c.isDeleted && c.text).map((c) => ({ author: identity(c.createdBy) ?? "", at: c.createdDate ?? "", html: c.text! }));
+  } catch {
+    // The detail view works without comments.
+  }
+  const effort = number(f["Microsoft.VSTS.Scheduling.Effort"]) ?? number(f["Microsoft.VSTS.Scheduling.StoryPoints"]);
+  return {
+    ...toTicket(item, org, iterations, today(config.azureDevOps.tickets.timeZone, now)),
+    ...(text(f["System.Description"]) ? { descriptionHtml: text(f["System.Description"]) } : {}),
+    ...(text(f["Microsoft.VSTS.Common.AcceptanceCriteria"]) ? { acceptanceCriteriaHtml: text(f["Microsoft.VSTS.Common.AcceptanceCriteria"]) } : {}),
+    ...(text(f["Microsoft.VSTS.TCM.ReproSteps"]) ? { reproStepsHtml: text(f["Microsoft.VSTS.TCM.ReproSteps"]) } : {}),
+    ...(number(f["Microsoft.VSTS.Common.Priority"]) !== undefined ? { priority: number(f["Microsoft.VSTS.Common.Priority"]) } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(identity(f["System.CreatedBy"]) ? { createdBy: identity(f["System.CreatedBy"]) } : {}),
+    ...(text(f["System.CreatedDate"]) ? { createdAt: text(f["System.CreatedDate"]) } : {}),
+    comments,
+  };
+}
+

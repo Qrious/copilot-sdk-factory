@@ -55,14 +55,15 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 
 | Path | What lives there |
 |---|---|
-| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres), `tickets.ts` (the cached ticket list), `dev.ts` (the simulated session) |
-| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query and current sprint), `ado.ts` (Azure DevOps REST calls) |
-| `apps/runner/src` | `main.ts` (clone, run, commit, push, report), `session.ts` (Copilot SDK and the permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
+| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `dev.ts` (the simulated session) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `ado.ts` (Azure DevOps REST calls) |
+| `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, base branch, follow-ups, getting commits onto the goal's branch), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
-| `apps/web/src` | The board: `App.tsx`, `api.ts`, `styles.css` |
+| `apps/web/src` | The board: `App.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `api.ts`, `styles.css` |
 | `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), session tokens, HTTP helpers |
 | `deploy/` | Kustomize manifests: namespaces, fence (runtime class, admission policy, quota, RBAC), network policies, the services |
 | `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
+| `instructions/` | The owner's private instructions for the agent. Git-ignored apart from `README.md` and `*.example.md`; never commit a real one |
 | `e2e/` | `run.sh`, `check.ts`, `overlay/`, `fake-ado/server.ts`, `factory.yaml` |
 | `tests/` | Unit tests, mirroring the source path: `tests/apps/broker/feedProxy.test.ts` tests `apps/broker/src/feedProxy.ts` |
 
@@ -113,12 +114,16 @@ design discussion first, not a pull request.
 7. **The permission handler is not the security boundary.** Do not weaken the fence because a rule "already blocks it". Do add rules, with tests, when the agent keeps doing something unhelpful.
 8. **The agent cannot change the instructions it works under**: writes to `AGENTS.md`, Copilot instructions, `.github/skills/`, `openspec/config.yaml`, pipelines and `openspec/specs/` are hard-denied in source repositories (`PROTECTED_WRITES` in `permissions.ts`).
 9. **The session token never reaches the UI.** The runner scrubs it from error messages.
+10. **With a base branch, only the agent's commits reach the pull request.** The runner rebases them onto the default branch at the end and refuses to open a pull request rather than include the base branch's own commits.
+11. **Work item HTML is cleaned before it is shown** (`TicketModal.tsx`, DOMPurify). Never render text from Azure DevOps or from an agent as raw HTML.
 
 ## Where to make common changes
 
 | To... | Change | And also |
 |---|---|---|
 | Change which tickets the board lists | `azureDevOps.tickets.query` in `factory.yaml` (no code), or `apps/broker/src/tickets.ts` | `tests/apps/broker/tickets.test.ts`, the fake's work items in `e2e/fake-ado/server.ts` |
+| Change what a session is told | `prompt()` in `apps/runner/src/session.ts` | `tests/apps/runner/session.test.ts` |
+| Change how follow-ups work | `reply()` and `conversation()` in `apps/api/src/factory.ts`, `prepare()` in `workspace.ts` | `tests/apps/api/api.test.ts`, `tests/apps/runner/workspace.test.ts` |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |

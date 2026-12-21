@@ -1,0 +1,284 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Goal, SessionEvent } from "@cf/shared/types";
+
+/**
+ * A goal's sessions as a conversation: the task and your replies on the
+ * right, what Copilot says on the left, and what it does in between (tools,
+ * permission decisions, the runner's steps) folded into compact activity
+ * blocks. Once a session has ended you can reply, which starts a follow-up
+ * session on the same branch and pull request.
+ */
+
+type Item =
+  | { kind: "person"; key: string; text: string; at: string; task?: boolean }
+  | { kind: "agent"; key: string; text: string; at: string }
+  | { kind: "activity"; key: string; events: SessionEvent[] }
+  | { kind: "divider"; key: string; text: string; at: string }
+  | { kind: "outcome"; key: string; event: SessionEvent };
+
+const OUTCOMES = /^factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)$/;
+
+/** Turns the event stream into chat items, grouping runs of activity. */
+export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
+  const items: Item[] = [{ kind: "person", key: "task", text: goal.description, at: goal.createdAt, task: true }];
+  let session = 0;
+  let activity: SessionEvent[] = [];
+  const flush = () => {
+    if (activity.length > 0) items.push({ kind: "activity", key: `a${activity[0]!.seq}`, events: activity });
+    activity = [];
+  };
+  for (const event of events) {
+    if (event.type === "person.message") {
+      flush();
+      items.push({ kind: "person", key: `p${event.seq}`, text: event.text, at: event.at });
+    } else if (event.type === "assistant.message") {
+      flush();
+      items.push({ kind: "agent", key: `m${event.seq}`, text: event.text, at: event.at });
+    } else if (event.type === "factory.started") {
+      flush();
+      session += 1;
+      items.push({ kind: "divider", key: `d${event.seq}`, text: session === 1 ? "Session started" : `Follow-up session ${session - 1} started`, at: event.at });
+    } else if (OUTCOMES.test(event.type)) {
+      flush();
+      items.push({ kind: "outcome", key: `o${event.seq}`, event });
+    } else if (event.type === "factory.queued" || event.text === "") {
+      // Not worth a line: queuing is obvious, and empty events are telemetry.
+    } else {
+      activity.push(event);
+    }
+  }
+  flush();
+  return items;
+}
+
+const OUTCOME_TITLE: Record<string, string> = {
+  "factory.pr_open": "Pull request ready for review",
+  "factory.no_changes": "Session ended without changes",
+  "factory.failed": "Session failed",
+  "factory.stopped": "Stopped",
+  "factory.merged": "Pull request merged",
+  "factory.abandoned": "Pull request abandoned",
+};
+
+function label(event: SessionEvent): { tag: string; tone: "ok" | "bad" | "muted" } {
+  if (event.type === "permission.deny") return { tag: "Refused", tone: "bad" };
+  if (event.type === "permission.allow") return { tag: "Allowed", tone: "ok" };
+  if (event.type.startsWith("tool.")) return { tag: event.type === "tool.execution_failed" ? "Tool failed" : "Tool", tone: event.type === "tool.execution_failed" ? "bad" : "muted" };
+  if (event.type.startsWith("probe.")) return { tag: event.data?.pass === false ? "Probe failed" : "Probe", tone: event.data?.pass === false ? "bad" : "muted" };
+  if (/error|timeout|conflict/.test(event.type)) return { tag: "Problem", tone: "bad" };
+  return { tag: "Factory", tone: "muted" };
+}
+
+/** Links in what the agent writes open in a new tab, and only web addresses become links. */
+function SafeLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  return href && /^https?:\/\//.test(href) ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <span>{children}</span>;
+}
+
+const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function Activity({ events, live }: { events: SessionEvent[]; live: boolean }) {
+  const last = events.at(-1)!;
+  const problems = events.filter((e) => label(e).tone === "bad").length;
+  return (
+    <details className="activity" open={live}>
+      <summary>
+        <span className="activity-count">{events.length} step{events.length === 1 ? "" : "s"}</span>
+        {problems > 0 && <span className="activity-problems">{problems} refused or failed</span>}
+        <span className="activity-last">{last.text}</span>
+      </summary>
+      <ol>
+        {events.map((event) => {
+          const { tag, tone } = label(event);
+          return (
+            <li key={event.seq}>
+              <span className={`tag ${tone}`}>{tag}</span>
+              <span className="activity-text">{event.text}</span>
+              <time>{time(event.at)}</time>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
+
+export interface ChatProps {
+  goal: Goal;
+  events: SessionEvent[];
+  /** Replies a goal may have; past it the reply box explains what to do instead. */
+  maxFollowUps: number;
+  onReply: (text: string, saveAsInstruction?: string) => Promise<unknown>;
+}
+
+const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
+
+export function Chat({ goal, events, maxFollowUps, onReply }: ChatProps) {
+  const items = useMemo(() => chatItems(goal, events), [goal, events]);
+  const working = goal.status === "running" || goal.status === "queued";
+  const used = Math.max(0, (goal.sessions ?? 1) - 1);
+  const atLimit = used >= maxFollowUps;
+  const canReply = REPLYABLE.includes(goal.status) && !atLimit;
+  const [draft, setDraft] = useState("");
+  const [save, setSave] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const thread = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  // Follow new messages while you are at the bottom; leave you alone when you have scrolled up.
+  const onScroll = () => {
+    const el = thread.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  useLayoutEffect(() => {
+    const el = thread.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [items.length, working]);
+  useEffect(() => {
+    stick.current = true;
+  }, [goal.id]);
+
+  const send = () => {
+    const text = draft.trim();
+    if (text.length < 2 || sending) return;
+    setSending(true);
+    setProblem(undefined);
+    onReply(text, save && instruction.trim().length >= 2 ? instruction.trim() : undefined).then(
+      () => {
+        setDraft("");
+        setSave(false);
+        setInstruction("");
+        setSending(false);
+        stick.current = true;
+      },
+      (e: Error) => {
+        setProblem(e.message);
+        setSending(false);
+      },
+    );
+  };
+
+  const lastActivity = items.findLastIndex((item) => item.kind === "activity");
+  return (
+    <div className="chat">
+      <div className="thread" ref={thread} onScroll={onScroll} aria-live="polite">
+        {items.map((item, i) => {
+          switch (item.kind) {
+            case "person":
+              return (
+                <div key={item.key} className="msg person">
+                  <div className="bubble">
+                    {item.task && <span className="bubble-label">Task</span>}
+                    <p className="pre">{item.text}</p>
+                  </div>
+                  <time>{time(item.at)}</time>
+                </div>
+              );
+            case "agent":
+              return (
+                <div key={item.key} className="msg agent">
+                  <span className="who">Copilot</span>
+                  <div className="bubble markdown">
+                    <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }}>
+                      {item.text}
+                    </Markdown>
+                  </div>
+                  <time>{time(item.at)}</time>
+                </div>
+              );
+            case "activity":
+              return <Activity key={item.key} events={item.events} live={working && i === lastActivity} />;
+            case "divider":
+              return (
+                <div key={item.key} className="divider">
+                  <span>{item.text} · {time(item.at)}</span>
+                </div>
+              );
+            case "outcome":
+              return (
+                <div key={item.key} className={`outcome ${item.event.type.replace("factory.", "")}`}>
+                  <strong>{OUTCOME_TITLE[item.event.type] ?? item.event.type}</strong>
+                  {item.event.text && <p className="pre">{item.event.text}</p>}
+                </div>
+              );
+          }
+        })}
+        {working && (
+          <div className="msg agent typing" aria-label="Copilot is working">
+            <span className="who">Copilot</span>
+            <div className="bubble">
+              <span className="dots"><i /><i /><i /></span>
+              <span className="muted">{goal.status === "queued" ? "Waiting for a free session" : "Working"}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        {problem && <p className="banner" role="alert">{problem}</p>}
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          rows={3}
+          disabled={!canReply || sending}
+          aria-label="Reply"
+          placeholder={
+            canReply
+              ? "Reply to start a follow-up session on the same branch and pull request"
+              : working
+                ? "You can reply once this session has finished"
+                : atLimit && REPLYABLE.includes(goal.status)
+                  ? `No more replies on this goal (${used} of ${maxFollowUps} used). Save what keeps going wrong as an instruction, or start a new task.`
+                  : "This pull request is closed; start a new task instead"
+          }
+        />
+        {canReply && (
+          <label className="save-instruction">
+            <input
+              type="checkbox"
+              checked={save}
+              onChange={(e) => {
+                setSave(e.target.checked);
+                if (e.target.checked && !instruction) setInstruction(draft);
+              }}
+            />
+            Also save as an instruction for every future session in {goal.repoId}
+          </label>
+        )}
+        {canReply && save && (
+          <textarea
+            className="instruction-text"
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            rows={2}
+            aria-label="Instruction"
+            placeholder="Write it as a rule, for example: Exports always include archived orders, marked in their own column."
+          />
+        )}
+        <div className="composer-actions">
+          <span className="muted hint">
+            {canReply ? `Follow-up ${used + 1} of ${maxFollowUps} · Ctrl+Enter to send` : ""}
+          </span>
+          <button className="primary" disabled={!canReply || sending || draft.trim().length < 2}>
+            {sending ? "Sending" : "Send"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

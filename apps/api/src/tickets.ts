@@ -1,7 +1,8 @@
-import { log, type Ticket, type TicketList } from "@cf/shared";
+import { HttpError, log, type Ticket, type TicketDetail, type TicketList } from "@cf/shared";
 
 export interface TicketSource {
   list(): Promise<Ticket[]>;
+  get(id: number): Promise<TicketDetail>;
 }
 
 /** Asks the broker, which holds the Azure DevOps credential. */
@@ -29,6 +30,17 @@ export class BrokerTickets implements TicketSource {
     if (!response.ok || !body.tickets) throw new Error(body.error ?? `The broker answered ${response.status}: ${text.slice(0, 200)}`);
     return body.tickets;
   }
+
+  async get(id: number): Promise<TicketDetail> {
+    const response = await fetch(`${this.url}/internal/tickets/${id}`, {
+      headers: { authorization: `Bearer ${this.internalKey}` },
+      signal: AbortSignal.timeout(60_000),
+    });
+    const body = (await response.json().catch(() => ({}))) as { ticket?: TicketDetail; error?: string };
+    if (response.status === 404) throw new HttpError(404, `Work item ${id} was not found`);
+    if (!response.ok || !body.ticket) throw new HttpError(502, body.error ?? `The broker answered ${response.status}`);
+    return body.ticket;
+  }
 }
 
 /**
@@ -46,6 +58,11 @@ export class TicketBoard {
 
   get(): TicketList {
     return this.state;
+  }
+
+  /** One work item's details, fetched when asked: they are only needed when someone opens it. */
+  detail(id: number): Promise<TicketDetail> {
+    return this.source.get(id);
   }
 
   /** Fetches again. Calls made while a fetch is running share it. */
@@ -69,6 +86,23 @@ export class TicketBoard {
 
 /** For `npm run dev:api`: made-up tickets in two projects, some in the current sprint. */
 export class SimulatedTickets implements TicketSource {
+  async get(id: number): Promise<TicketDetail> {
+    const ticket = (await this.list()).find((t) => t.id === id);
+    if (!ticket) throw new HttpError(404, `Work item ${id} was not found`);
+    return {
+      ...ticket,
+      descriptionHtml: "<p>As a <b>sales manager</b> I want to download the orders I see as a CSV file, so I can work on them in a spreadsheet.</p><ul><li>Uses the filters on screen</li><li>One row per order</li></ul><script>alert('not run')</script>",
+      acceptanceCriteriaHtml: "<ol><li>A <i>Download CSV</i> button sits above the order list.</li><li>The file opens in Excel with the right columns.</li></ol>",
+      priority: 2,
+      effort: 5,
+      createdBy: "A Colleague",
+      createdAt: new Date(Date.now() - 6 * 86_400_000).toISOString(),
+      comments: [
+        { author: "A Colleague", at: new Date(Date.now() - 86_400_000).toISOString(), html: "<div>Should archived orders be in the export too? See <a href=\"https://example.invalid/spec\">the spec</a>.</div>" },
+      ],
+    };
+  }
+
   async list(): Promise<Ticket[]> {
     const day = 86_400_000;
     const iso = (offset: number) => new Date(Date.now() + offset * day).toISOString().slice(0, 10) + "T00:00:00Z";

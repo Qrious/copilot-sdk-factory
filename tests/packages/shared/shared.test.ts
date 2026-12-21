@@ -77,3 +77,15 @@ ${extra}
   assert.throws(() => tickets("  tickets: { query: \"SELECT [System.Id] FROM WorkItems\" }"), /only the WHERE clause/);
   assert.equal(tickets("  tickets: { query: \"[System.Title] CONTAINS 'select from'\" }").query, "[System.Title] CONTAINS 'select from'", "words inside quotes are fine");
 });
+
+test("config: baseBranch is kept only when it differs from defaultBranch", () => {
+  const repo = (extra: string) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  repos: [{ id: a, project: P, repository: a${extra} }]
+`).azureDevOps.repos[0]!;
+  assert.equal(repo("").baseBranch, undefined);
+  assert.equal(repo(", baseBranch: linux").baseBranch, "linux");
+  assert.equal(repo(", baseBranch: linux").defaultBranch, "main");
+  assert.equal(repo(", baseBranch: main").baseBranch, undefined);
+});

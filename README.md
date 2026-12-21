@@ -95,7 +95,7 @@ npm run e2e
 
 Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 
-1. `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds.
+1. Clone this repository inside WSL2 (for example in `~/copilot-sdk-factory`), not on the Windows drive: the scripts need Linux line endings and file modes. Then `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds. Optionally add private instructions in `instructions/` (see [below](#private-instructions)).
 2. `bootstrap/wsl-setup.sh` installs k3s and Sysbox and runs a Sysbox test pod.
 3. `bootstrap/build-images.sh` builds the two images and loads them into k3s.
 4. `bootstrap/deploy.sh` asks for the two credentials and applies the factory.
@@ -121,14 +121,26 @@ azureDevOps:
     - id: orders-api                       # the factory's own short name
       project: Source Project A
       repository: orders-api
+      defaultBranch: main                  # where pull requests go
+      baseBranch: linux-support            # optional: where sessions start (see below)
       commands: { build: dotnet build, test: dotnet test }
       tier: { default: routine, critical: ["**/Auth/**"] }
 sessions:
   maxConcurrent: 2                         # sessions at once
   maxOpenPullRequests: 5                   # backpressure: draft PRs waiting for review
   pauseAfterFailures: 3                    # stop trigger
+  maxFollowUps: 2                          # replies per goal; 0 turns replies off
   timeoutMinutes: 45
 ```
+
+**Base branch.** Some code needs changes to build and run in a Linux
+container that do not belong in `main`. Put them on a branch and set it as
+`baseBranch`: sessions then start from that branch, and when a session ends
+the runner moves only the agent's own commits onto `defaultBranch`
+(`git rebase --onto`), so the pull request holds just those. If the agent's
+changes only apply on top of the base branch, no pull request is opened and
+the work goes to a side branch, `<branch>-on-<baseBranch>`, with the reason in
+the session log.
 
 **Tickets.** The Plan column lists the work items that `tickets.query` finds,
 across every project in the organization. By default that is everything
@@ -145,6 +157,36 @@ The query is the WHERE clause of a [WIQL](https://learn.microsoft.com/azure/devo
 query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product Backlog Item', 'Bug')`.
 A ticket counts as in the current sprint when today falls between its
 iteration's start and finish dates, whichever project and team it belongs to.
+
+### Private instructions
+
+Markdown files in `instructions/` are given to the agent as system
+instructions: `_all.md` in every session, `<repo-id>.md` in that repository's.
+The folder is **git-ignored** (only its README and examples are in the
+repository), so this is where organization-specific guidance goes.
+`bootstrap/deploy.sh` loads it into the cluster; run it again after a change.
+See [instructions/README.md](instructions/README.md).
+
+### Watching a session, and replying
+
+Click a goal to see its sessions as a conversation: the task and your replies,
+what Copilot says (rendered as Markdown), and what it did in between (tools,
+permission decisions, the runner's steps), folded into compact blocks. It
+updates live.
+
+When a session has ended you can reply. That starts a **follow-up session**
+on the same branch and pull request, with the conversation so far. Replies
+are a stopgap on the way to a dark factory, so they are limited
+(`sessions.maxFollowUps`, 2 by default) and counted in the header. A reply can
+also be **saved as an instruction** for the repository; every later session
+gets it, and the Instructions button lists and deletes them. A correction you
+give twice belongs there.
+
+Click a ticket in the Plan column to read it (description, acceptance
+criteria, repro steps, discussion) in a window over the board, without leaving
+for Azure DevOps.
+
+### Tiers
 
 **Tiers** decide what the agent may do beyond the rules. `exploration` allows
 any command inside the workspace. `routine` and `critical` allow git, package
@@ -173,7 +215,9 @@ The design has five phases ([docs/design.md](docs/design.md#10-phases)).
 Phase 1, the walking skeleton, is built:
 
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
-- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with a "Current sprint only" switch. Read only; starting work from a ticket is next.
+- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with a "Current sprint only" switch, and shows each in a details window. Read only; starting work from a ticket is next.
+- A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
+- Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The first three rungs of the permission handler: hard deny, rule allow, tier.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
@@ -214,6 +258,7 @@ credentials):
 | `apps/egress` | The egress gateway and its allowlist |
 | `apps/web` | The board (React) |
 | `packages/shared` | Types, the `factory.yaml` loader, session tokens |
+| `instructions/` | Your private instructions for the agent (git-ignored, apart from the README and examples) |
 | `deploy/` | Kubernetes manifests (kustomize) |
 | `bootstrap/` | WSL2 setup, image build, deploy, port-forward, certificates |
 | `e2e/` | The end-to-end test |

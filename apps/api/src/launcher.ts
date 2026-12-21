@@ -5,11 +5,12 @@ import type { Goal } from "@cf/shared";
 export type SessionState = "active" | "succeeded" | "failed" | "missing";
 
 /** Starts and watches the pod that runs one session. */
+/** Starts and watches the pod that runs one session. A goal can have several sessions (follow-ups); `goal.sessions` numbers them. */
 export interface Launcher {
   launch(goal: Goal, sessionToken: string): Promise<void>;
-  state(goalId: string): Promise<SessionState>;
+  state(goal: Goal): Promise<SessionState>;
   /** Ends the session now: the pod is killed and its work is not pushed. */
-  stop(goalId: string): Promise<void>;
+  stop(goal: Goal): Promise<void>;
 }
 
 export interface SessionPodSettings {
@@ -27,8 +28,9 @@ export interface SessionPodSettings {
   agent?: string;
 }
 
-export function jobName(goalId: string): string {
-  return `cf-session-${goalId}`;
+/** One Job per session; follow-ups on a goal get the next number. */
+export function jobName(goal: Pick<Goal, "id" | "sessions">): string {
+  return `cf-session-${goal.id}-${goal.sessions ?? 1}`;
 }
 
 /** The Job for one session. Kept apart from the HTTP calls so it can be tested. */
@@ -37,7 +39,7 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
   return {
     apiVersion: "batch/v1",
     kind: "Job",
-    metadata: { name: jobName(goal.id), namespace: settings.namespace, labels },
+    metadata: { name: jobName(goal), namespace: settings.namespace, labels },
     spec: {
       backoffLimit: 0,
       // The runner stops the session at the timeout; this is the backstop.
@@ -101,8 +103,8 @@ export class KubernetesLauncher implements Launcher {
     if (response.status !== 201) throw new Error(`Kubernetes refused the session job (${response.status}): ${message(response.body)}`);
   }
 
-  async state(goalId: string): Promise<SessionState> {
-    const response = await this.call("GET", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs/${jobName(goalId)}`);
+  async state(goal: Goal): Promise<SessionState> {
+    const response = await this.call("GET", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs/${jobName(goal)}`);
     if (response.status === 404) return "missing";
     if (response.status !== 200) throw new Error(`Kubernetes did not return the session job (${response.status}): ${message(response.body)}`);
     const status = (response.body as { status?: { succeeded?: number; failed?: number } }).status ?? {};
@@ -111,9 +113,9 @@ export class KubernetesLauncher implements Launcher {
     return "active";
   }
 
-  async stop(goalId: string): Promise<void> {
+  async stop(goal: Goal): Promise<void> {
     // Background propagation removes the Job's pod along with it.
-    const response = await this.call("DELETE", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs/${jobName(goalId)}?propagationPolicy=Background`);
+    const response = await this.call("DELETE", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs/${jobName(goal)}?propagationPolicy=Background`);
     if (response.status !== 200 && response.status !== 202 && response.status !== 404) {
       throw new Error(`Kubernetes did not delete the session job (${response.status}): ${message(response.body)}`);
     }

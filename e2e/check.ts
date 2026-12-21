@@ -3,7 +3,7 @@
 // request in the fake Azure DevOps, with the review queue and the kill switch
 // holding on the way.
 import assert from "node:assert/strict";
-import type { FactoryStatus, Goal, SessionEvent, TicketList } from "../packages/shared/src/types.ts";
+import type { FactoryStatus, Goal, SessionEvent, TicketDetail, TicketList } from "../packages/shared/src/types.ts";
 
 const API = process.env.E2E_API ?? "http://localhost:18080";
 const ADO = process.env.E2E_ADO ?? "https://localhost:18443";
@@ -58,6 +58,11 @@ assert.equal(byId.get(101)?.sprint?.current, true, "Source\\Sprint 2 is the curr
 assert.equal(byId.get(102)?.sprint?.current, false, "Tickets\\Sprint 9 is over");
 assert.equal(byId.get(103)?.sprint, undefined, "no sprint");
 assert.equal(byId.get(101)?.url, "https://fake-ado.cf-fake-ado.svc.cluster.local/e2e/Source/_workitems/edit/101");
+const detail = (await call<{ ticket: TicketDetail }>(API, "/api/tickets/101")).ticket;
+assert.match(detail.descriptionHtml ?? "", /Details of work item 101/, "the detail view gets the description");
+assert.equal(detail.comments.length, 1, "and the discussion");
+assert.equal(detail.sprint?.current, true);
+await assert.rejects(call(API, "/api/tickets/999"), /404/, "an unknown work item is a 404");
 for (const t of ticketList.tickets) console.log(`#${t.id} ${t.project} ${t.sprint ? `${t.sprint.name}${t.sprint.current ? " (current)" : ""}` : "no sprint"}: ${t.title}`);
 
 step("Two tasks; one session at a time");
@@ -79,11 +84,45 @@ assert.equal(prA.isDraft, true);
 const branches = await call<string[]>(ADO, "/_e2e/branches/Source/orders-api");
 assert.ok(branches.some((line) => line.startsWith(`refs/heads/${a.branch} First e2e task`)), `the branch was pushed with the agent's commit: ${branches.join(", ")}`);
 
+step("The session started from the base branch; the pull request holds only its own commit, on main");
+const tree = (branch: string) => call<{ files: string[]; sinceMain: string[]; onMain: boolean }>(ADO, `/_e2e/tree/Source/orders-api/${branch}`);
+const treeA = await tree(a.branch);
+assert.equal(treeA.onMain, true, "the branch is built on main");
+assert.deepEqual(treeA.sinceMain, ["First e2e task"], "one commit since main: the agent's");
+assert.ok(!treeA.files.includes("LINUX_ONLY.md"), "the base branch's own file is not in the pull request");
+assert.ok(treeA.files.includes("FACTORY_E2E.md"));
+const eventsA = (await goal(a.id)).events;
+assert.ok(eventsA.some((e) => e.type === "runner.instructions" && e.text.includes("_all.md, orders-api.md")), "both instruction files were used");
+console.log(`branch since main: ${treeA.sinceMain.join(", ")}; files: ${treeA.files.join(", ")}`);
+
+step("A reply starts a follow-up session on the same branch and pull request");
+await assert.rejects(call(API, `/api/goals/${b.id}/reply`, { text: "Not yet, please" }), /still going|409/, "no reply to a queued goal");
+await call(API, `/api/goals/${a.id}/reply`, { text: "Please also mention the follow-up", saveAsInstruction: "Mention follow-ups in FACTORY_E2E.md." });
+assert.deepEqual((await call<{ instructions: Array<{ text: string }> }>(API, "/api/instructions")).instructions.map((i) => i.text), ["Mention follow-ups in FACTORY_E2E.md."]);
+// The follow-up can be over within one poll, so wait for its result rather than for "running".
+const followed = await waitFor("the follow-up session's result", async () => {
+  const { goal: g } = await goal(a.id);
+  if (g.status === "failed") throw new Error(`the follow-up failed: ${g.summary}`);
+  return g.sessions === 2 && g.status === "pr_open" ? g : undefined;
+});
+assert.equal(followed.prId, doneA.prId, "the same pull request");
+assert.equal(followed.sessions, 2);
+const treeA2 = await tree(a.branch);
+assert.deepEqual(treeA2.sinceMain, ["Follow-up: Please also mention the follow-up", "First e2e task"], "the follow-up's commit on top, still only the agent's");
+assert.ok(!treeA2.files.includes("LINUX_ONLY.md"));
+assert.equal((await call<unknown[]>(ADO, "/_e2e/prs")).length, 1, "no second pull request");
+const chat = (await goal(a.id)).events;
+assert.ok(chat.some((e) => e.type === "person.message" && e.text === "Please also mention the follow-up"));
+assert.ok(chat.some((e) => e.type === "runner.instructions" && e.text.includes("saved on the board (1)")), "the follow-up session got the saved instruction");
+assert.ok(chat.some((e) => e.type === "assistant.message" && e.text.startsWith("Answering your reply")), "the follow-up session saw the reply");
+console.log(`follow-up pushed; branch since main: ${treeA2.sinceMain.join(", ")}`);
+
 step("The fence, seen from inside the session pod");
 const events = (await goal(a.id)).events;
 const probes = events.filter((e) => e.type.startsWith("probe."));
+assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch probe ran");
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 11, "every probe reported");
+assert.ok(probes.length >= 12, "every probe reported");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
 

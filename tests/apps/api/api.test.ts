@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig, verifySessionToken, type Goal } from "@cf/shared";
-import { Factory, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
+import { Factory, conversation, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { MemoryStore } from "../../../apps/api/src/store.ts";
 
@@ -30,13 +30,13 @@ class FakeLauncher implements Launcher {
     this.launched.push({ goal, token });
     this.states.set(goal.id, "active");
   }
-  async state(goalId: string): Promise<SessionState> {
-    return this.states.get(goalId) ?? "missing";
+  async state(goal: Goal): Promise<SessionState> {
+    return this.states.get(goal.id) ?? "missing";
   }
   stopped: string[] = [];
-  async stop(goalId: string): Promise<void> {
-    this.stopped.push(goalId);
-    this.states.delete(goalId);
+  async stop(goal: Goal): Promise<void> {
+    this.stopped.push(goal.id);
+    this.states.delete(goal.id);
   }
 }
 
@@ -131,6 +131,7 @@ test("the session job is fenced", async () => {
     brokerIp: "10.43.0.54", brokerHost: "broker.cf.internal", timeoutMinutes: 45, memory: "4Gi", cpu: "2",
   }) as { spec: { template: { spec: Record<string, unknown> } } };
   const pod = job.spec.template.spec;
+  assert.equal((job as unknown as { metadata: { name: string } }).metadata.name, `cf-session-${goal.id}-1`, "each session of a goal has its own Job");
   assert.equal(pod.runtimeClassName, "sysbox-runc");
   assert.equal(pod.hostUsers, false);
   assert.equal(pod.automountServiceAccountToken, false);
@@ -202,4 +203,74 @@ test("kill switch: pausing with stopRunning stops running sessions; a stopped se
   await factory.resume();
   await factory.tick();
   assert.equal(launcher.launched.length, 1, "a stopped goal never starts");
+});
+
+test("replies: only to a finished goal; a follow-up keeps the pull request, skips backpressure, and gets the conversation", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(roomy, store, launcher, "key", { pullRequests: new FakePullRequests(), prCheckMs: 0 });
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await assert.rejects(factory.reply(goal.id, { text: "Hold on" }), /still going/);
+  await factory.record(goal.id, [{ at: new Date().toISOString(), type: "runner.push", text: "Pushed" }]);
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Added the export. Include archived orders?", prUrl: "https://dev.azure.com/pr/1", prId: 1 });
+  await runOne(factory, { outcome: "pushed", summary: "other", prUrl: "https://dev.azure.com/pr/2", prId: 2 });
+  assert.equal((await factory.status()).openPullRequests, 2, "the review queue is full (limit 2)");
+
+  await assert.rejects(factory.reply(goal.id, { text: "x" }), /2 to 20,000/);
+  const replied = await factory.reply(goal.id, { text: "Yes, include them" });
+  assert.equal(replied.status, "queued");
+  await factory.tick();
+  assert.equal((await store.getGoal(goal.id))?.status, "running", "a follow-up adds no pull request, so the full queue does not hold it");
+  assert.equal(launcher.launched.at(-1)?.goal.sessions, 2, "the second session on the goal");
+
+  const forSession = await factory.goalForSession(goal.id);
+  assert.deepEqual(forSession.followUp, {
+    message: "Yes, include them",
+    history: [{ role: "agent", text: "Added the export. Include archived orders?" }],
+    branchExists: true,
+  });
+  assert.equal(forSession.prId, 1);
+
+  const done = await factory.finish(goal.id, { outcome: "no_changes", summary: "Archived orders were already included." });
+  assert.equal(done.status, "pr_open", "an answer without new commits leaves the pull request open");
+  assert.equal(done.followUp, undefined);
+  assert.equal(done.prId, 1);
+});
+
+test("conversation: replies and session endings, oldest first, without the newest reply", () => {
+  const event = (seq: number, type: string, text: string) => ({ goalId: "g", seq, at: "", type, text });
+  assert.deepEqual(conversation([
+    event(1, "factory.queued", "Task queued"),
+    event(2, "assistant.message", "thinking"),
+    event(3, "factory.pr_open", "First summary"),
+    event(4, "person.message", "First reply"),
+    event(5, "factory.failed", "It broke"),
+    event(6, "person.message", "Try again"),
+  ]), [
+    { role: "agent", text: "First summary" },
+    { role: "person", text: "First reply" },
+    { role: "agent", text: "It broke" },
+  ]);
+});
+
+test("replies: capped per goal, and a reply can save an instruction for the repository", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(roomy, store, new FakeLauncher(), "key");
+  const goal = await runOne(factory, { outcome: "no_changes", summary: "Nothing to do?" });
+  await factory.reply(goal.id, { text: "Look again", saveAsInstruction: "Check the export module first." });
+  assert.deepEqual((await store.listInstructions("orders-api")).map((i) => [i.text, i.goalId]), [["Check the export module first.", goal.id]]);
+  assert.ok((await store.listEvents(goal.id)).some((e) => e.type === "factory.instruction"));
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "no_changes", summary: "Still nothing" });
+  await factory.reply(goal.id, { text: "Once more" });
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "no_changes", summary: "Nothing" });
+  assert.equal((await factory.status()).followUps, 2);
+  await assert.rejects(factory.reply(goal.id, { text: "And again" }), /2 follow-ups, the limit/);
+
+  await assert.rejects(factory.saveInstruction({ repoId: "nope", text: "x y" }), /No repository/);
+  const saved = await factory.saveInstruction({ repoId: "orders-api", text: "Another rule" });
+  assert.equal(await store.deleteInstruction(saved.id), true);
+  assert.equal(await store.deleteInstruction(saved.id), false);
 });

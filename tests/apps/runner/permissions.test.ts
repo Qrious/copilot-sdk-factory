@@ -86,3 +86,10 @@ test("files: the workspace and temp space only, minus protected and credential p
   assert.equal(write("openspec/changes/123-export/proposal.md"), "allow");
   assert.equal(write("src/nuget.config"), "deny");
 });
+
+test("with a base branch the agent commits and the runner pushes", () => {
+  const p = { workspace: "/work/repo", tier: "exploration" as const, commands: {}, scratch: ["/tmp"], pushAllowed: false };
+  assert.equal(decide({ kind: "shell", command: "git push -u origin factory/abc" }, p).verdict, "deny");
+  assert.equal(decide({ kind: "shell", command: "git add -A && git commit -m x" }, p).verdict, "allow");
+  assert.equal(decide({ kind: "shell", command: "git push -u origin factory/abc" }, { ...p, pushAllowed: true }).verdict, "allow");
+});

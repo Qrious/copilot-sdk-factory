@@ -25,6 +25,8 @@ export interface Policy {
   commands: RepoCommands;
   /** Directories outside the workspace that may be read and written (temp space). */
   scratch: string[];
+  /** False when the runner pushes at the end instead (a repository with a base branch). */
+  pushAllowed?: boolean;
 }
 
 export interface Decision {
@@ -101,6 +103,9 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (parts.length === 0) return deny("hard-deny", "empty command");
       for (const part of parts) {
         for (const [pattern, reason] of NEVER) if (pattern.test(part)) return deny("hard-deny", reason);
+        if (policy.pushAllowed === false && /^git\s+(.*\s)?push\b/.test(part)) {
+          return deny("hard-deny", "commit only; the factory pushes when the session ends, because only your commits (not the base branch's) go into the pull request");
+        }
       }
       const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || declared(policy, part)));
       if (unknown.length === 0) return allow("rule", "git, read-only, package restore or a declared repository command");

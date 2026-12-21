@@ -1,9 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { requireEnv, type SessionResult } from "@cf/shared";
 import { Broker } from "./broker.ts";
-import { git } from "./git.ts";
 import { runScripted } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
+import { commitLeftovers, deliver, prepare } from "./workspace.ts";
 
 const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
@@ -13,19 +13,18 @@ const workspace = `${workRoot}/repo`;
 
 async function run(): Promise<SessionResult> {
   const assignment = await broker.assignment();
-  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})`);
+  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : ""}`);
 
   // The repository is reached through the broker, which adds the Azure DevOps
   // credential. The header below is this session's own token: it works only
   // at the broker, only for this repository, and only until the session ends.
   mkdirSync(workRoot, { recursive: true });
-  const header = `http.${brokerUrl}/.extraHeader=Authorization: Bearer ${sessionToken}`;
-  await git(workRoot, ["-c", header, "clone", "--depth", "50", "--branch", assignment.defaultBranch, `${brokerUrl}${assignment.gitPath}`, workspace]);
-  await git(workspace, ["config", `http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]);
-  await git(workspace, ["config", "user.name", assignment.commitName]);
-  await git(workspace, ["config", "user.email", assignment.commitEmail]);
-  await git(workspace, ["checkout", "-b", assignment.branch]);
-  broker.event("runner.clone", `Cloned ${assignment.repoId} and created ${assignment.branch}`);
+  const header = `Authorization: Bearer ${sessionToken}`;
+  const prepared = await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, [[`http.${brokerUrl}/.extraHeader`, header]]);
+  broker.event("runner.clone", assignment.baseBranch
+    ? `Cloned ${assignment.repoId} from ${assignment.baseBranch}; only this goal's commits will go to ${assignment.defaultBranch}`
+    : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists ? ` and continued ${assignment.branch}` : ` and created ${assignment.branch}`}`);
+  if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
   if (trustFactoryAuthority()) broker.event("runner.trust", "Azure Artifacts feeds are reached through the broker's feed proxy");
 
   // The scripted agent is the end-to-end test's stand-in for Copilot; see scripted.ts.
@@ -34,21 +33,16 @@ async function run(): Promise<SessionResult> {
     : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker);
   if (outcome.timedOut) broker.event("runner.timeout", `Stopped after ${assignment.timeoutMinutes} minutes`);
 
-  // Whatever the agent left uncommitted or unpushed still goes onto the branch,
-  // so a stopped session's work is not lost with its pod.
-  if ((await git(workspace, ["status", "--porcelain"])).stdout.trim() !== "") {
-    await git(workspace, ["add", "-A"]);
-    await git(workspace, ["commit", "-m", `${assignment.title}\n\nCommitted by the factory runner: the session ended with uncommitted changes.`]);
-    broker.event("runner.commit", "Committed changes the session left uncommitted");
-  }
-  const ahead = Number((await git(workspace, ["rev-list", "--count", `origin/${assignment.defaultBranch}..HEAD`])).stdout.trim());
+  if (await commitLeftovers(workspace, assignment.title)) broker.event("runner.commit", "Committed changes the session left uncommitted");
   const notes = [outcome.timedOut ? `The session was stopped at its ${assignment.timeoutMinutes}-minute limit.` : "", outcome.error ? `The session reported an error: ${outcome.error}` : ""].filter(Boolean);
   const summary = [outcome.summary || "The session ended without a summary.", ...notes].join("\n\n");
-  if (ahead === 0) {
-    return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary };
+  const delivered = await deliver(assignment, workspace, prepared);
+  if (delivered.problem) {
+    broker.event("runner.conflict", delivered.problem);
+    return { outcome: "failed", summary: `${summary}\n\n${delivered.problem}` };
   }
-  await git(workspace, ["push", "-u", "origin", assignment.branch]);
-  broker.event("runner.push", `Pushed ${assignment.branch} (${ahead} commit${ahead === 1 ? "" : "s"})`);
+  if (!delivered.pushed) return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary };
+  broker.event("runner.push", `Pushed ${assignment.branch} (${delivered.commits} new commit${delivered.commits === 1 ? "" : "s"})`);
   return { outcome: "pushed", summary };
 }
 

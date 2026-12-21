@@ -13,6 +13,7 @@ brokerServer({
   apiUrl: requireEnv("API_INTERNAL_URL").replace(/\/+$/, ""),
   adoPat,
   copilotToken: requireEnv("COPILOT_GITHUB_TOKEN"),
+  instructionsDir: process.env.INSTRUCTIONS_DIR ?? "/etc/factory-instructions",
 }).listen(port, () => log("broker listening", { port }));
 
 // The feed proxy needs the certificate deploy.sh makes; without it, sessions

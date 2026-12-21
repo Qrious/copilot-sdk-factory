@@ -1,4 +1,4 @@
-import type { FactoryStatus, Goal, SessionEvent, TicketList, Tier } from "@cf/shared/types";
+import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
   organization: string;
@@ -48,3 +48,11 @@ export function subscribe(onChange: (change: Change) => void, onState: (live: bo
 
 export const getTickets = () => call<TicketList>("/api/tickets");
 export const refreshTickets = () => post<TicketList>("/api/tickets/refresh");
+export const getTicket = async (id: number) => (await call<{ ticket: TicketDetail }>(`/api/tickets/${id}`)).ticket;
+
+/** A reply to a goal whose session has ended; it starts a follow-up session. */
+export const replyToGoal = async (id: string, text: string, saveAsInstruction?: string) =>
+  (await post<{ goal: Goal }>(`/api/goals/${id}/reply`, { text, ...(saveAsInstruction ? { saveAsInstruction } : {}) })).goal;
+
+export const getInstructions = async () => (await call<{ instructions: SavedInstruction[] }>("/api/instructions")).instructions;
+export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instructions/${id}/delete`);

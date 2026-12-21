@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
-import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type SavedInstruction, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
+import { Chat } from "./Chat.tsx";
+import { TicketModal } from "./TicketModal.tsx";
+import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, replyToGoal, getInstructions, deleteInstruction, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "plan", title: "Plan", hint: "Your tickets, and proposals" },
@@ -44,6 +46,7 @@ export function App() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [showInstructions, setShowInstructions] = useState(false);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(Date.now());
@@ -131,6 +134,10 @@ export function App() {
           <span className="meter" title="Draft pull requests waiting for review. At the limit, no new session starts.">
             <strong>{status?.openPullRequests ?? "?"}</strong> of {status?.maxOpenPullRequests ?? "?"} in review
           </span>
+          <span className="meter" title="Follow-up sessions: replies people had to give. In a dark factory this trends to zero; save repeated corrections as instructions.">
+            <strong>{status?.followUps ?? "?"}</strong> follow-up{status?.followUps === 1 ? "" : "s"}
+          </span>
+          <button onClick={() => setShowInstructions(true)}>Instructions</button>
           <span className={live ? "dot live" : "dot"} title={live ? "Live updates on" : "Reconnecting"} />
           {status?.paused ? (
             <button onClick={() => act(() => resumeFactory().then(setStatus))}>Resume</button>
@@ -214,9 +221,13 @@ export function App() {
               const what = selected.status === "running" ? "Stop this session? Work it has not pushed is lost." : "Remove this task from the queue?";
               if (window.confirm(what)) act(() => stopGoal(selected.id));
             }}
+            onReply={(text, instruction) => replyToGoal(selected.id, text, instruction)}
+            maxFollowUps={status?.maxFollowUps ?? 2}
           />
         )}
       </main>
+
+      {showInstructions && <Instructions onClose={() => setShowInstructions(false)} />}
 
       {creating && info && (
         <NewTask
@@ -246,6 +257,7 @@ function readSprintOnly(): boolean {
 /** The tickets assigned to you in Azure DevOps, from every project. Read only for now. */
 function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRefresh: () => Promise<unknown> }) {
   const [sprintOnly, setSprintOnly] = useState(readSprintOnly);
+  const [open, setOpen] = useState<Ticket>();
   const [busy, setBusy] = useState(false);
   const shown = sprintOnly ? list.tickets.filter((t) => t.sprint?.current) : list.tickets;
   const toggle = (value: boolean) => {
@@ -282,15 +294,15 @@ function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRe
           {sprintOnly && list.tickets.length > 0 ? `None in the current sprint (${list.tickets.length} outside it).` : "No tickets assigned to you."}
         </p>
       )}
-      {shown.map((ticket) => <TicketCard key={ticket.id} ticket={ticket} />)}
+      {shown.map((ticket) => <TicketCard key={ticket.id} ticket={ticket} onOpen={() => setOpen(ticket)} />)}
+      {open && <TicketModal ticket={open} onClose={() => setOpen(undefined)} />}
     </div>
   );
 }
 
-function TicketCard({ ticket }: { ticket: Ticket }) {
-  const link = safeLink(ticket.url);
-  const body = (
-    <>
+function TicketCard({ ticket, onOpen }: { ticket: Ticket; onOpen: () => void }) {
+  return (
+    <button className="card ticket" onClick={onOpen} title="Show the details">
       <span className="card-title">{ticket.title}</span>
       <span className="card-meta">
         <span className="ticket-id">#{ticket.id}</span> {ticket.type} · {ticket.state}
@@ -299,29 +311,12 @@ function TicketCard({ ticket }: { ticket: Ticket }) {
         {ticket.project}
         {ticket.sprint ? ` · ${ticket.sprint.name}` : " · no sprint"}
       </span>
-    </>
-  );
-  return link ? (
-    <a className="card ticket" href={link} target="_blank" rel="noreferrer" title="Open in Azure DevOps">
-      {body}
-    </a>
-  ) : (
-    <div className="card ticket">{body}</div>
+    </button>
   );
 }
 
-function Detail({ goal, events, onClose, onStop }: { goal: Goal; events: SessionEvent[]; onClose: () => void; onStop: () => void }) {
+function Detail({ goal, events, maxFollowUps, onClose, onStop, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; onClose: () => void; onStop: () => void; onReply: (text: string, saveAsInstruction?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
-  const shown = events.filter((event) => event.text !== "");
-  const end = useRef<HTMLLIElement>(null);
-  const seen = useRef(0);
-  useEffect(() => {
-    // Follow new lines as they arrive, but open a goal at its top.
-    // (No value may be returned here: scrollIntoView returns a promise in current browsers.)
-    if (seen.current > 0 && shown.length > seen.current) end.current?.scrollIntoView({ block: "nearest" });
-    seen.current = shown.length;
-  }, [shown.length]);
-
   return (
     <aside className="detail" aria-label="Goal">
       <div className="detail-head">
@@ -330,54 +325,88 @@ function Detail({ goal, events, onClose, onStop }: { goal: Goal; events: Session
           Close
         </button>
       </div>
-      <p className="detail-status">
+      <div className="detail-status">
         <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span>
+        {pr && (
+          <a href={pr} target="_blank" rel="noreferrer">
+            Pull request
+          </a>
+        )}
         {(goal.status === "running" || goal.status === "queued") && (
-          <button className="danger" onClick={onStop}>
+          <button className="danger small" onClick={onStop}>
             {goal.status === "running" ? "Stop session" : "Remove from queue"}
           </button>
         )}
+      </div>
+      <details className="meta">
+        <summary>Details</summary>
+        <dl>
+          <dt>Repository</dt>
+          <dd>{goal.repoId}</dd>
+          <dt>Tier</dt>
+          <dd>{goal.tier}</dd>
+          <dt>Branch</dt>
+          <dd>
+            <code>{goal.branch}</code>
+          </dd>
+          <dt>Sessions</dt>
+          <dd>{goal.sessions ?? 0}</dd>
+          {goal.prUrl && (
+            <>
+              <dt>Pull request</dt>
+              <dd>{pr ? <a href={pr} target="_blank" rel="noreferrer">Open in Azure DevOps</a> : goal.prUrl}</dd>
+            </>
+          )}
+        </dl>
+      </details>
+      <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} onReply={onReply} />
+    </aside>
+  );
+}
+
+/** Instructions saved from replies. Every later session in the repository gets them, after the private instruction files. */
+function Instructions({ onClose }: { onClose: () => void }) {
+  const [list, setList] = useState<SavedInstruction[]>();
+  const [problem, setProblem] = useState<string>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const load = useCallback(() => getInstructions().then(setList, (e: Error) => setProblem(e.message)), []);
+  useEffect(() => {
+    dialog.current?.showModal();
+    void load();
+  }, [load]);
+  return (
+    <dialog ref={dialog} onClose={onClose} className="dialog">
+      <h2>Saved instructions</h2>
+      <p className="muted">
+        Saved from replies on the board. Every later session in the repository gets them, after the private files in
+        <code> instructions/</code>. A correction that keeps coming back belongs here, so you stop having to give it.
       </p>
-      <dl>
-        <dt>Repository</dt>
-        <dd>{goal.repoId}</dd>
-        <dt>Tier</dt>
-        <dd>{goal.tier}</dd>
-        <dt>Branch</dt>
-        <dd>
-          <code>{goal.branch}</code>
-        </dd>
-        {goal.prUrl && (
-          <>
-            <dt>Pull request</dt>
-            <dd>{pr ? <a href={pr} target="_blank" rel="noreferrer">Open in Azure DevOps</a> : goal.prUrl}</dd>
-          </>
-        )}
-      </dl>
-      <h3>Task</h3>
-      <p className="pre">{goal.description}</p>
-      {goal.summary && (
-        <>
-          <h3>{goal.status === "failed" ? "What went wrong" : "Session summary"}</h3>
-          <p className="pre">{goal.summary}</p>
-        </>
-      )}
-      <h3>Session</h3>
-      {shown.length === 0 ? (
-        <p className="muted">Nothing yet.</p>
-      ) : (
-        <ol className="events">
-          {shown.map((event) => (
-            <li key={event.seq} className={event.type.replace(/\./g, "-")}>
-              <time>{new Date(event.at).toLocaleTimeString()}</time>
-              <span className="event-type">{event.type}</span>
-              <span className="event-text">{event.text}</span>
+      {problem && <p className="banner" role="alert">{problem}</p>}
+      {list && list.length === 0 && <p className="muted">None yet. Tick "Also save as an instruction" when you reply.</p>}
+      {list && list.length > 0 && (
+        <ul className="instruction-list">
+          {list.map((item) => (
+            <li key={item.id}>
+              <span className="tag muted">{item.repoId}</span>
+              <span className="pre">{item.text}</span>
+              <button
+                className="danger small"
+                onClick={() => {
+                  if (window.confirm("Delete this instruction? Sessions started after this no longer get it.")) {
+                    deleteInstruction(item.id).then(load, (e: Error) => setProblem(e.message));
+                  }
+                }}
+              >
+                Delete
+              </button>
             </li>
           ))}
-          <li ref={end} aria-hidden="true" />
-        </ol>
+        </ul>
       )}
-    </aside>
+      <div className="dialog-actions">
+        <button onClick={onClose}>Close</button>
+      </div>
+    </dialog>
   );
 }
 

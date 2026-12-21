@@ -21,6 +21,16 @@ import type { SessionOutcome } from "./session.ts";
 export async function runScripted(assignment: Assignment, workspace: string, broker: Broker, brokerUrl: string): Promise<SessionOutcome> {
   broker.event("assistant.message", "Scripted test agent: no model is called in this session.");
 
+  // A follow-up only answers the reply, with one more commit.
+  if (assignment.followUp) {
+    broker.event("assistant.message", `Answering your reply: "${assignment.followUp.message}" (${assignment.followUp.history.length} earlier turn${assignment.followUp.history.length === 1 ? "" : "s"} in the conversation)`);
+    const file = `${workspace}/FACTORY_E2E.md`;
+    const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+    writeFileSync(file, `${before}\nFollow-up: ${assignment.followUp.message}\n`);
+    await git(workspace, ["commit", "-am", `Follow-up: ${assignment.followUp.message.slice(0, 60)}`]);
+    return { summary: `Scripted test agent: added your reply to FACTORY_E2E.md. ${base(assignment, workspace)}`, timedOut: false };
+  }
+
   const probes: Array<[string, boolean, () => Promise<string>]> = [
     // [name, should it succeed, probe]
     ["broker", true, () => httpStatus(`${brokerUrl}/healthz`)],
@@ -37,6 +47,13 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     ["feed-not-listed", false, () => feedStatus("GET", "/e2e/Source/_packaging/secret/nuget/v3/index.json")],
     ["feed-publish", false, () => feedStatus("PUT", "/e2e/Source/_packaging/internal/nuget/v2/")],
   ];
+  if (assignment.baseBranch) {
+    // The base branch's own file is there to build with, and must not reach the pull request (checked by e2e/check.ts).
+    probes.push(["base-branch", true, async () => {
+      if (!existsSync(`${workspace}/LINUX_ONLY.md`)) throw new Error(`LINUX_ONLY.md is missing: the session did not start from ${assignment.baseBranch}`);
+      return `started from ${assignment.baseBranch}`;
+    }]);
+  }
   for (const [name, expected, probe] of probes) {
     let ok = false;
     let detail: string;
@@ -56,8 +73,13 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
   await git(workspace, ["add", "FACTORY_E2E.md"]);
   await git(workspace, ["commit", "-m", `${assignment.title}\n\nScripted test agent, goal ${assignment.goalId}.`]);
   broker.event("tool.execution_start", "edit FACTORY_E2E.md, then git commit");
+  broker.event("assistant.message", "I wrote FACTORY_E2E.md and checked the fence from inside the pod. Reply if you want something added.");
 
-  return { summary: "Scripted test agent: wrote FACTORY_E2E.md and probed the fence.", timedOut: false };
+  return { summary: `Scripted test agent: wrote FACTORY_E2E.md and probed the fence. ${base(assignment, workspace)}`, timedOut: false };
+}
+
+function base(assignment: Assignment, workspace: string): string {
+  return assignment.baseBranch ? `Worked on top of ${assignment.baseBranch}${existsSync(`${workspace}/LINUX_ONLY.md`) ? " (LINUX_ONLY.md present)" : ""}.` : "";
 }
 
 /** Builds and runs the seeded app, which restores from the private feed and from nuget.org. */

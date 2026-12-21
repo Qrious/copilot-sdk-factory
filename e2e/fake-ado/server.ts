@@ -179,6 +179,12 @@ for (const pair of REPOS) {
   run(seed, ["add", "-A"]);
   run(seed, ["-c", "user.name=Seed", "-c", "user.email=seed@e2e.invalid", "commit", "-m", "Initial commit"]);
   run(seed, ["push", dir, "main"]);
+  // A base branch that adds what the code needs here, and must not reach a pull request.
+  run(seed, ["checkout", "-b", "linux"]);
+  writeFileSync(`${seed}/LINUX_ONLY.md`, "Changes needed to build and run on Linux. Not for main.\n");
+  run(seed, ["add", "LINUX_ONLY.md"]);
+  run(seed, ["-c", "user.name=Seed", "-c", "user.email=seed@e2e.invalid", "commit", "-m", "Linux support"]);
+  run(seed, ["push", dir, "linux"]);
   console.log(`seeded ${project}/${repository}`);
 }
 
@@ -250,6 +256,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (parts[0] === "_e2e") {
     if (parts[1] === "prs" && req.method === "GET") return json(res, 200, pullRequests);
     if (parts[1] === "wiql" && req.method === "GET") return json(res, 200, { query: lastWiql });
+    // /_e2e/tree/<project>/<repo>/<branch...>: the branch's files, and its commits since main.
+    if (parts[1] === "tree" && parts[2] && parts[3] && parts[4]) {
+      const dir = gitDir(parts[2], parts[3]);
+      const ref = `refs/heads/${parts.slice(4).join("/")}`;
+      let onMain = true;
+      try {
+        run(dir, ["merge-base", "--is-ancestor", "refs/heads/main", ref]);
+      } catch {
+        onMain = false;
+      }
+      return json(res, 200, {
+        files: run(dir, ["ls-tree", "-r", "--name-only", ref]).trim().split("\n"),
+        sinceMain: run(dir, ["log", "--format=%s", `refs/heads/main..${ref}`]).trim().split("\n").filter(Boolean),
+        onMain,
+      });
+    }
     const pr = pullRequests.find((p) => p.pullRequestId === Number(parts[2]));
     if (parts[1] === "prs" && pr && parts[3] === "complete" && req.method === "POST") {
       pr.status = "completed";
@@ -283,6 +305,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   const [, project, kind, ...rest] = parts as [string, string, string, ...string[]];
+
+  // One work item, at organization level, and its comments in its project.
+  if (project === "_apis" && kind === "wit" && rest[0]?.toLowerCase() === "workitems" && rest[1] && req.method === "GET") {
+    const item = WORK_ITEMS[Number(rest[1])];
+    if (!item) return json(res, 404, { message: `TF401232: Work item ${rest[1]} does not exist` });
+    return json(res, 200, { id: Number(rest[1]), fields: { "System.Id": Number(rest[1]), "System.Description": `<p>Details of work item ${rest[1]}.</p><script>alert(1)</script>`, ...item } });
+  }
+  if (kind === "_apis" && rest[0] === "wit" && rest[1]?.toLowerCase() === "workitems" && rest[3] === "comments") {
+    return json(res, 200, { comments: [{ text: "<div>A comment from the fake.</div>", createdBy: { displayName: "E2E User" }, createdDate: day(0) }] });
+  }
 
   if (kind === "_apis" && rest[0] === "wit" && rest[1] === "classificationnodes" && rest[2]?.toLowerCase() === "iterations") {
     const tree = ITERATIONS[project.toLowerCase()];

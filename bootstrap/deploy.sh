@@ -18,6 +18,16 @@ done
 kubectl apply -f deploy/namespaces.yaml
 
 kubectl -n cf-control create configmap factory-config --from-file=factory.yaml=factory.yaml --dry-run=client -o yaml | kubectl apply -f -
+# Private instructions (instructions/*.md, git-ignored; the README and examples are left out).
+instruction_args=()
+for file in instructions/*.md; do
+  [ -f "$file" ] || continue
+  case "$file" in instructions/README.md|*.example.md) continue ;; esac
+  instruction_args+=("--from-file=$(basename "$file")=$file")
+done
+kubectl -n cf-control create configmap factory-instructions "${instruction_args[@]}" --dry-run=client -o yaml | kubectl apply -f -
+echo "Instructions loaded: ${#instruction_args[@]} file(s)"
+
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt --dry-run=client -o yaml | kubectl apply -f -
 
 exists() { kubectl -n cf-control get secret "$1" >/dev/null 2>&1; }

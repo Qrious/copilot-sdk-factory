@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Ticket } from "@cf/shared";
+import type { Ticket, TicketDetail } from "@cf/shared";
 import { TicketBoard, type TicketSource } from "../../../apps/api/src/tickets.ts";
 
 test("ticket board: keeps the last good list when a fetch fails, and shares a fetch in progress", async () => {
   let calls = 0;
   let fail = false;
   const source: TicketSource = {
+    async get(): Promise<TicketDetail> {
+      throw new Error("not used");
+    },
     async list(): Promise<Ticket[]> {
       calls += 1;
       if (fail) throw new Error("Azure DevOps rejected the access token");

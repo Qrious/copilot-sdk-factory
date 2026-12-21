@@ -3,3 +3,8 @@ dist/
 factory.yaml
 *.log
 .env
+
+# Private instructions for the agent (see instructions/README.md). Only the README and examples are shared.
+/instructions/*
+!/instructions/README.md
+!/instructions/*.example.md

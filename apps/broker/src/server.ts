@@ -4,7 +4,8 @@ import {
   type Assignment, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
 } from "@cf/shared";
 import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
-import { listTickets } from "./tickets.ts";
+import { loadInstructions, withSaved } from "./instructions.ts";
+import { getTicket, listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
 
 export interface BrokerOptions {
@@ -18,6 +19,9 @@ export interface BrokerOptions {
   openPullRequest?: typeof createDraftPullRequest;
   pullRequestState?: typeof getPullRequestState;
   tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
+  ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
+  /** Where the private instructions are mounted (instructions/ in the repo). */
+  instructionsDir?: string;
 }
 
 /** The only service a session pod can reach, and the only one that holds credentials. */
@@ -26,6 +30,7 @@ export function brokerServer(options: BrokerOptions): Server {
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
   const tickets = options.tickets ?? ((cfg: FactoryConfig, pat: string) => listTickets(cfg, pat));
+  const ticket = options.ticket ?? ((cfg: FactoryConfig, pat: string, id: number) => getTicket(cfg, pat, id));
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const response = await fetch(`${apiUrl}${path}`, {
@@ -59,6 +64,19 @@ export function brokerServer(options: BrokerOptions): Server {
       return sendJson(res, 200, { state: await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2])) });
     }
 
+    // The API asks for one work item's details (read only).
+    const one = /^\/internal\/tickets\/(\d{1,10})$/.exec(url.pathname);
+    if (one) {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      try {
+        return sendJson(res, 200, { ticket: await ticket(config, adoPat, Number(one[1])) });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new HttpError(/answered 404/.test(reason) ? 404 : 502, reason);
+      }
+    }
+
     // The API asks for the tickets the board lists.
     if (url.pathname === "/internal/tickets") {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
@@ -86,11 +104,16 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/session" && req.method === "GET") {
       const repo = repoFor(claims);
       const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
+      const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
+      const instructions = withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
       const assignment: Assignment = {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
-        repoId: repo.id, defaultBranch: repo.defaultBranch, branch: goal.branch, gitPath: `/git/${repo.id}`,
+        repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
+        branch: goal.branch, gitPath: `/git/${repo.id}`,
         commands: repo.commands, model: config.sessions.model, timeoutMinutes: config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
+        ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
+        ...(goal.followUp ? { followUp: goal.followUp } : {}),
       };
       return sendJson(res, 200, assignment);
     }
@@ -108,9 +131,14 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/session/result" && req.method === "POST") {
       const result = (await readJson(req)) as SessionResult;
       const report: SessionResult & { prUrl?: string; prId?: number } = { outcome: result?.outcome, summary: String(result?.summary ?? "") };
-      if (report.outcome === "pushed") {
+      const pushedGoal = report.outcome === "pushed" ? ((await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession) : undefined;
+      if (pushedGoal?.prId !== undefined && pushedGoal.prUrl) {
+        // A follow-up pushed to a branch that already has a pull request; it shows the new commits.
+        report.prUrl = pushedGoal.prUrl;
+        report.prId = pushedGoal.prId;
+      } else if (pushedGoal) {
         const repo = repoFor(claims);
-        const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
+        const goal = pushedGoal;
         try {
           const created = await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
             sourceBranch: goal.branch,

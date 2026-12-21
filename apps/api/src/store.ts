@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { FactoryState, Goal, NewSessionEvent, SessionEvent } from "@cf/shared";
+import type { FactoryState, Goal, NewSessionEvent, SavedInstruction, SessionEvent } from "@cf/shared";
 
 export interface Store {
   init(): Promise<void>;
@@ -12,6 +12,10 @@ export interface Store {
   listEvents(goalId: string, afterSeq?: number): Promise<SessionEvent[]>;
   getState(): Promise<FactoryState>;
   setState(state: FactoryState): Promise<void>;
+  addInstruction(instruction: SavedInstruction): Promise<void>;
+  /** All saved instructions, or one repository's, oldest first. */
+  listInstructions(repoId?: string): Promise<SavedInstruction[]>;
+  deleteInstruction(id: string): Promise<boolean>;
 }
 
 /** For `npm run dev:api` and the tests. Nothing survives a restart. */
@@ -19,6 +23,21 @@ export class MemoryStore implements Store {
   private goals = new Map<string, Goal>();
   private events = new Map<string, SessionEvent[]>();
   private state: FactoryState = { paused: false };
+  private instructions: SavedInstruction[] = [];
+
+  async addInstruction(instruction: SavedInstruction): Promise<void> {
+    this.instructions.push({ ...instruction });
+  }
+
+  async listInstructions(repoId?: string): Promise<SavedInstruction[]> {
+    return this.instructions.filter((i) => repoId === undefined || i.repoId === repoId).map((i) => ({ ...i }));
+  }
+
+  async deleteInstruction(id: string): Promise<boolean> {
+    const before = this.instructions.length;
+    this.instructions = this.instructions.filter((i) => i.id !== id);
+    return this.instructions.length < before;
+  }
 
   async getState(): Promise<FactoryState> {
     return { ...this.state };
@@ -46,7 +65,8 @@ export class MemoryStore implements Store {
   async updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined> {
     const goal = this.goals.get(id);
     if (!goal) return undefined;
-    const next = { ...goal, ...patch, id, updatedAt: new Date().toISOString() };
+    const next: Goal = { ...goal, ...patch, id, updatedAt: new Date().toISOString() };
+    for (const [key, value] of Object.entries(patch)) if (value === undefined) delete (next as unknown as Record<string, unknown>)[key];
     this.goals.set(id, next);
     return { ...next };
   }
@@ -87,11 +107,32 @@ export class PgStore implements Store {
         data jsonb,
         primary key (goal_id, seq)
       );
+      create table if not exists instructions (
+        id text primary key,
+        repo_id text not null,
+        created_at timestamptz not null,
+        data jsonb not null
+      );
       create table if not exists factory_state (
         id integer primary key check (id = 1),
         data jsonb not null
       );
     `);
+  }
+
+  async addInstruction(instruction: SavedInstruction): Promise<void> {
+    await this.pool.query("insert into instructions (id, repo_id, created_at, data) values ($1, $2, $3, $4)", [instruction.id, instruction.repoId, instruction.createdAt, instruction]);
+  }
+
+  async listInstructions(repoId?: string): Promise<SavedInstruction[]> {
+    const result = repoId === undefined
+      ? await this.pool.query<{ data: SavedInstruction }>("select data from instructions order by created_at")
+      : await this.pool.query<{ data: SavedInstruction }>("select data from instructions where repo_id = $1 order by created_at", [repoId]);
+    return result.rows.map((row) => row.data);
+  }
+
+  async deleteInstruction(id: string): Promise<boolean> {
+    return ((await this.pool.query("delete from instructions where id = $1", [id])).rowCount ?? 0) > 0;
   }
 
   /** Kept in the database so a pause survives a restart of the API. */
@@ -120,9 +161,11 @@ export class PgStore implements Store {
 
   async updateGoal(id: string, patch: Partial<Goal>): Promise<Goal | undefined> {
     const merged = { ...patch, id, updatedAt: new Date().toISOString() };
+    // JSON drops undefined values, so a field set to undefined is removed explicitly.
+    const removed = Object.entries(patch).filter(([, value]) => value === undefined).map(([key]) => key);
     const result = await this.pool.query<{ data: Goal }>(
-      "update goals set data = data || $2::jsonb where id = $1 returning data",
-      [id, JSON.stringify(merged)],
+      "update goals set data = (data || $2::jsonb) - $3::text[] where id = $1 returning data",
+      [id, JSON.stringify(merged), removed],
     );
     return result.rows[0]?.data;
   }

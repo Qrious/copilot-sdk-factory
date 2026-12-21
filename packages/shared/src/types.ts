@@ -31,6 +31,10 @@ export interface Goal {
   prUrl?: string;
   /** The pull request's number in its repository, to follow what becomes of it. */
   prId?: number;
+  /** A reply waiting for the next session on this goal (a follow-up). */
+  followUp?: string;
+  /** How many sessions have run for this goal. */
+  sessions?: number;
   /** Why the goal failed, or what the session reported when it ended. */
   summary?: string;
   createdAt: string;
@@ -57,7 +61,10 @@ export interface Assignment {
   description: string;
   tier: Tier;
   repoId: string;
+  /** Where the pull request goes. */
   defaultBranch: string;
+  /** Where the session starts, when not defaultBranch; only the agent's commits are moved onto defaultBranch. */
+  baseBranch?: string;
   branch: string;
   /** Path on the broker that proxies this session's repository. */
   gitPath: string;
@@ -66,6 +73,27 @@ export interface Assignment {
   timeoutMinutes: number;
   commitName: string;
   commitEmail: string;
+  /** Private instructions from the factory's owner (instructions/), added to the agent's system instructions. */
+  instructions?: string;
+  /** Which instruction files were used, for the session log. */
+  instructionFiles?: string[];
+  /** Set when this session answers a person's reply to an earlier session on the same goal. */
+  followUp?: FollowUp;
+}
+
+/** One turn of the conversation on a goal, as the next session reads it. */
+export interface ChatTurn {
+  role: "person" | "agent";
+  text: string;
+}
+
+export interface FollowUp {
+  /** What the person wrote. */
+  message: string;
+  /** The conversation so far, oldest first, without the original task. */
+  history: ChatTurn[];
+  /** Whether the goal's branch already exists, so the session continues on it. */
+  branchExists: boolean;
 }
 
 export interface RepoCommands {
@@ -80,7 +108,9 @@ export interface SessionResult {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch">;
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId"> & {
+  followUp?: FollowUp;
+};
 
 /**
  * Whether the factory starts sessions. A person can pause it (the kill
@@ -105,6 +135,19 @@ export interface FactoryStatus extends FactoryState {
   maxOpenPullRequests: number;
   /** Why queued goals are not starting, when they are not. */
   held?: string;
+  /** Follow-up sessions across all goals: replies a person had to give. A dark factory drives this to zero. */
+  followUps: number;
+  maxFollowUps: number;
+}
+
+/** An instruction a person saved from the board; every later session in the repository gets it. */
+export interface SavedInstruction {
+  id: string;
+  repoId: string;
+  text: string;
+  /** The goal whose reply it came from. */
+  goalId?: string;
+  createdAt: string;
 }
 
 /** What the API asks the broker about a pull request. */
@@ -126,6 +169,18 @@ export interface Ticket {
   changedAt: string;
   /** The work item's page in Azure DevOps. */
   url: string;
+}
+
+/** One work item with its long fields, for the board's detail view. The HTML fields come from Azure DevOps as they are; the board cleans them before showing them. */
+export interface TicketDetail extends Ticket {
+  descriptionHtml?: string;
+  acceptanceCriteriaHtml?: string;
+  reproStepsHtml?: string;
+  priority?: number;
+  effort?: number;
+  createdBy?: string;
+  createdAt?: string;
+  comments: Array<{ author: string; at: string; html: string }>;
 }
 
 export interface TicketList {

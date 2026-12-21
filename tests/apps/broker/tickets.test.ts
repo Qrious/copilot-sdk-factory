@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig } from "@cf/shared";
-import { isCurrent, iterationDates, listTickets, today, wiql } from "../../../apps/broker/src/tickets.ts";
+import { getTicket, isCurrent, iterationDates, listTickets, today, wiql } from "../../../apps/broker/src/tickets.ts";
 
 const config = parseConfig(`
 azureDevOps:
@@ -74,4 +74,37 @@ test("tickets: one query across the organization, fields in batches, sprint date
   assert.equal(csv!.url, "https://dev.azure.com/contoso/Orders/_workitems/edit/7");
   assert.equal(login!.sprint, undefined, "a project whose iterations cannot be read still lists its tickets");
   assert.equal(old!.sprint?.current, false);
+});
+
+test("tickets: one work item with its long fields and comments; comments are optional", async () => {
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  let commentsFail = false;
+  const fakeFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("/_apis/wit/workitems/7?")) {
+      return reply({ id: 7, fields: {
+        "System.Title": "Export CSV", "System.WorkItemType": "Product Backlog Item", "System.State": "Committed", "System.TeamProject": "Orders",
+        "System.IterationPath": "Orders\\Release 2\\Sprint 42", "System.Description": "<p>As a user</p>", "Microsoft.VSTS.Common.AcceptanceCriteria": "<ol><li>A button</li></ol>",
+        "Microsoft.VSTS.Common.Priority": 2, "Microsoft.VSTS.Scheduling.Effort": 5, "System.CreatedBy": { displayName: "Ada" }, "System.CreatedDate": "2026-12-10T09:00:00Z",
+      } });
+    }
+    if (url.includes("/_apis/wit/workitems/8?")) return reply({ message: "TF401232: Work item 8 does not exist" }, 404);
+    if (url.includes("/Orders/_apis/wit/workItems/7/comments")) {
+      return commentsFail ? reply({}, 500) : reply({ comments: [{ text: "<div>Archived too?</div>", createdBy: { displayName: "Bo" }, createdDate: "2026-12-20T10:00:00Z" }, { text: "gone", isDeleted: true }] });
+    }
+    if (url.includes("/Orders/_apis/wit/classificationnodes/Iterations")) return reply(tree);
+    return reply({}, 404);
+  }) as typeof fetch;
+
+  const detail = await getTicket(config, "pat", 7, fakeFetch, new Date("2026-12-21T10:00:00Z"));
+  assert.equal(detail.descriptionHtml, "<p>As a user</p>");
+  assert.equal(detail.acceptanceCriteriaHtml, "<ol><li>A button</li></ol>");
+  assert.equal(detail.reproStepsHtml, undefined);
+  assert.deepEqual([detail.priority, detail.effort, detail.createdBy], [2, 5, "Ada"]);
+  assert.equal(detail.sprint?.current, true);
+  assert.deepEqual(detail.comments, [{ author: "Bo", at: "2026-12-20T10:00:00Z", html: "<div>Archived too?</div>" }], "deleted comments are left out");
+
+  commentsFail = true;
+  assert.deepEqual((await getTicket(config, "pat", 7, fakeFetch)).comments, []);
+  await assert.rejects(getTicket(config, "pat", 8, fakeFetch), /answered 404/);
 });

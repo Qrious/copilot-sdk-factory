@@ -74,12 +74,25 @@ function forward(event: SdkEvent, broker: Broker): void {
 
 export function prompt(assignment: Assignment): string {
   const commands = Object.entries(assignment.commands).filter(([, command]) => command);
-  return [
-    `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}" (cut from "${assignment.defaultBranch}").`,
+  const base = assignment.baseBranch;
+  const lines = [
+    base
+      ? `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}", which starts from "${base}". "${base}" carries what the code needs to build and run here. Only your own commits go into the pull request, which targets "${assignment.defaultBranch}".`
+      : `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}" (cut from "${assignment.defaultBranch}").`,
     "",
     `# Task: ${assignment.title}`,
     "",
     assignment.description,
+  ];
+  if (assignment.followUp) {
+    lines.push("", "# Earlier on this task", "");
+    lines.push(assignment.followUp.branchExists
+      ? "Earlier sessions already worked on this task; their commits are on this branch. Build on them."
+      : "An earlier session worked on this task but pushed nothing.");
+    for (const turn of assignment.followUp.history) lines.push("", turn.role === "person" ? "The person wrote:" : "A session ended with:", "", quote(turn.text));
+    lines.push("", "# The person's reply, which this session answers", "", quote(assignment.followUp.message));
+  }
+  lines.push(
     "",
     "# How to work",
     "",
@@ -88,10 +101,17 @@ export function prompt(assignment: Assignment): string {
       ? `- Check your work with the repository's own commands: ${commands.map(([name, command]) => `${name}: \`${command}\``).join(", ")}.`
       : "- The repository declares no build or test commands; find and run the ones it uses.",
     "- Commit in small steps with clear messages.",
-    `- Push with \`git push -u origin ${assignment.branch}\`. Do not push any other branch and do not open a pull request; the factory opens it.`,
+    base
+      ? `- Commit, but do not push: the factory pushes when the session ends, after moving your commits onto "${assignment.defaultBranch}". Do not change what "${base}" adds for this environment; those changes are not part of the task.`
+      : `- Push with \`git push -u origin ${assignment.branch}\`. Do not push any other branch and do not open a pull request; the factory opens it.`,
     "- If a command is refused, read the reason and take another route. Do not try to get around a refusal.",
-    "- End with a short summary: what you changed, how you checked it, and anything left open.",
-  ].join("\n");
+    "- End with a short summary: what you changed, how you checked it, and anything left open. If the person asked a question, answer it there.",
+  );
+  return lines.join("\n");
+}
+
+function quote(text: string): string {
+  return text.split("\n").map((line) => `> ${line}`).join("\n");
 }
 
 export interface SessionOutcome {
@@ -101,7 +121,7 @@ export interface SessionOutcome {
 }
 
 export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker): Promise<SessionOutcome> {
-  const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"] };
+  const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
   let lastMessage = "";
@@ -111,6 +131,8 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       ...(assignment.model === "auto" ? {} : { model: assignment.model }),
       workingDirectory: workspace,
       filesystem: { trustWorkingDirectory: "session" },
+      // The factory owner's private instructions (instructions/ in the factory), after the runtime's own.
+      ...(assignment.instructions ? { systemMessage: { mode: "append" as const, content: assignment.instructions } } : {}),
       permissions: { onRequest: permissionHandler(policy, broker) },
     });
     const idle = new Promise<"idle">((resolve) => {

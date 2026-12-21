@@ -47,7 +47,7 @@ const allowedHosts = (process.env.ALLOWED_HOSTS ?? "localhost,127.0.0.1").split(
 const port = Number(process.env.PORT ?? 8080);
 const internalPort = Number(process.env.INTERNAL_PORT ?? 8081);
 publicServer({ config, store, factory, tickets, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
-internalServer(factory, internalKey).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
+internalServer(factory, store, internalKey).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
 
 setInterval(() => void factory.tick().catch((error) => log("tick failed", { error: String(error) })), 5000);
 void factory.tick();
