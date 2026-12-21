@@ -33,16 +33,16 @@ export function sessionCatalog(catalog: CatalogForRepo): SessionCatalog {
   };
 }
 
-/** Where a request for /mcp/<id><rest> goes on the server, or undefined when the path is not one. */
+/**
+ * Where a request for a server's broker path goes: the address a person
+ * configured, exactly, with its own path and query. An MCP server (streamable
+ * HTTP) has one endpoint, and the server's stored headers go with every
+ * request, so a session does not get to choose another path or a query on
+ * that host. Undefined for anything but /mcp/<id> with nothing added.
+ */
 export function mcpTarget(path: string, search: string, server: Pick<McpServer, "url">): string | undefined {
-  const match = /^\/mcp\/[a-z0-9]+(\/.*)?$/.exec(path);
-  if (!match || !server.url) return undefined;
-  const rest = match[1] ?? "";
-  if (rest.split("/").some((part) => part === ".." || part === ".")) return undefined;
-  const base = new URL(server.url);
-  base.pathname = `${base.pathname.replace(/\/+$/, "")}${rest}`;
-  base.search = search;
-  return base.toString();
+  if (!/^\/mcp\/[a-z0-9]+$/.test(path) || search !== "" || !server.url) return undefined;
+  return new URL(server.url).toString();
 }
 
 const REQUEST_HEADERS = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id", "user-agent", "content-length"];

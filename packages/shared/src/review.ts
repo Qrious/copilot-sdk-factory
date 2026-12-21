@@ -242,7 +242,7 @@ export function verdictProblems(value: unknown, changed: string[], openIds: stri
 /** A fenced block, whatever its language: the fences start a line. */
 const FENCED = /^```[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm;
 
-/** The last JSON object in a reviewer's final message: a fenced block when there is one, otherwise the outermost braces. */
+/** The last JSON object in an author's closing summary: a fenced block when there is one, otherwise the outermost braces. A reviewer's verdict is read more strictly, by `parseVerdict`. */
 export function parseJsonAnswer(text: string): unknown {
   const fenced = [...text.matchAll(FENCED)].map((m) => m[1]!);
   const candidates = [...fenced.reverse()];
@@ -258,6 +258,48 @@ export function parseJsonAnswer(text: string): unknown {
     }
   }
   return undefined;
+}
+
+/**
+ * A reviewer's verdict, from its final message. A reviewer reads the diff,
+ * the task and the author's summary, and may quote any of them, so a JSON
+ * block somewhere in its answer is not yet its verdict. The verdict is the
+ * one fenced block the answer ends with, and it carries the nonce this run's
+ * prompt gave: a text that is in none of the material under review, so a
+ * quotation cannot have it. Anything less clear is refused: text after the
+ * block, fences that do not pair up, a second block that looks like a
+ * verdict, or the nonce anywhere else. The nonce is taken out of the value.
+ */
+export function parseVerdict(text: string, nonce: string): { value: Record<string, unknown> } | { problem: string } {
+  if (nonce.length < 16) return { problem: "this review run has no nonce to tell its verdict by" };
+  const lines = text.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  const fences = lines.flatMap((line, at) => (line.startsWith("```") ? [at] : []));
+  const object = (body: string): Record<string, unknown> | undefined => {
+    try {
+      const value: unknown = JSON.parse(body);
+      return isObject(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let last: Record<string, unknown> | undefined;
+  if (fences.length === 0) {
+    // No block at all: the whole answer may be the verdict, and nothing else.
+    last = object(lines.join("\n"));
+    if (!last) return { problem: "it did not end with a JSON verdict" };
+  } else {
+    if (fences.length % 2 !== 0) return { problem: "its code fences do not pair up, so its verdict cannot be told from text it quotes" };
+    if (fences.at(-1) !== lines.length - 1 || lines.at(-1)!.trim() !== "```") return { problem: "it did not end with its JSON verdict: there is text after the last block" };
+    const blocks: Array<Record<string, unknown> | undefined> = [];
+    for (let i = 0; i < fences.length; i += 2) blocks.push(object(lines.slice(fences[i]! + 1, fences[i + 1]!).join("\n")));
+    last = blocks.at(-1);
+    if (!last) return { problem: "the block it ended with is not a JSON object" };
+    if (blocks.filter((block) => block && ("verdict" in block || "nonce" in block)).length > 1) return { problem: "it gave more than one block that reads as a verdict" };
+  }
+  if (last.nonce !== nonce) return { problem: "its verdict does not carry the nonce this review asked for" };
+  if (text.split(nonce).length !== 2) return { problem: "the nonce appears more than once in its answer" };
+  const { nonce: _n, ...value } = last;
+  return { value };
 }
 
 const clean = (text: unknown) => String(text ?? "").split(/\s+/).join(" ").trim().slice(0, 500);

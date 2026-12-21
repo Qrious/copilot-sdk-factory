@@ -1,0 +1,120 @@
+# The node guard: two firewall rules on the node that the network policies
+# cannot give. Both were found by probing from a session pod in the end-to-end
+# cluster, and both are checked there on every run (the node-* and
+# pod-ipv6 probes in apps/runner/src/scripted.ts).
+#
+# 1. IPv6. The cluster is IPv4 only, and k3s's network policy controller
+#    (kube-router) writes IPv4 rules only. But every pod, and the node's end of
+#    the pod network, still has a link-local IPv6 address, and whatever listens
+#    on "every address" answers there. Measured without this guard: a session
+#    pod reached the kubelet and the cluster's API on the node, and Postgres,
+#    the API's internal port, the broker and the cluster's DNS in other pods,
+#    none of which networkpolicies.yaml lets it reach. The guard drops all
+#    IPv6 that comes in from the pod network's bridge, to the node or to
+#    another pod. Nothing in the factory uses IPv6 between pods. Traffic
+#    between pods passes these rules only while the kernel's
+#    bridge-nf-call-ip6tables is 1 (k3s needs it for IPv4 too); the guard
+#    refuses to start when it is not.
+#
+# 2. Node ports. kube-router applies the policies to what a pod sends to its
+#    own node as well, with one exception it makes itself: the node port range
+#    (30000 to 32767, TCP and UDP) on the node's own addresses is let through
+#    before any policy is looked at. Measured: every other port of the node
+#    was refused, and a program on the node listening on 31000 answered. The
+#    guard drops new connections from the pod network to the node's own
+#    addresses in that range. Nothing in the factory uses a node port.
+#
+# Both rules are in the mangle table's PREROUTING chain, which a packet passes
+# before kube-router's rules and before a node port is translated. They hold
+# for every pod on the node, not only sessions: a workload of your own that
+# needs IPv6 between pods, or calls a NodePort service from a pod through the
+# node's address, does not fit this cluster as it is.
+#
+# The pod runs in the node's network namespace as root with NET_ADMIN and
+# nothing else (no other capability, no host files, no service account token,
+# a read-only root). The rules stay when the pod stops; they go with a reboot,
+# and the pod puts them back and checks them every 30 seconds.
+#
+# POD_CIDR and NODE_PORTS are k3s's defaults (--cluster-cidr and
+# --service-node-port-range), and POD_BRIDGE is the bridge k3s's flannel makes.
+# Keep them in step when you change those.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-node
+  labels:
+    # Host networking and NET_ADMIN are what this pod is for.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cf-node-guard
+  namespace: cf-node
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: cf-node-guard }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cf-node-guard }
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: guard
+          image: copilot-factory/control:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: POD_CIDR, value: 10.42.0.0/16 }
+            - { name: NODE_PORTS, value: "30000:32767" }
+            - { name: POD_BRIDGE, value: cni0 }
+          command:
+            - sh
+            - -ec
+            - |
+              trap 'exit 0' TERM INT
+              v4() { iptables -w 5 -t mangle "$@"; }
+              v6() { ip6tables -w 5 -t mangle "$@"; }
+              # Adds a rule at the end of a chain unless it is there already.
+              ensure() { run="$1"; chain="$2"; shift 2; "$run" -C "$chain" "$@" 2>/dev/null || "$run" -A "$chain" "$@"; }
+              # Puts a rule first in PREROUTING unless it is there already.
+              first() { run="$1"; shift; "$run" -C PREROUTING "$@" 2>/dev/null || "$run" -I PREROUTING 1 "$@"; }
+              while true; do
+                [ -d "/sys/class/net/$POD_BRIDGE" ] || { echo "No bridge $POD_BRIDGE on this node: set POD_BRIDGE to the pod network's bridge" >&2; exit 1; }
+                [ "$(cat /proc/sys/net/bridge/bridge-nf-call-ip6tables)" = 1 ] || { echo "net.bridge.bridge-nf-call-ip6tables is not 1, so IPv6 between pods would pass unseen" >&2; exit 1; }
+                first v6 -i "$POD_BRIDGE" -j DROP
+                v4 -N CF-NODE-GUARD 2>/dev/null || true
+                ensure v4 CF-NODE-GUARD -p tcp --dport "$NODE_PORTS" -j DROP
+                ensure v4 CF-NODE-GUARD -p udp --dport "$NODE_PORTS" -j DROP
+                first v4 -s "$POD_CIDR" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
+                touch /run/guard-ready
+                sleep 30 & wait $!
+              done
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  test -f /run/guard-ready
+                  && ip6tables -w 5 -t mangle -C PREROUTING -i "$POD_BRIDGE" -j DROP
+                  && iptables -w 5 -t mangle -C PREROUTING -s "$POD_CIDR" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
+            periodSeconds: 10
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 64Mi }
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"], add: ["NET_ADMIN"] }
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts:
+            # iptables keeps its lock file here.
+            - { name: run, mountPath: /run }
+      volumes:
+        - name: run
+          emptyDir: { medium: Memory }

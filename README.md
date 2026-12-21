@@ -369,13 +369,19 @@ the review stands.
 
 - **A separate reviewer.** The review runs in its own pod with a new Copilot session. It gets the task, the diff, the review rule and the author's closing summary, which it is told to treat as a claim. It gets nothing of the author's conversation or of your replies, and none of the board's skills or MCP servers.
 - **Read only.** The reviewer's session token cannot push: the broker forwards only `git fetch` for it and refuses a result from it. Its permission rules allow reading files and read-only commands (`git diff`, `git log`, `grep`), and nothing that writes, builds, runs tests or fetches, including a read-only command told to write (`> file`, `find -delete`). So it judges whether the tests cover the change by reading them; it does not run them.
-- **One rule for both.** The author and the reviewer are given the same text ([packages/shared/src/reviewRule.ts](packages/shared/src/reviewRule.ts)): a change contains only what its task needs, and never makes a test easier to pass. The reviewer gives every changed file's hunks a class of that rule. A hash of the text is recorded with every review, so you can tell which rule a review used. A `REVIEW.md` at the root of a repository adds that repository's own rules; a session cannot change it.
+- **One rule for both.** The author and the reviewer are given the same text ([packages/shared/src/reviewRule.ts](packages/shared/src/reviewRule.ts)): a change contains only what its task needs, and never makes a test easier to pass. The reviewer gives every changed file's hunks a class of that rule. A hash of the text is recorded with every review, so you can tell which rule a review used. A `REVIEW.md` at the root of a repository adds that repository's own rules; a session cannot change it, a change that touches it never reaches a reviewer, and a review is held when the file is a symbolic link.
 - **Tied to one commit, and judged on facts from outside the pod.** When a review session reports, the broker fetches the branch itself with git and works out the commit, the changed files, the line count, the skipped tests and whether the tests a verdict names exist. The API judges the review on those, not on what the pod said about the change, and holds it for you when the session looked at another commit or the broker could not fetch the branch. A pass is for that commit: when the pull request moves on afterwards, the pass becomes a hold.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
 - **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, or one the first reviewer says changes behaviour a user can observe. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
 - **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of the Inbox.
 - **A comment, never an approval.** Each round's outcome is posted on the pull request as a comment (`review.comment`), open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
+
+A reviewer's verdict is the one JSON block its answer ends with, and it has to
+carry a random text that only that run's prompt has. A reviewer reads the diff,
+the task and the author's summary and may quote them, so JSON quoted from there
+is never taken for the verdict: an answer with text after the block, with a
+second block that reads as a verdict, or without that text is not used.
 
 A reviewer that gives no usable verdict is asked once more, in a new session.
 If that fails too, or the review pod is lost, the review is held for you; it
@@ -537,13 +543,14 @@ permission handler is not: it keeps the work sensible and the record complete,
 but a shell command can be written in more ways than its rules can read.
 
 - Session pods run under Sysbox in their own user namespace (an admission policy enforces both), accept no connections, and can reach only the broker and the gateway.
+- Two things the network policies do not cover are closed on the node itself, by the node guard ([deploy/node-guard.yaml](deploy/node-guard.yaml)), a small pod that keeps two firewall rules in place. The policies are enforced for IPv4 only, while every pod and the node still have a link-local IPv6 address: without the guard a session pod reached the kubelet, the cluster's API, Postgres, the API's internal port and the cluster's DNS that way. And k3s lets the node port range (30000 to 32767) on the node through before it looks at a policy. The guard drops all IPv6 coming from the pod network, and new connections from pods to the node in that range. It holds for every pod on the node. The rules are gone after a reboot until the guard's pod is back, and `bootstrap/deploy.sh` stops when the guard does not come up.
 - The gateway is the pods' only name server. It answers allowlisted names with its own address and forwards TLS by the name in the handshake. Names that resolve to private addresses are refused.
 - No Azure DevOps credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push. The broker reads each push before it forwards it, and forwards it only when it updates the goal's own branch and nothing else.
 - When a session says it pushed, the broker fetches the branch itself before it opens a pull request. A branch that changes pipelines or the agent's instructions gets none.
 - A pod's events are kept to what a pod has to tell (its runner, the model, its tools, the permission decisions). What a person said, what the factory decided and how a review ended are written on the control side only, and a pod's clock is used only when it is about right.
 - Private feeds go through the broker's feed proxy, without changing a repository's `nuget.config`. The gateway hands `pkgs.dev.azure.com` connections to the broker, which presents a certificate from the factory's own authority (name-constrained to the Azure Artifacts hosts, key deleted after signing), allows only reads of listed feeds, and adds the PAT.
-- Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository.
-- OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a single-use state that lasts ten minutes, `https` addresses only), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
+- Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository, only while that session runs. The broker forwards to the address you configured and nowhere else on that host: a request with anything added to the path, or a query, is refused. It asks the API on every request, so a server you switch off, or a sign-in that ended, counts from the next request (a stream that is already open stays open until it ends).
+- OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a state that lasts ten minutes and is used up by the first callback that names it, `https` addresses only, no redirect followed), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
 - Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
 - A review session's token is marked as one. The broker forwards only `git fetch` for it, gives it no MCP server, and takes a review from it and not a result. Its verdict is checked and judged by the API, outside the pod, on facts the broker got from its own fetch of the branch. Whether a second reviewer is needed is decided there too. A reviewer gets no instructions meant for the author and no repository alongside.
 - A session token is for one session of one goal. Once that session has reported, or the next one has started, the broker and the API refuse it, though it has not expired. So an author's token cannot push or report while its change is being reviewed.
@@ -573,7 +580,10 @@ Phase 1, the walking skeleton, is built:
 **Verified** on macOS with Docker Desktop, by the end-to-end test. Session pods
 clone and push through the broker and end in draft pull requests. From inside a
 pod, the broker and allowlisted names are reachable; unlisted names, cluster
-names, the Kubernetes API and public addresses are not. `dotnet run` restores
+names, the Kubernetes API and public addresses are not. Neither is the node
+itself: the kubelet and the cluster's API on the pod's gateway address and on
+the node's own address, a program on the node listening in the node port
+range, and the node and the other pods over link-local IPv6. `dotnet run` restores
 from a private feed and from nuget.org, builds and runs. Backpressure, pull
 request follow-up, and pause and stop all hold.
 
@@ -636,6 +646,28 @@ list is asked for by the pull request's merge ref (`refs/pull/<id>/merge`),
 which is how Azure DevOps names a pull request validation build, and a
 pipeline triggered another way (for example on the source branch) is not
 found. Whether a real agent fixes a build from the end of a log is not known.
+
+The node guard was found to be needed, and is checked, in the end-to-end
+cluster only: k3s of the version `wsl-setup.sh` installs, in a Docker
+container, with pods under the default runtime. Before it existed, probes from
+a session pod there got through over IPv6 and to a node port; with it, every
+run tries both again. It has not been run on the WSL2 setup. Not known there:
+whether the pod network's bridge has the same name (`cni0`), whether the
+kernel has what `ip6tables` and the `addrtype` match need, and whether a pod
+under Sysbox sees the node the same way. On that setup, check that
+`kubectl -n cf-node get pods` shows the guard running after a deploy; if its
+log names a missing bridge or setting, sessions are not fenced from IPv6 until
+that is fixed. The guard also does not cover a pod that starts in the moments
+after a reboot before the guard has put its rules back.
+
+The stricter reading of a reviewer's verdict (one block at the end, marked
+with the run's nonce) is unit tested and runs in the end-to-end test with the
+scripted reviewer. Whether a real model copies the nonce and ends with the
+block every time is not known; when it does not, the review is asked for once
+more and then held for you, so the cost of a miss is a held review. The MCP
+proxy's single address and the sign-in changes (no redirects, a state claimed
+in one step) are unit tested; the Postgres statement that claims a state was
+tried by hand against Postgres 17 with one connection, not with two racing.
 
 A repository alongside from a local clone is checked by unit tests with a real
 `git clone`, and by the end-to-end test with a clone inside its cluster. The

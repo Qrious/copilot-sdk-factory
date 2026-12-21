@@ -113,6 +113,10 @@ kubectl -n cf-fake-ado rollout status deploy/fake-ado --timeout=180s
 kubectl -n cf-control rollout status statefulset/cf-postgres --timeout=180s
 kubectl -n cf-control rollout status deploy/cf-api deploy/cf-broker --timeout=180s
 kubectl -n cf-egress rollout status deploy/cf-egress --timeout=120s
+kubectl -n cf-node rollout status daemonset/cf-node-guard --timeout=120s
+# The stand-in for a program on the node answers there, so a session's "blocked" is the node guard's doing.
+kubectl -n cf-fake-ado rollout status deploy/node-listener --timeout=120s
+docker exec "$NAME" busybox wget -q -T 5 -O - http://127.0.0.1:31000/ | grep -q node-listener
 
 kubectl -n cf-control port-forward --address 127.0.0.1 svc/cf-api "${API_PORT}:8080" >/dev/null & pids+=($!)
 kubectl -n cf-fake-ado port-forward --address 127.0.0.1 svc/fake-ado "${ADO_PORT}:443" >/dev/null & pids+=($!)

@@ -19,7 +19,9 @@ FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
 # git: the broker answers fetches for repositories alongside that come from a
 # clone on this machine (apps/broker/src/localGit.ts).
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# iptables: the node guard's one firewall rule (deploy/node-guard.yaml). The
+# other pods of this image run without the capability to use it.
+RUN apt-get update && apt-get install -y --no-install-recommends git iptables && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/

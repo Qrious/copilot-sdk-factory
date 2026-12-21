@@ -81,6 +81,8 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
                 { name: "BROKER_URL", value: `http://${settings.brokerHost}:8080` },
                 { name: "SESSION_TOKEN", value: sessionToken },
                 ...(settings.agent ? [{ name: "FACTORY_AGENT", value: settings.agent }] : []),
+                // Only for the e2e test's stand-in agent: the node's address, so it can check that the node itself is out of reach.
+                ...(settings.agent === "scripted" ? [{ name: "FACTORY_NODE_IP", valueFrom: { fieldRef: { fieldPath: "status.hostIP" } } }] : []),
                 ...(needs.docker ? [{ name: "FACTORY_DOCKER", value: "1" }] : []),
                 { name: "FACTORY_TRUST_FILE", value: "/etc/factory-trust/ca.crt" },
               ],

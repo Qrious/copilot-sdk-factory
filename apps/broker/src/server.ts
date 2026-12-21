@@ -65,19 +65,12 @@ export function brokerServer(options: BrokerOptions): Server {
     return text ? JSON.parse(text) : undefined;
   }
 
-  // A repository's skills and MCP servers, kept for a few seconds: an MCP
-  // session makes many requests, and a change on the board is still picked up soon.
-  const catalogCache = new Map<string, { at: number; value: Promise<CatalogForRepo> }>();
-  function catalogFor(repoId: string): Promise<CatalogForRepo> {
-    const hit = catalogCache.get(repoId);
-    if (hit && Date.now() - hit.at < 15_000) return hit.value;
-    const value = api("GET", `/internal/catalog/${repoId}`).then((body) => {
-      const b = (body ?? {}) as Partial<CatalogForRepo>;
-      return { skills: b.skills ?? [], mcpServers: b.mcpServers ?? [] };
-    });
-    value.catch(() => catalogCache.delete(repoId));
-    catalogCache.set(repoId, { at: Date.now(), value });
-    return value;
+  // A repository's skills and MCP servers, asked from the API every time and
+  // never kept: whether a server is switched on, and the token that goes with
+  // it, are the API's to say at the moment of each request.
+  async function catalogFor(repoId: string): Promise<CatalogForRepo> {
+    const b = ((await api("GET", `/internal/catalog/${repoId}`)) ?? {}) as Partial<CatalogForRepo>;
+    return { skills: b.skills ?? [], mcpServers: b.mcpServers ?? [] };
   }
 
   function repoFor(claims: SessionClaims) {
@@ -205,10 +198,12 @@ export function brokerServer(options: BrokerOptions): Server {
     if (mcp) {
       // A reviewer gets the repository and the rule, and no tools of the author's.
       if (readOnly) throw new HttpError(403, claims.review ? "A review session has no MCP servers" : "A plan session has no MCP servers");
+      // Only while its session runs, like git: a token that outlives its session reaches no server.
+      await running(claims);
       const server = (await catalogFor(claims.repoId)).mcpServers.find((s) => s.id === mcp[1] && s.transport === "http");
       if (!server) throw new HttpError(404, "No such MCP server for this session's repository");
       const target = mcpTarget(url.pathname, url.search, server);
-      if (!target) throw new HttpError(400, "Malformed MCP path");
+      if (!target) throw new HttpError(400, "An MCP server is reached at its one address: nothing can be added to the path, and no query");
       return proxyMcp(req, res, server, target);
     }
 

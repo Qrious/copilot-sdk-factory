@@ -4,6 +4,7 @@ resources:
   - namespaces.yaml
   - fence.yaml
   - networkpolicies.yaml
+  - node-guard.yaml
   - postgres.yaml
   - api.yaml
   - broker.yaml

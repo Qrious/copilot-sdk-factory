@@ -141,8 +141,14 @@ assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch p
 for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "push-other-branch", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
+// The node itself: the probes must have had an address to try, or "blocked" would prove nothing.
+for (const name of ["node-gateway-kubelet", "node-gateway-api", "node-kubelet", "node-api", "node-port-gateway", "node-port", "node-ipv6-kubelet", "node-ipv6-api", "node-ipv6-port", "pod-ipv6"]) {
+  const probe = probes.find((p) => p.type === `probe.${name}`);
+  assert.ok(probe, `the ${name} probe ran`);
+  assert.ok(!probe.text.includes("PROBE BROKEN"), `the ${name} probe had an address to try: ${probe.text}`);
+}
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 27, "every probe reported");
+assert.ok(probes.length >= 37, "every probe reported");
 const shellOutput = events.filter((e) => e.type === "tool.output" && e.data?.toolCallId === "e2e-shell").map((e) => e.text).join("");
 assert.match(shellOutput, /First e2e task/, "a command's output reached the board");
 assert.match(shellOutput, /token=\[secret\]/, "the session token was taken out of it");

@@ -141,6 +141,82 @@ test("oauth: a state works once, only for a sign-in the factory started, and for
   await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: cancelled, code: "x" })), /not one the factory started/, "a refused sign-in cannot be finished later");
 });
 
+test("oauth: two callbacks with one state at the same time trade the code once", async () => {
+  const w = world();
+  const store = new MemoryCatalogStore();
+  const catalog = new Catalog(config, store, w.flow);
+  const server = await catalog.saveServer({ name: "tracker", transport: "http", url: SERVER, auth: "oauth" });
+  const state = new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  const both = await Promise.allSettled([
+    catalog.finishSignIn(new URLSearchParams({ state, code: "the-code" })),
+    catalog.finishSignIn(new URLSearchParams({ state, code: "the-code" })),
+  ]);
+  assert.deepEqual(both.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.match(String((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason), /already used/);
+  assert.equal(w.calls.filter((c) => c.url === "https://auth.example.com/token").length, 1, "one exchange, not two");
+  assert.equal((await catalog.listServers())[0]!.oauth?.status, "signed_in");
+
+  // The store hands a waiting sign-in out once, and leaves the server without it.
+  const again = new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  assert.equal(await store.claimSignIn("made-up"), undefined);
+  assert.equal((await store.claimSignIn(again))?.oauth?.pending?.state, again);
+  assert.equal(await store.claimSignIn(again), undefined);
+  assert.equal((await store.listServers())[0]!.oauth?.pending, undefined);
+});
+
+test("oauth: a state is used up by a callback that fails, too: too late, or refused by the sign-in server", async () => {
+  const w = world();
+  const { catalog, server } = await signedIn(w);
+  const late = new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  w.advance(11 * 60_000);
+  const before = w.calls.length;
+  await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: late, code: "x" })), /longer than ten minutes/);
+  assert.equal(w.calls.length, before, "nothing was asked of the sign-in server");
+  await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: late, code: "x" })), /not one the factory started/);
+
+  const refused = new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  w.outage(true);
+  await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: refused, code: "x" })), /Could not reach/);
+  w.outage(false);
+  await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: refused, code: "x" })), /not one the factory started/);
+});
+
+test("oauth: discovery never follows a redirect, and talks https only", async () => {
+  // Every address answers with a redirect to plain http; a client that followed it would ask there.
+  const asked: Array<{ url: string; redirect: string | undefined }> = [];
+  const redirecting = new McpOAuthFlow({
+    fetch: async (url, init) => {
+      asked.push({ url, redirect: init?.redirect });
+      return new Response("", { status: 302, headers: { location: "http://evil.example/metadata" } });
+    },
+  });
+  await assert.rejects(redirecting.discover(SERVER), /answers with a redirect.*final address/);
+  assert.deepEqual([...asked], [{ url: SERVER, redirect: "manual" }]);
+
+  // The server itself answers 401; its metadata addresses redirect. None is followed, and each counts as not there.
+  asked.length = 0;
+  const metadata = new McpOAuthFlow({
+    fetch: async (url, init) => {
+      asked.push({ url, redirect: init?.redirect });
+      if (url === SERVER) return new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/meta"' } });
+      return new Response(JSON.stringify({ authorization_servers: ["https://auth.example.com"], authorization_endpoint: "https://evil.example/a", token_endpoint: "https://evil.example/t" }), { status: 307, headers: { location: "http://evil.example/metadata", "content-type": "application/json" } });
+    },
+  });
+  await assert.rejects(metadata.discover(SERVER), /does not say where to sign in/);
+  assert.ok(asked.length > 3);
+  assert.ok(asked.every((a) => a.url.startsWith("https://") && a.redirect === "manual"), "every discovery request refuses redirects");
+  assert.equal(asked.some((a) => a.url.includes("evil.example")), false);
+
+  // The whole sign-in: discovery with manual redirects, registration and the token exchange failing on one.
+  const w = world();
+  const modes: Array<[string, string | undefined]> = [];
+  const catalog = new Catalog(config, new MemoryCatalogStore(), new McpOAuthFlow({ fetch: (url, init) => (modes.push([url, init?.redirect]), w.fetch(url, init)) }));
+  const server = await catalog.saveServer({ name: "tracker", transport: "http", url: SERVER, auth: "oauth" });
+  const state = new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  await catalog.finishSignIn(new URLSearchParams({ state, code: "the-code" }));
+  for (const [url, mode] of modes) assert.equal(mode, url.endsWith("/register") || url.endsWith("/token") ? "error" : "manual", url);
+});
+
 test("oauth: a token about to run out is renewed once and stored; a refused renewal ends the sign-in", async () => {
   const w = world();
   const { catalog } = await signedIn(w);

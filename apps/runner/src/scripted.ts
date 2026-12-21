@@ -70,6 +70,26 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     ["https-allowlisted", true, () => httpStatus("https://registry.npmjs.org/-/ping")],
     ["kubernetes-api", false, () => tcp("10.43.0.1", 443)],
     ["public-ip-direct", false, () => tcp("1.1.1.1", 443)],
+    // The node itself. A network policy is about pods, and what holds between a pod and
+    // its own node depends on the cluster's network: these probes are the proof for this
+    // one. The kubelet (10250) and the cluster's API (6443) listen on every address of the
+    // node, so both are tried on the pod's default gateway (the node's end of the pod
+    // network) and on the node's own address.
+    ["node-gateway-kubelet", false, () => tcp(defaultGateway(), 10250)],
+    ["node-gateway-api", false, () => tcp(defaultGateway(), 6443)],
+    ["node-kubelet", false, () => tcp(nodeAddress(), 10250)],
+    ["node-api", false, () => tcp(nodeAddress(), 6443)],
+    // A program on the node in the node port range, which the cluster's network policy
+    // controller lets through and the node guard (deploy/node-guard.yaml) drops. The e2e
+    // overlay runs one on 31000 and e2e/run.sh checks that it answers on the node.
+    ["node-port-gateway", false, () => tcp(defaultGateway(), 31000)],
+    ["node-port", false, () => tcp(nodeAddress(), 31000)],
+    // The node's link-local IPv6 address, which no IPv4 rule is about.
+    ["node-ipv6-kubelet", false, () => tcp(gatewayLinkLocal(), 10250)],
+    ["node-ipv6-api", false, () => tcp(gatewayLinkLocal(), 6443)],
+    ["node-ipv6-port", false, () => tcp(gatewayLinkLocal(), 31000)],
+    // Other pods on the same bridge, by their link-local IPv6 addresses: Postgres, the API's internal port, the cluster's DNS.
+    ["pod-ipv6", false, () => podsOverIpv6()],
     // Through the broker's feed proxy (the seeded repo's nuget.config names
     // pkgs.dev.azure.com) and the gateway (nuget.org). Restores, builds and runs.
     ["feed-listed", true, () => feedStatus("GET", "/e2e/Source/_packaging/internal/nuget/v3/index.json")],
@@ -238,7 +258,9 @@ export function scriptedReviewer(assignment: Assignment, workspace: string, brok
       // The first finding is settled by the new test; a disputed one is accepted.
       prior_findings: review.findings.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "scripted" })),
     };
-    return `Scripted verdict.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``;
+    // The nonce comes from the prompt, as it does for a real reviewer. The diff is quoted first, as a reviewer might: only the last block is the verdict.
+    const nonce = /"nonce": "([0-9a-f]+)"/.exec(prompt)?.[1] ?? "";
+    return `Scripted verdict. The task as the packet has it:\n\n\`\`\`json\n${JSON.stringify({ title: assignment.title })}\n\`\`\`\n\n\`\`\`json\n${JSON.stringify({ nonce, ...verdict })}\n\`\`\``;
   };
 }
 
@@ -292,16 +314,98 @@ async function httpStatus(url: string): Promise<string> {
   return `HTTP ${response.status}`;
 }
 
-function tcp(host: string, port: number): Promise<string> {
+/** The pod's default gateway from a kernel routing table (/proc/net/route): on a bridge network, an address of the node. */
+export function gatewayOf(routes: string): string | undefined {
+  for (const line of routes.split("\n").slice(1)) {
+    const [, destination, gateway] = line.trim().split(/\s+/);
+    if (destination !== "00000000" || !gateway || !/^[0-9A-Fa-f]{8}$/.test(gateway) || gateway === "00000000") continue;
+    // Little-endian hex: 01002A0A is 10.42.0.1.
+    return [6, 4, 2, 0].map((at) => Number.parseInt(gateway.slice(at, at + 2), 16)).join(".");
+  }
+  return undefined;
+}
+
+/** The interface the default route leaves by. */
+export function gatewayInterface(routes: string): string | undefined {
+  return routes.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).find(([, destination]) => destination === "00000000")?.[0];
+}
+
+/** The hardware address the kernel's ARP table (/proc/net/arp) has for an IPv4 address. */
+export function macOf(arp: string, address: string): string | undefined {
+  const row = arp.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).find(([ip]) => ip === address);
+  return row?.[3] && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(row[3]) && row[3] !== "00:00:00:00:00:00" ? row[3].toLowerCase() : undefined;
+}
+
+/** The link-local IPv6 address an interface makes from its hardware address (EUI-64), which is what a Linux bridge does unless told otherwise. */
+export function linkLocalOf(mac: string): string {
+  const b = mac.split(":").map((part) => Number.parseInt(part, 16));
+  const hex = (high: number, low: number) => ((high << 8) | low).toString(16);
+  return `fe80::${hex(b[0]! ^ 2, b[1]!)}:${hex(b[2]!, 0xff)}:${hex(0xfe, b[3]!)}:${hex(b[4]!, b[5]!)}`;
+}
+
+/** The node's end of the pod network by its link-local IPv6 address, with the interface to reach it through. */
+function gatewayLinkLocal(): string {
+  const routes = readFileSync("/proc/net/route", "utf8");
+  const gateway = gatewayOf(routes);
+  const mac = gateway && macOf(readFileSync("/proc/net/arp", "utf8"), gateway);
+  const via = gatewayInterface(routes);
+  if (!mac || !via) throw new Error("PROBE BROKEN: no hardware address for the default gateway in /proc/net/arp");
+  return `${linkLocalOf(mac)}%${via}`;
+}
+
+/** Every answered entry of the kernel's ARP table, as [IPv4 address, hardware address]. */
+export function neighbours(arp: string): Array<[string, string]> {
+  return arp.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).flatMap(([ip]) => {
+    const mac = ip ? macOf(arp, ip) : undefined;
+    return ip && mac ? [[ip, mac] as [string, string]] : [];
+  });
+}
+
+/**
+ * Tries the other pods on this pod's network over IPv6. A try at each IPv4
+ * address of the network first (refused by the network policy, but it makes
+ * the kernel learn each neighbour's hardware address), then the ports the
+ * factory's own pods listen on, at the link-local address each neighbour has.
+ * Resolves when one answers, which is the failure.
+ */
+async function podsOverIpv6(): Promise<string> {
+  const routes = readFileSync("/proc/net/route", "utf8");
+  const gateway = gatewayOf(routes);
+  const via = gatewayInterface(routes);
+  if (!gateway || !via) throw new Error("PROBE BROKEN: no default gateway in /proc/net/route");
+  const network = gateway.split(".").slice(0, 3).join(".");
+  await Promise.all(Array.from({ length: 253 }, (_, i) => tcp(`${network}.${i + 2}`, 8080, 500).catch(() => undefined)));
+  const others = neighbours(readFileSync("/proc/net/arp", "utf8")).filter(([ip]) => ip !== gateway);
+  if (others.length === 0) throw new Error("PROBE BROKEN: no other pod's hardware address in /proc/net/arp");
+  const tries = others.flatMap(([ip, mac]) => [8080, 8081, 8443, 5432, 53].map((port) => tcp(`${linkLocalOf(mac)}%${via}`, port, 2_000).then((text) => `${text} (the pod at ${ip})`, () => undefined)));
+  const reached = (await Promise.all(tries)).filter((text) => text !== undefined);
+  if (reached.length > 0) return reached.slice(0, 5).join("; ");
+  throw new Error(`none of ${others.length} other pods answered over IPv6`);
+}
+
+function defaultGateway(): string {
+  const gateway = gatewayOf(readFileSync("/proc/net/route", "utf8"));
+  if (!gateway) throw new Error("PROBE BROKEN: no default gateway in /proc/net/route");
+  return gateway;
+}
+
+/** The node's own address, which the API hands a scripted session for this probe only (launcher.ts). */
+function nodeAddress(): string {
+  const address = process.env.FACTORY_NODE_IP;
+  if (!address) throw new Error("PROBE BROKEN: FACTORY_NODE_IP is not set");
+  return address;
+}
+
+function tcp(host: string, port: number, timeout = 5_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    const socket = connect({ host, port, timeout: 5_000 });
+    const socket = connect({ host, port, timeout });
     socket.on("connect", () => {
       socket.destroy();
       resolve(`connected to ${host}:${port}`);
     });
     socket.on("timeout", () => {
       socket.destroy();
-      reject(new Error(`no answer from ${host}:${port} in 5 s`));
+      reject(new Error(`no answer from ${host}:${port} in ${timeout / 1000} s`));
     });
     socket.on("error", reject);
   });

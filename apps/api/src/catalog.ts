@@ -24,6 +24,12 @@ export interface CatalogStore {
   listServers(): Promise<McpServer[]>;
   putServer(server: McpServer): Promise<void>;
   deleteServer(id: string): Promise<boolean>;
+  /**
+   * Takes the sign-in that is waiting under this state: in one step, the
+   * server that has it is returned as it was and stored without it. So of
+   * two callbacks with the same state, only one gets it.
+   */
+  claimSignIn(state: string): Promise<McpServer | undefined>;
 }
 
 export class MemoryCatalogStore implements CatalogStore {
@@ -47,6 +53,14 @@ export class MemoryCatalogStore implements CatalogStore {
   }
   async deleteServer(id: string): Promise<boolean> {
     return this.servers.delete(id);
+  }
+  async claimSignIn(state: string): Promise<McpServer | undefined> {
+    // No await between finding and clearing: nothing else runs in between.
+    const server = [...this.servers.values()].find((s) => s.oauth?.pending?.state === state);
+    if (!server?.oauth) return undefined;
+    const { pending: _p, ...settled } = server.oauth;
+    this.servers.set(server.id, { ...server, oauth: settled });
+    return structuredClone(server);
   }
 }
 
@@ -78,6 +92,16 @@ export class PgCatalogStore implements CatalogStore {
   listServers = () => this.list<McpServer>("catalog_mcp_servers");
   putServer = (server: McpServer) => this.put("catalog_mcp_servers", server.id, server);
   deleteServer = (id: string) => this.remove("catalog_mcp_servers", id);
+  async claimSignIn(state: string): Promise<McpServer | undefined> {
+    // One statement: the row is locked, read and written without its pending
+    // sign-in. A second callback waits for the lock, then finds no row with this state.
+    const result = await this.pool.query<{ data: McpServer }>(
+      `with waiting as (select id, data from catalog_mcp_servers where data #>> '{oauth,pending,state}' = $1 for update)
+       update catalog_mcp_servers s set data = s.data #- '{oauth,pending}' from waiting where s.id = waiting.id returning waiting.data as data`,
+      [state],
+    );
+    return result.rows[0]?.data;
+  }
 }
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -329,29 +353,18 @@ export class Catalog {
 
   /**
    * The browser came back from the sign-in server. The state says which
-   * sign-in this is; it works once, and for ten minutes.
+   * sign-in this is; it works once, and for ten minutes. It is used up by
+   * the first callback that names it, whatever comes of that callback.
    */
   async finishSignIn(params: URLSearchParams): Promise<McpServerView> {
     const state = params.get("state") ?? "";
-    const server = state ? (await this.store.listServers()).find((s) => s.oauth?.pending?.state === state) : undefined;
-    if (!server?.oauth?.pending) throw new HttpError(400, "This sign-in is not one the factory started, or it was already used. Start again from the board.");
-    const { pending, ...settled } = server.oauth;
-    if (this.oauth.now() - Date.parse(pending.startedAt) > SIGN_IN_MS) {
-      await this.store.putServer({ ...server, oauth: settled });
-      throw new HttpError(400, "The sign-in took longer than ten minutes. Start again from the board.");
-    }
+    // The state is taken before anything else happens, so it cannot be used twice, not even by two callbacks at once.
+    const server = state ? await this.store.claimSignIn(state) : undefined;
+    if (!server?.oauth?.pending || server.oauth.pending.state !== state) throw new HttpError(400, "This sign-in is not one the factory started, or it was already used. Start again from the board.");
+    if (this.oauth.now() - Date.parse(server.oauth.pending.startedAt) > SIGN_IN_MS) throw new HttpError(400, "The sign-in took longer than ten minutes. Start again from the board.");
     const code = params.get("code");
-    if (params.get("error") || !code) {
-      await this.store.putServer({ ...server, oauth: settled });
-      throw new HttpError(400, params.get("error") === "access_denied" ? "The sign-in was cancelled." : "The sign-in server reported a problem. Start again from the board.");
-    }
-    let oauth: McpOAuth;
-    try {
-      oauth = await this.oauth.finish(server.oauth, code);
-    } catch (error) {
-      await this.store.putServer({ ...server, oauth: settled });
-      throw error;
-    }
+    if (params.get("error") || !code) throw new HttpError(400, params.get("error") === "access_denied" ? "The sign-in was cancelled." : "The sign-in server reported a problem. Start again from the board.");
+    const oauth = await this.oauth.finish(server.oauth, code);
     const saved = { ...server, oauth, updatedAt: new Date().toISOString() };
     await this.store.putServer(saved);
     return view(saved);

@@ -145,6 +145,11 @@ test("the session job is fenced", async () => {
     { name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } },
     { name: "extra-ca", configMap: { name: "cf-extra-ca", optional: true } },
   ]);
+  // A session is told nothing about the node it runs on; only the e2e test's stand-in agent gets the node's address, to check it is out of reach.
+  const names = (j: unknown) => (j as { spec: { template: { spec: { containers: Array<{ env: Array<{ name: string }> }> } } } }).spec.template.spec.containers[0]!.env.map((e) => e.name);
+  assert.equal(names(job).includes("FACTORY_NODE_IP"), false);
+  const settings = { namespace: "cf-sessions", image: "cf-runner:dev", runtimeClass: "", egressIp: "10.43.0.53", brokerIp: "10.43.0.54", brokerHost: "broker.cf.internal", timeoutMinutes: 45, memory: "4Gi", cpu: "2" };
+  assert.equal(names(sessionJob(goal, "tok", { ...settings, agent: "scripted" })).includes("FACTORY_NODE_IP"), true);
 });
 
 test("backpressure: no session starts while the review queue is full, and a merged PR frees a place", async () => {

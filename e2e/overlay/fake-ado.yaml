@@ -53,3 +53,31 @@ spec:
           configMap: { name: fake-ado-server }
         - name: tls
           secret: { secretName: fake-ado-tls }
+---
+# A program on the node itself, listening in the node port range: what the
+# node guard (deploy/node-guard.yaml) keeps session pods away from. The
+# scripted agent tries to reach it (the node-port probes), and e2e/run.sh
+# checks first that it answers on the node, so "blocked" means the guard.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-listener
+  namespace: cf-fake-ado
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: node-listener }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: node-listener }
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      containers:
+        - name: listener
+          image: copilot-factory/runner:dev
+          imagePullPolicy: IfNotPresent
+          command: ["node", "-e", "require('node:http').createServer((req, res) => res.end('node-listener\\n')).listen(31000, '0.0.0.0')"]
+          readinessProbe:
+            tcpSocket: { port: 31000 }
+            periodSeconds: 2

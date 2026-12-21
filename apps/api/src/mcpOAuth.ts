@@ -21,7 +21,7 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 /** What discovery finds out about a server. */
 export type Discovered = Pick<McpOAuth, "issuer" | "authorizationEndpoint" | "tokenEndpoint" | "registrationEndpoint" | "resource" | "scopes">;
 
-/** Renew a token this long before it runs out; the broker keeps what it is given for a few seconds. */
+/** Renew a token this long before it runs out, so a request the broker forwards never goes out with a token about to end. */
 export const RENEW_BEFORE_MS = 5 * 60_000;
 /** How long a person has to finish signing in. */
 export const SIGN_IN_MS = 10 * 60_000;
@@ -62,6 +62,9 @@ export function wellKnown(address: string, suffix: string): string[] {
   return path ? [withPath, plain] : [plain];
 }
 
+/** Whether an answer is a redirect that was not followed. */
+const redirected = (response: Response) => response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
+
 export class McpOAuthFlow {
   private fetch: Fetch;
   /** The clock, replaceable in tests. */
@@ -72,9 +75,16 @@ export class McpOAuthFlow {
     this.now = options.now ?? Date.now;
   }
 
+  /**
+   * One request, to an https address, that never follows a redirect: a
+   * redirect could lead to plain http or to another host, with a code or a
+   * token in the request. Discovery gets a redirect back as an answer it does
+   * not use (`manual`); registration and token requests fail on one (`error`).
+   */
   private async request(url: string, init: RequestInit = {}): Promise<Response> {
+    if (!url.startsWith("https://")) throw new HttpError(502, "The factory only talks to a sign-in server over https");
     try {
-      return await this.fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+      return await this.fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(10_000) });
     } catch {
       throw new HttpError(502, `Could not reach ${new URL(url).host}. Check the address and that this machine can reach it.`);
     }
@@ -82,7 +92,8 @@ export class McpOAuthFlow {
 
   private async json(url: string): Promise<Record<string, unknown> | undefined> {
     const response = await this.request(url, { headers: { accept: "application/json" } });
-    if (!response.ok) return undefined;
+    // A redirect is not followed: the document is taken as not there.
+    if (!response.ok || redirected(response)) return undefined;
     try {
       const body: unknown = JSON.parse((await response.text()).slice(0, MAX_BODY));
       return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
@@ -101,6 +112,7 @@ export class McpOAuthFlow {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: CLIENT_NAME, version: "1" } } }),
     });
     void first.body?.cancel().catch(() => {});
+    if (redirected(first)) throw new HttpError(400, "This address answers with a redirect to another one, which the factory does not follow. Give the server's final address.");
     const header = first.status === 401 ? first.headers.get("www-authenticate") : null;
     const pointed = challengeParam(header, "resource_metadata");
     const asked = challengeParam(header, "scope");
