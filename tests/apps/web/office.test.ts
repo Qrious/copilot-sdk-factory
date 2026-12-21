@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Goal, GoalStatus } from "@cf/shared";
+import { PERSONAL_SPACE, stepWalkers, type Walker } from "../../../apps/web/src/office.ts";
 import { GLASS_MARGIN, glassDistance, headingOf, officeLayout, officeObstacles, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
@@ -169,6 +170,44 @@ test("office route: a walker keeps a body's width from the glass, all the way", 
       }
     }
   }
+});
+
+/** Runs everyone until they have all arrived, and returns how close any two came once they had first been a step apart. */
+function crowd(layout: ReturnType<typeof officeLayout>, trips: Array<[from: { x: number; y: number }, to: { x: number; y: number }]>): number {
+  let walkers: Walker[] = trips.map(([from, to], i) => ({ id: String(i), at: from, to, way: officeRoute(layout, from, to) }));
+  let closest = Infinity;
+  const apart = new Set<string>();
+  for (let frame = 0; walkers.some((w) => w.way.length > 0); frame++) {
+    assert.ok(frame < 400, "everyone arrives");
+    walkers = stepWalkers(layout, walkers, 0.4);
+    walkers.forEach((a, i) => walkers.slice(i + 1).forEach((b, j) => {
+      const key = `${i}:${i + 1 + j}`, d = Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y);
+      if (d >= PERSONAL_SPACE) apart.add(key);
+      else if (apart.has(key)) closest = Math.min(closest, d);
+    }));
+  }
+  walkers.forEach((w) => assert.deepEqual(w.at, w.to));
+  return closest;
+}
+
+test("office crowd: people who set out together walk in a line, not on top of each other", () => {
+  const layout = officeLayout(4, 3);
+  // Three tasks started at once, all from the door: two to desks, one to the sofa.
+  assert.ok(crowd(layout, [[layout.entry, layout.desks[0]!], [layout.entry, layout.desks[1]!], [layout.entry, layout.desks[2]!]]) >= PERSONAL_SPACE - 0.01);
+});
+
+test("office crowd: people who meet head on pass each other, and both arrive", () => {
+  const layout = officeLayout(4, 3);
+  // One in through the gap while another comes out of it, and two crossing in the corridor.
+  assert.ok(crowd(layout, [[layout.entry, layout.desks[0]!], [layout.desks[1]!, layout.review[0]!]]) >= 0.5);
+  assert.ok(crowd(layout, [[layout.corridor[0]!, layout.corridor[1]!], [layout.corridor[1]!, layout.corridor[0]!]]) >= PERSONAL_SPACE - 0.01);
+});
+
+test("office crowd: someone standing in the way is walked round", () => {
+  const layout = officeLayout(4, 3);
+  const [left, right] = [layout.corridor[0]!, layout.corridor[1]!];
+  const middle = { x: (left.x + right.x) / 2, y: left.y };
+  assert.ok(crowd(layout, [[middle, middle], [left, right]]) >= PERSONAL_SPACE - 0.01);
 });
 
 test("office heading: a step along a tile axis faces the way it goes on screen", () => {

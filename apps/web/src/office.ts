@@ -137,8 +137,8 @@ function clear(layout: OfficeLayout, boxes: Box[], a: Point, b: Point): boolean 
  * room only through the gap in the glass. Furniture that `from` or `to` is at
  * (someone's own desk) does not count.
  */
-export function officeRoute(layout: OfficeLayout, from: Point, to: Point): Point[] {
-  const boxes = officeObstacles(layout).filter((box) => !inside(box, from, 0.25) && !inside(box, to, 0.25));
+export function officeRoute(layout: OfficeLayout, from: Point, to: Point, avoid: Box[] = []): Point[] {
+  const boxes = [...officeObstacles(layout), ...avoid].filter((box) => !inside(box, from, 0.25) && !inside(box, to, 0.25));
   const free = (a: Point, b: Point) => clear(layout, boxes, a, b);
   if (free(from, to)) return [to];
   // The shortest way over a grid of half tiles, with the two ends tied to the grid points they can reach.
@@ -167,7 +167,8 @@ export function officeRoute(layout: OfficeLayout, from: Point, to: Point): Point
       open.add(m);
     }
   }
-  if (!came.has(END)) return [to];
+  // No way round someone standing in the way: the way without them, which exists wherever people stand.
+  if (!came.has(END)) return avoid.length > 0 ? officeRoute(layout, from, to) : [to];
   const path: Point[] = [];
   for (let n = END; n !== START; n = came.get(n)!) path.unshift(point(n));
   // Straighten it: from each point, on to the furthest one that can be walked to directly.
@@ -185,7 +186,7 @@ export function officeRoute(layout: OfficeLayout, from: Point, to: Point): Point
 /**
  * One frame of a walk: `speed` tiles along the way, round its corners. Returns
  * where the walker is now and what is left of the way; keep that for the next
- * frame, since a route worked out afresh from the middle of a leg can lead back.
+ * frame, so the walker keeps to the way it set out on.
  */
 export function walk(from: Point, way: Point[], speed: number): { at: Point; way: Point[] } {
   let at = from, left = speed, rest = way;
@@ -195,6 +196,51 @@ export function walk(from: Point, way: Point[], speed: number): { at: Point; way
     else { at = stepTowards(at, next, left); left = 0; }
   }
   return { at, way: rest };
+}
+
+/** Someone on their way to a place: where they are, where they are going, and what is left of the way. */
+export interface Walker {
+  id: string;
+  at: Point;
+  to: Point;
+  way: Point[];
+  /** Frames spent standing still for someone else. */
+  waited?: number;
+}
+
+/** Nobody steps closer to someone else than this, in tiles. */
+export const PERSONAL_SPACE = 1.1;
+const PATIENCE = 12;
+/** Half the size of the box walked round someone; routes keep a little off a box on top of it. */
+const AROUND = PERSONAL_SPACE - 0.2;
+
+/**
+ * One frame for everyone at once, so that no two people stand in the same
+ * spot. Earlier in the list goes first. A walker whose step would bring it
+ * too close to someone waits if that someone is walking ahead of it, and
+ * walks round them if they stand still or are waiting themselves. Whoever
+ * has waited long enough goes on regardless, so everyone arrives.
+ */
+export function stepWalkers(layout: OfficeLayout, walkers: Walker[], speed: number): Walker[] {
+  const now = walkers.map((w) => ({ ...w }));
+  const gap = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  now.forEach((me, i) => {
+    if (me.way.length === 0) return;
+    // Who a step to `next` would crowd. The last step to one's own place always goes: places are far enough apart.
+    const crowded = (next: Point) => now.filter((other, j) => j !== i && gap(next, other.at) < PERSONAL_SPACE && gap(next, other.at) < gap(me.at, other.at) && gap(next, me.to) > 0.5);
+    let step = walk(me.at, me.way, speed), inWay = crowded(step.at);
+    if (inWay.length > 0 && (me.waited ?? 0) < PATIENCE) {
+      // Someone walking ahead: fall in behind them. Someone standing, or waiting for us: go round.
+      const blocking = inWay.filter((other) => other.way.length === 0 || now.indexOf(other) > i || (other.waited ?? 0) > 0);
+      const round = blocking.length > 0 ? walk(me.at, officeRoute(layout, me.at, me.to, blocking.map((o) => ({ x0: o.at.x - AROUND, y0: o.at.y - AROUND, x1: o.at.x + AROUND, y1: o.at.y + AROUND }))), speed) : undefined;
+      if (round && crowded(round.at).length === 0) { step = round; inWay = []; }
+    }
+    if (inWay.length > 0 && (me.waited ?? 0) < PATIENCE) { me.waited = (me.waited ?? 0) + 1; return; }
+    me.at = step.at;
+    me.way = step.way;
+    me.waited = 0;
+  });
+  return now;
 }
 
 /** Which way a step from one tile point to another goes on screen: away from the viewer or towards, and to the right or the left. */

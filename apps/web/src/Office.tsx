@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Goal } from "@cf/shared/types";
 import { STATUS } from "./format.ts";
-import { headingOf, officePlan, officeRoute, officeScreen, skinOf, walk, type OfficePlan, type Point } from "./office.ts";
+import { headingOf, officePlan, officeRoute, officeScreen, skinOf, stepWalkers, type Walker, type OfficePlan, type Point } from "./office.ts";
 import { drawOffice, type Actor } from "./officeArt.ts";
 import { loadSprites, type Sprites } from "./officeSprites.ts";
 
@@ -22,9 +22,8 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const desksBefore = useRef(new Map<string, number>());
-  const positions = useRef(new Map<string, Point>());
-  /** What is left of each walker's way, and where it leads. */
-  const routes = useRef(new Map<string, { to: Point; way: Point[] }>());
+  /** Where everyone is, where they are going and what is left of their way. */
+  const walkers = useRef(new Map<string, Walker>());
   const frame = useRef(0);
   const [scale, setScale] = useState(1);
   const sprites = useRef<Sprites | undefined>(undefined);
@@ -67,23 +66,24 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
       if (!current || !context || !art) return;
       context.setTransform(DENSITY, 0, 0, DENSITY, 0, 0);
       if (advance) frame.current++;
-      const at = positions.current;
-      const actors: Actor[] = current.seats.map((seat) => {
+      // Everyone's walk, in a fixed order, so the same person goes first every frame.
+      const before = walkers.current, seats = [...current.seats].sort((a, b) => (a.goal.id < b.goal.id ? -1 : 1));
+      let all: Walker[] = seats.map((seat) => {
+        const known = before.get(seat.goal.id), to = { x: seat.x, y: seat.y };
         // A goal new to the room walks in through the lobby door; on the first frame everyone is simply there.
-        const from = at.get(seat.goal.id) ?? (first || still ? seat : current.layout.entry);
-        // The way there goes round the glass and through its gap. It is worked out once, when the goal's place changes.
-        let route = routes.current.get(seat.goal.id);
-        if (!route || route.to.x !== seat.x || route.to.y !== seat.y) route = { to: { x: seat.x, y: seat.y }, way: officeRoute(current.layout, from, seat) };
-        const step = still ? { at: seat as Point, way: [] } : advance ? walk(from, route.way, SPEED) : { at: from, way: route.way };
-        const to = step.at;
-        routes.current.set(seat.goal.id, { to: route.to, way: step.way });
-        at.set(seat.goal.id, to);
-        const arrived = to.x === seat.x && to.y === seat.y;
-        // Facing where the next step goes, so a pause between frames does not turn anyone round.
-        const ahead = step.way[0] ?? seat;
-        return { id: seat.goal.id, status: seat.goal.status, skin: skinOf(seat.goal.id), x: to.x, y: to.y, walking: !arrived, ...(arrived ? {} : { heading: headingOf(to, ahead) }), ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
+        const at = known?.at ?? (first || still ? to : current.layout.entry);
+        if (still) return { id: seat.goal.id, at: to, to, way: [] };
+        // The way there goes round the furniture and through the gap in the glass. It is worked out when the goal's place changes.
+        return known && known.to.x === to.x && known.to.y === to.y ? known : { id: seat.goal.id, at, to, way: officeRoute(current.layout, at, to) };
       });
-      for (const id of at.keys()) if (!current.seats.some((seat) => seat.goal.id === id)) { at.delete(id); routes.current.delete(id); }
+      if (advance && !still) all = stepWalkers(current.layout, all, SPEED);
+      walkers.current = new Map(all.map((walker) => [walker.id, walker]));
+      const actors: Actor[] = seats.map((seat, i) => {
+        const walker = all[i]!, arrived = walker.way.length === 0;
+        // Facing where the next step goes. Someone waiting for another to pass stands and faces us.
+        const moving = !arrived && !walker.waited;
+        return { id: walker.id, status: seat.goal.status, skin: skinOf(walker.id), x: walker.at.x, y: walker.at.y, walking: !arrived, ...(moving ? { heading: headingOf(walker.at, walker.way[0] ?? walker.to) } : {}), ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
+      });
       first = false;
       drawOffice(context, { layout: current.layout, screen: officeScreen(current.layout), actors, idle: current.idle, paused, held: holding, inReview: current.seats.filter((seat) => seat.place === "review").length, reviewSpots: current.reviewSpots, merged: current.merged, selectedId: selected }, art, frame.current);
     };
