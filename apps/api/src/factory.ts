@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
   HttpError, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
-  type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
+import { addUsage, budgetFrom } from "@cf/shared/usage";
 import type { Launcher } from "./launcher.ts";
 import type { Store } from "./store.ts";
 
@@ -79,6 +80,9 @@ export class Factory {
     this.prCheckMs = options.prCheckMs ?? PR_CHECK_MS;
   }
 
+  /** The subscription's budget as a session last reported it. Not stored: the next session reports it again. */
+  private budget: Budget | undefined;
+
   async status(): Promise<FactoryStatus> {
     const [state, goals] = await Promise.all([this.store.getState(), this.store.listGoals()]);
     const running = goals.filter((g) => g.status === "running").length;
@@ -92,7 +96,7 @@ export class Factory {
       else if (running >= maxConcurrent) held = `${running} session${running === 1 ? " is" : "s are"} running (the limit is ${maxConcurrent})`;
     }
     const followUps = goals.reduce((sum, g) => sum + Math.max(0, (g.sessions ?? 0) - 1), 0);
-    return { ...state, running, maxConcurrent, openPullRequests, maxOpenPullRequests, held, followUps, maxFollowUps: this.config.sessions.maxFollowUps };
+    return { ...state, running, maxConcurrent, openPullRequests, maxOpenPullRequests, held, followUps, maxFollowUps: this.config.sessions.maxFollowUps, ...(this.budget ? { budget: this.budget } : {}) };
   }
 
   /** Publishes the factory's status when it has changed since it was last published. */
@@ -263,6 +267,17 @@ export class Factory {
   async record(goalId: string, events: NewSessionEvent[]): Promise<void> {
     if (!(await this.store.getGoal(goalId))) throw new HttpError(404, "No such goal");
     for (const event of await this.store.addEvents(goalId, events)) this.publish({ kind: "event", event });
+    // What the model calls used goes on the goal, for the board. The subscription's budget is kept in memory only.
+    const calls = events.filter((event) => event.type === "assistant.usage");
+    if (calls.length > 0) {
+      const goal = await this.store.getGoal(goalId);
+      if (goal) await this.update(goalId, { usage: calls.reduce((usage, event) => addUsage(usage, event.data), goal.usage) });
+    }
+    const budget = events.filter((event) => event.type === "session.quota").map((event) => budgetFrom(event.data, event.at)).findLast((b) => b !== undefined);
+    if (budget) {
+      this.budget = budget;
+      await this.publishStatus();
+    }
   }
 
   private async update(goalId: string, patch: Partial<Goal>): Promise<Goal | undefined> {

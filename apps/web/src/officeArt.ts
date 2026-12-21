@@ -173,7 +173,22 @@ function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
     quad(c, [at(a, 0, (26 + wall - 14) / 2 - 1), at(b, 0, (26 + wall - 14) / 2 - 1), at(b, 0, (26 + wall - 14) / 2 + 1), at(a, 0, (26 + wall - 14) / 2 + 1)], C.frame);
     quad(c, [at(a - 0.05, 0, 23), at(b + 0.05, 0, 23), at(b + 0.05, 0.14, 23), at(a - 0.05, 0.14, 23)], C.wallTop);
   }
-  plate(c, at(L.doorX + 1.6, 0, wall - 34), "EGRESS", 0.5, { fill: "#2a2e3d", ink: C.paper });
+  plate(c, at(L.doorX + 1.6, 0, wall - 8), "EGRESS", 0.5, { fill: "#2a2e3d", ink: C.paper });
+  // A whiteboard under the sign: three columns of notes, and a tray with pens.
+  const bx = L.doorX + 1.65, bw = 2.6, low = 26, high = 61;
+  const on = (t: number, z: number): XY => at(bx + bw * t, 0, z);
+  quad(c, [on(-0.02, low - 2), on(1.02, low - 2), on(1.02, high + 2), on(-0.02, high + 2)], C.ink);
+  quad(c, [on(0, low), on(1, low), on(1, high), on(0, high)], C.frame);
+  quad(c, [on(0.025, low + 2.5), on(0.975, low + 2.5), on(0.975, high - 2.5), on(0.025, high - 2.5)], "#fbfcff");
+  for (const t of [0.35, 0.66]) quad(c, [on(t - 0.004, low + 5), on(t + 0.004, low + 5), on(t + 0.004, high - 5), on(t - 0.004, high - 5)], C.joint);
+  [0.06, 0.39, 0.7].forEach((t, i) => quad(c, [on(t, high - 8), on(t + 0.2, high - 8), on(t + 0.2, high - 6.5), on(t, high - 6.5)], [C.bad, C.accent, RING.pr_open ?? C.grey][i] ?? C.grey));
+  const notes: Array<[number, number, string]> = [[0.06, 42, "#ffd866"], [0.2, 42, "#ff9ec4"], [0.06, 31, "#8fd3ff"], [0.39, 42, "#ffd866"], [0.39, 31, "#b5e48c"], [0.7, 42, "#b5e48c"], [0.84, 42, "#8fd3ff"], [0.7, 31, "#ffd866"]];
+  for (const [t, z, colour] of notes) {
+    quad(c, [on(t, z), on(t + 0.11, z), on(t + 0.11, z + 8), on(t, z + 8)], colour);
+    quad(c, [on(t + 0.02, z + 4.5), on(t + 0.09, z + 4.5), on(t + 0.09, z + 5.5), on(t + 0.02, z + 5.5)], "rgba(25,25,46,0.45)");
+  }
+  quad(c, [at(bx + bw * 0.2, 0, low - 1), at(bx + bw * 0.8, 0, low - 1), at(bx + bw * 0.8, 0.12, low - 1), at(bx + bw * 0.2, 0.12, low - 1)], C.wallTop);
+  [C.bad, RING.running ?? C.grey, C.ink].forEach((colour, i) => quad(c, [at(bx + bw * (0.3 + i * 0.13), 0.04, low), at(bx + bw * (0.39 + i * 0.13), 0.04, low), at(bx + bw * (0.39 + i * 0.13), 0.08, low), at(bx + bw * (0.3 + i * 0.13), 0.08, low)], colour));
   // Review: how full it is, and the shelf of merged work.
   const full = scene.inReview >= scene.reviewSpots;
   plate(c, at(L.reviewX + 0.5, 0, wall - 22), `REVIEW ${scene.inReview}/${scene.reviewSpots}`, 0.5, { fill: full ? C.bad : C.paper, ink: full ? C.paper : C.ink });

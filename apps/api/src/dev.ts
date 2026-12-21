@@ -11,6 +11,9 @@ export class SimulatedLauncher implements Launcher {
   private active = new Map<string, NodeJS.Timeout[]>();
   factory?: Factory;
 
+  /** The made-up share of the subscription's budget that is left. */
+  private left = 74;
+
   async launch(goal: Goal): Promise<void> {
     const timers: NodeJS.Timeout[] = [];
     this.active.set(goal.id, timers);
@@ -42,6 +45,10 @@ export class SimulatedLauncher implements Launcher {
           ["assistant.message", "I've made the change in `src/example.ts`:\n\n- a **Download CSV** button on the order list\n- the export uses the filters on screen\n\nThe tests pass. One question: should the export include *archived* orders too?"],
           ["runner.push", `Pushed ${goal.branch} (simulated)`],
         ];
+    // What a real session reports about its model calls and the subscription, made up here.
+    this.left = Math.max(3, this.left - 1.3);
+    steps.splice(2, 0, ["assistant.usage", "", { inputTokens: 38_000, outputTokens: 2_400, cost: 1 }], ["session.quota", "", { unit: "requests", remainingPercent: this.left, available: Math.round(this.left * 15), entitled: 1500, resetAt: Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1) }]);
+    steps.splice(-1, 0, ["assistant.usage", "", { inputTokens: 61_000, outputTokens: 5_100, cost: 1 }]);
     steps.forEach(([type, text, data], i) => {
       timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {}), (i + 1) * 1200));
     });

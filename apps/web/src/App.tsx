@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
+import { FINAL_STATUSES, type Budget, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
 import { Chat } from "./Chat.tsx";
-import { STATUS, age, safeLink } from "./format.ts";
+import { STATUS, age, budgetText, safeLink } from "./format.ts";
 import { FactoryView } from "./FactoryView.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { ModelCards, ModelChip } from "./Model.tsx";
@@ -56,6 +56,21 @@ function Logo() {
 }
 
 /** A count against its limit, with one segment per place when the limit is small enough to draw. */
+/** What the Copilot subscription has left, once a session has reported it. The whole sentence is in the tooltip. */
+function BudgetMeter({ budget }: { budget?: Budget }) {
+  const text = budgetText(budget);
+  if (!budget || !text) return null;
+  const left = budget.remainingPercent;
+  const title = `${text}. Reported by a session ${age(budget.at, Date.now())} ago.`;
+  if (left === undefined) return <span className="meter" title={title}><span><strong>{budget.unlimited ? "Unlimited" : budget.available?.toLocaleString("en")}</strong> budget{budget.unlimited ? "" : " left"}</span></span>;
+  return (
+    <span className="meter" title={title}>
+      <span className="meter-level" aria-hidden="true"><i className={left < 10 ? "bad" : left < 25 ? "warn" : "ok"} style={{ width: `${Math.max(4, Math.min(100, left))}%` }} /></span>
+      <span><strong>{Math.round(left)}%</strong> budget left</span>
+    </span>
+  );
+}
+
 function Meter({ value, max, label, tone, title }: { value?: number; max?: number; label: string; tone: "run" | "ok"; title: string }) {
   return (
     <span className="meter" title={title}>
@@ -202,6 +217,7 @@ export function App() {
         <div className="top-right">
           <Meter value={status?.running} max={status?.maxConcurrent} label="sessions" tone="run" title="Sessions running, out of the most that run at once" />
           <Meter value={status?.openPullRequests} max={status?.maxOpenPullRequests} label="in review" tone="ok" title="Draft pull requests waiting for review. At the limit, no new session starts." />
+          <BudgetMeter budget={status?.budget} />
           <span className={live ? "live on" : "live"} role="status"><i aria-hidden="true" />{live ? "Live" : "Reconnecting"}</span>
           {status?.paused ? (
             <button onClick={() => act(() => resumeFactory().then(setStatus))}>Resume</button>

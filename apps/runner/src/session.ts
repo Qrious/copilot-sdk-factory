@@ -1,3 +1,4 @@
+import { budgetFrom } from "@cf/shared/usage";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
@@ -52,6 +53,8 @@ export function permissionHandler(policy: Policy, broker: Broker): PermissionHan
   };
 }
 
+let lastQuota = "";
+
 /** Turns the SDK's event stream into the few lines the board shows. Everything else stays in the pod's log. */
 function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
   switch (event.type) {
@@ -79,6 +82,18 @@ function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
       // metrics use, so the event stays small.
       const { model, inputTokens, outputTokens, cacheReadTokens, reasoningTokens, cost, duration } = event.data;
       broker.event(event.type, "", { model, inputTokens, outputTokens, cacheReadTokens, reasoningTokens, cost, duration });
+      break;
+    }
+    case "session.quota_observation": {
+      // What the subscription has left, for the board. Only the amounts go on: nothing about the account.
+      const budget = budgetFrom(event.data.observation as unknown as Record<string, unknown>, new Date().toISOString());
+      if (budget) {
+        const { at: _at, ...amounts } = budget;
+        // It comes with every model call; only a change is worth an event.
+        const text = JSON.stringify(amounts);
+        if (text !== lastQuota) broker.event("session.quota", "", amounts);
+        lastQuota = text;
+      }
       break;
     }
     case "session.error":

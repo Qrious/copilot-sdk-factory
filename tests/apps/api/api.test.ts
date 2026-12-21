@@ -378,3 +378,22 @@ test("a finished goal can be removed from the board and stays in the store; an u
   await assert.rejects(factory.remove(queued.id), /only a finished goal can be removed/);
   await assert.rejects(factory.remove("nope"), /No such goal/);
 });
+
+test("usage: a goal adds up what its model calls used, and the status carries the budget a session reported", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(roomy, store, new FakeLauncher(), "key", { pullRequests: new FakePullRequests(), prCheckMs: 0 });
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  const at = new Date().toISOString();
+  assert.equal((await factory.status()).budget, undefined);
+  await factory.record(goal.id, [
+    { at, type: "assistant.usage", text: "", data: { inputTokens: 40_000, outputTokens: 2_000, cost: 1 } },
+    { at, type: "assistant.usage", text: "", data: { inputTokens: 10_000, outputTokens: 500 } },
+    { at, type: "session.quota", text: "", data: { unit: "requests", remainingPercent: 72, available: 1080, entitled: 1500, account: "someone" } },
+  ]);
+  assert.deepEqual((await store.getGoal(goal.id))?.usage, { tokens: 52_500, cost: 1 });
+  assert.deepEqual((await factory.status()).budget, { at, unit: "requests", remainingPercent: 72, available: 1080, entitled: 1500 });
+  // A report with nothing readable in it leaves the last budget in place.
+  await factory.record(goal.id, [{ at, type: "session.quota", text: "", data: { remainingPercent: "all of it" } }]);
+  assert.equal((await factory.status()).budget?.remainingPercent, 72);
+});

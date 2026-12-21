@@ -70,6 +70,11 @@ button:disabled { opacity: 0.55; cursor: default; }
 .meter-bar i { width: 10px; height: 6px; border-radius: 2px; background: var(--line-strong); }
 .meter-bar i.on.run { background: var(--run); }
 .meter-bar i.on.ok { background: var(--ok); }
+.meter-level { display: inline-block; width: 36px; height: 6px; border-radius: 2px; background: var(--line-strong); overflow: hidden; }
+.meter-level i { display: block; height: 100%; }
+.meter-level i.ok { background: var(--ok); }
+.meter-level i.warn { background: var(--warn); }
+.meter-level i.bad { background: var(--bad); }
 .meter strong { color: var(--text); }
 .live { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--warn); }
 .live i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -436,6 +441,7 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .office-tag-title::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); flex: none; }
 .office-tag-title span { overflow: hidden; text-overflow: ellipsis; }
 .office-tag-meta { display: block; font-family: var(--mono); font-size: 0.68rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.office-tag-cost { display: block; font-family: var(--mono); font-size: 0.68rem; color: var(--muted); }
 .office-tag-meta { display: none; }
 .office-who:hover .office-tag-meta { display: block; }
 .office-who:focus-visible .office-tag-meta { display: block; }

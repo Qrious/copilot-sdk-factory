@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Goal } from "@cf/shared/types";
-import { STATUS } from "./format.ts";
+import { STATUS, budgetText, usageText } from "./format.ts";
 import { chairOf, headingOf, officePlan, officeRoute, officeScreen, skinOf, stepWalkers, type Walker, type OfficePlan, type Point } from "./office.ts";
 import { drawOffice, type Actor } from "./officeArt.ts";
 import { loadSprites, type Sprites } from "./officeSprites.ts";
@@ -107,12 +107,15 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   const px = (n: number) => `${n * scale}px`;
   const running = seats.filter((seat) => seat.place === "desk").length;
   const queued = seats.filter((seat) => seat.place === "bench").length + plan.queuedHidden;
+  // The subscription's budget, as a session last reported it.
+  const budget = budgetText(status?.budget);
   const summary = [
     `${plan.desks} desk${plan.desks === 1 ? "" : "s"}, ${running} in use`,
     `${plan.reviewSpots} review desk${plan.reviewSpots === 1 ? "" : "s"}, ${inReview} taken`,
     `${queued} waiting${plan.queuedHidden ? ` (${plan.queuedHidden} not in the lobby)` : ""}`,
     `${plan.merged} merged this week`,
     ...(plan.closedHidden ? [`${plan.closedHidden} more closed, on the board`] : []),
+    ...(budget ? [budget] : []),
   ].join(" · ");
   /** A box on the room around a floor point: so far left of it and above it, so wide and high. */
   const box = (x: number, y: number, left: number, up: number, w: number, h: number) => {
@@ -121,7 +124,7 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
   };
   const free = plan.desks - running;
   const spots: Array<[style: ReturnType<typeof box>, title: string]> = [
-    [box(layout.doorX + 1.6, 0, 0, 80, 110, 110), "The egress gateway: the only way out, and only to allowlisted hosts."],
+    [box(layout.doorX + 1.6, 0, 0, 100, 105, 80), "The egress gateway: the only way out, and only to allowlisted hosts."],
     [box(layout.reviewX + 2, 0, 50, 100, 130, 110), `Draft pull requests waiting for review (${inReview} of ${plan.reviewSpots}), and the ones merged this week (${plan.merged}).`],
     [box(layout.doorX + 1, layout.corridorY, 30, 60, 60, 70), status?.paused ? "Paused: no new session starts." : held ? "No new session starts until there is room in review." : "The only gap in the glass: the way into the fenced room."],
     [box(layout.coffee.x + 1, 0.6, 45, 80, 90, 95), plan.idle.length ? `${free} free desk${free === 1 ? "" : "s"}: nothing to do.` : "The coffee corner. Every desk is busy."],
@@ -152,6 +155,7 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
                 >
                   <span className={desk ? "office-tag below" : "office-tag right"} style={desk ? { top: px(104), maxWidth: px(150) } : { top: px(34), left: px(40), maxWidth: px(150) }}>
                     <span className="office-tag-title"><span>{seat.goal.title}</span></span>
+                    {usageText(seat.goal.usage) && <span className="office-tag-cost">{usageText(seat.goal.usage)}</span>}
                     <span className="office-tag-meta">{seat.goal.repoId} · {seat.goal.model ?? defaultModel}</span>
                   </span>
                 </button>

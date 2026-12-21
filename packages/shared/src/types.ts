@@ -46,10 +46,33 @@ export interface Goal {
   sessions?: number;
   /** Why the goal failed, or what the session reported when it ended. */
   summary?: string;
+  /** What this goal's sessions have used so far, added up from their model calls. */
+  usage?: Usage;
   /** When a person took the finished goal off the board. It stays in the store, for Metrics. */
   removedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Model usage: tokens in and out, and the cost the model calls reported (premium requests or credits, as the subscription counts them). */
+export interface Usage {
+  tokens: number;
+  /** Absent until a call reports one. */
+  cost?: number;
+}
+
+/** What the Copilot subscription has left, as a session last reported it. */
+export interface Budget {
+  /** When a session reported it. */
+  at: string;
+  unit?: "ai_credits" | "requests" | "tokens";
+  unlimited?: boolean;
+  /** The share of the budget that is left, 0 to 100. */
+  remainingPercent?: number;
+  available?: number;
+  entitled?: number;
+  /** When the budget starts again, in epoch milliseconds. */
+  resetAt?: number;
 }
 
 /** One thing that happened in a session, as the UI shows it. */
@@ -157,6 +180,8 @@ export interface FactoryStatus extends FactoryState {
   /** Follow-up sessions across all goals: replies a person had to give. A dark factory drives this to zero. */
   followUps: number;
   maxFollowUps: number;
+  /** The subscription's budget, once a session has reported one since the API started. */
+  budget?: Budget;
 }
 
 /** An instruction a person saved from the board; every later session in the repository gets it. */
