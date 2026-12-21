@@ -1,12 +1,11 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import {
-  countLines, coverageFindings, guardFindings, needsSecond, parseJsonAnswer, parseNameStatus, unjustifiedDeletions, verdictProblems,
+  countLines, coverageFindings, guardFindings, needsSecond, parseJsonAnswer, parseNameStatus, protectedPath, unjustifiedDeletions, verdictProblems,
   type Assignment, type ReviewFacts, type ReviewReport, type Verdict,
 } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { git } from "./git.ts";
-import { protectedPath } from "./permissions.ts";
 import { prepareReview } from "./workspace.ts";
 
 /**
@@ -141,7 +140,8 @@ export async function runReview(assignment: Assignment, broker: Broker, cloneUrl
   const facts: ReviewFacts = { head, files, lines, guards: guardFindings(files, patch) };
   if (files.length === 0) return { facts, verdicts: [], checks: [], problem: `${assignment.branch} has no change against ${assignment.defaultBranch} to review` };
   // A change to what only a person may change does not pass on a reviewer's word.
-  const guarded = files.map((file) => ({ file, why: protectedPath(file.path) })).find((item) => item.why);
+  // Both ends of a rename count: moving a protected file away changes it too.
+  const guarded = files.flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ file: { path }, why: protectedPath(path) })).find((item) => item.why);
   if (guarded) return { facts: { ...facts, hold: `the change touches ${guarded.file.path}: ${guarded.why}` }, verdicts: [], checks: [] };
 
   const packet = `${workRoot}/review`;

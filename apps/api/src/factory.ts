@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, REVIEW_RULE, branchName, branchPatternProblem, findRepo, htmlToText, judge, log, offeredModels, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
-  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, REVIEW_RULE, branchName, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -13,7 +13,8 @@ export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: Sess
 
 /** Asks Azure DevOps (through the broker) what became of a pull request. */
 export interface PullRequestWatcher {
-  state(goal: Goal): Promise<PullRequestState>;
+  /** What became of the goal's pull request and, when known, the commit its source branch is at. */
+  state(goal: Goal): Promise<PullRequestState | { state: PullRequestState; head?: string }>;
 }
 
 /** How long a pod may be gone before a goal that never reported is called failed. */
@@ -65,7 +66,7 @@ function cleanReport(input: unknown): ReviewReport {
     .map((item) => ({ class: text(item.class, 40), text: text(item.text, 500) }));
   const files = (Array.isArray(facts.files) ? facts.files : []).slice(0, 2000)
     .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
-    .map((item) => ({ path: text(item.path, 400), status: text(item.status, 2), test: item.test === true }));
+    .map((item) => ({ path: text(item.path, 400), status: text(item.status, 2), test: item.test === true, ...(text(item.from, 400) ? { from: text(item.from, 400) } : {}) }));
   const hold = text(facts.hold, 300);
   const problem = text(body.problem, 500);
   return {
@@ -74,6 +75,12 @@ function cleanReport(input: unknown): ReviewReport {
     checks: pairs(body.checks),
     ...(problem ? { problem } : {}),
   };
+}
+
+/** Why a report with one verdict needs a second, when it does. The pod's verdict has been through no check yet, so it is read with care. */
+function secondNeeded(report: ReviewReport, policy: FactoryConfig["review"]): string | undefined {
+  const first = report.verdicts[0] as Partial<Verdict> | undefined;
+  return needsSecond(report.facts, policy, { functional_impact: { present: first?.functional_impact?.present === true } } as Verdict);
 }
 
 /** How often one pull request is looked up. */
@@ -352,6 +359,8 @@ export class Factory {
     const base = {
       id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId,
       workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}),
+      // Only the session that is running now is served by the broker.
+      ...(goal.status === "running" && goal.sessions !== undefined ? { session: goal.sessions } : {}),
     };
     const reviewed = reviewOn(this.config, findRepo(this.config, goal.repoId));
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
@@ -414,12 +423,35 @@ export class Factory {
     return instruction;
   }
 
-  /** The session's own report, relayed by the broker. Only a running goal can be finished. */
-  async finish(goalId: string, input: unknown): Promise<Goal> {
+  /**
+   * Whether `session` is the goal's session that runs now. A token is for one
+   * session: an earlier session's token, still inside its lifetime, must not
+   * report for a later one.
+   */
+  private sameSession(goal: Goal, session: number | undefined): void {
+    if (session !== undefined && session !== goal.sessions) throw new HttpError(409, "This is not the goal's current session; its report is not taken");
+  }
+
+  /** Events from a session pod, relayed by the broker: taken from the goal's latest session only. */
+  async recordFrom(goalId: string, session: number, events: NewSessionEvent[]): Promise<void> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    this.sameSession(goal, session);
+    await this.record(goalId, events);
+  }
+
+  /**
+   * The session's own report, relayed by the broker. Only a running goal can
+   * be finished, and only by the session that runs (the broker passes its
+   * number; a simulated session has none).
+   */
+  async finish(goalId: string, input: unknown, session?: number): Promise<Goal> {
     const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}, not running`);
+    this.sameSession(goal, session);
+    if (isReview(goal)) throw new HttpError(409, "A review is running for this goal; it ends with a review, not a result");
     const summary = typeof body.summary === "string" ? body.summary.slice(0, 4000) : "";
     const prUrl = typeof body.prUrl === "string" ? body.prUrl : undefined;
     const prId = Number.isInteger(body.prId) ? (body.prId as number) : undefined;
@@ -471,11 +503,23 @@ export class Factory {
    * and judged here, on the control side. The answer is the comment for the
    * pull request, which the broker posts.
    */
-  async finishReview(goalId: string, input: unknown): Promise<{ goal: Goal; comment: string }> {
+  async finishReview(goalId: string, input: unknown, session?: number, verified?: VerifiedChange): Promise<{ goal: Goal; comment: string }> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "running" || !isReview(goal)) throw new HttpError(409, `Goal is ${goal.status}${goal.stage === "review" ? "" : `, in ${goal.stage}`}; no review is running for it`);
+    this.sameSession(goal, session);
     const report = cleanReport(input);
+    // What the pod says about the change is checked against what the broker
+    // found in Azure DevOps. A report that disagrees is held, whatever it says.
+    if (verified) {
+      const mismatch = reportMismatch(report.facts, verified);
+      const guarded = (verified.files ?? []).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
+      if (mismatch) report.facts.hold = mismatch;
+      else if (guarded) report.facts.hold ??= `the change touches ${guarded.path}: ${guarded.why}`;
+    }
+    // Whether one reviewer is enough is decided here too, not only in the pod.
+    const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, this.config.review) : undefined;
+    if (second) report.facts.hold = `the change needs a second reviewer (${second}) and one answered`;
     const prior = goal.review?.findings ?? [];
     const round = (goal.review?.round ?? 0) + 1;
     const unusable = report.verdicts.flatMap((v) => verdictProblems(v, report.facts.files.map((f) => f.path), prior.map((f) => f.id)));
@@ -566,7 +610,10 @@ export class Factory {
       const auto = reviewing || isFix(queued);
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
-      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp, ...(reviewing ? { review: true } : {}) }, this.signingKey);
+      // The token is for this one session: the number is checked on what it sends.
+      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}) }, this.signingKey);
+      // Running before the pod exists, so that the previous session's token stops counting now.
+      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}) });
       try {
         const repo = findRepo(this.config, goal.repoId);
         // A reviewer only reads: it starts no product and needs no Docker engine.
@@ -575,7 +622,6 @@ export class Factory {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}) });
       await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.started", text: reviewing ? "Review session pod started" : isFix(goal) ? "Session pod started, answering the review" : "Session pod started" }]);
       running += 1;
     }
@@ -592,13 +638,23 @@ export class Factory {
       if (last !== undefined && now - last < this.prCheckMs) continue;
       this.prCheckedAt.set(goal.id, now);
       let state: PullRequestState;
+      let head: string | undefined;
       try {
-        state = await this.pullRequests.state(goal);
+        const seen = await this.pullRequests.state(goal);
+        ({ state, head } = typeof seen === "string" ? { state: seen, head: undefined } : seen);
       } catch (error) {
         log("pull request lookup failed", { goalId: goal.id, error: error instanceof Error ? error.message : String(error) });
         continue;
       }
-      if (state === "active") continue;
+      if (state === "active") {
+        // A pass is for one commit. When the pull request has moved on, it no longer says anything.
+        if (goal.review?.state === "passed" && goal.review.head && head && head !== goal.review.head) {
+          const reason = `the pull request changed after the review passed (it is at ${head.slice(0, 10)}, the review looked at ${goal.review.head.slice(0, 10)})`;
+          await this.update(goal.id, { review: { ...goal.review, state: "held", reason } });
+          await this.record(goal.id, [{ at: new Date().toISOString(), type: "review.held", text: `Review held for you: ${reason}` }]);
+        }
+        continue;
+      }
       const status = state === "completed" ? "merged" : "abandoned";
       await this.update(goal.id, { status });
       await this.record(goal.id, [{ at: new Date().toISOString(), type: `factory.${status}`, text: state === "completed" ? "The pull request was merged" : "The pull request was abandoned" }]);

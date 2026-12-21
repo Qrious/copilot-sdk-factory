@@ -125,6 +125,7 @@ test("a review session reads and changes nothing", () => {
 });
 
 test("the paths only a person changes include the review's own rules", () => {
-  for (const path of ["AGENTS.md", "REVIEW.md", ".github/workflows/ci.yml", "azure-pipelines.yml", "openspec/specs/orders/spec.md", ".github/skills/x/SKILL.md"]) assert.ok(protectedPath(path), path);
-  for (const path of ["src/export.ts", "docs/REVIEW.md", "README.md"]) assert.equal(protectedPath(path), undefined, path);
+  // An agent reads AGENTS.md and CLAUDE.md in any folder, so they are protected in any folder.
+  for (const path of ["AGENTS.md", "REVIEW.md", "src/orders/AGENTS.md", "apps/web/CLAUDE.md", ".github/workflows/ci.yml", "azure-pipelines.yml", "openspec/specs/orders/spec.md", ".github/skills/x/SKILL.md"]) assert.ok(protectedPath(path), path);
+  for (const path of ["src/export.ts", "docs/REVIEW.md", "README.md", "docs/MY-AGENTS.md"]) assert.equal(protectedPath(path), undefined, path);
 });

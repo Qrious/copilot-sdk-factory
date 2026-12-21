@@ -32,7 +32,7 @@ azureDevOps:
 
 let broker: Server;
 let base = "";
-const token = (repoId = "orders-api") => signSessionToken({ goalId: "g1", repoId, exp: Math.floor(Date.now() / 1000) + 60 }, "key");
+const token = (repoId = "orders-api") => signSessionToken({ goalId: "g1", repoId, session: 1, exp: Math.floor(Date.now() / 1000) + 60 }, "key");
 const asSession = (t = token()) => ["-c", `http.extraHeader=Authorization: Bearer ${t}`];
 
 before(async () => {

@@ -53,6 +53,20 @@ export interface ChangedFile {
   /** A (added), M (modified), D (deleted), R (renamed) and so on, as git names them. */
   status: string;
   test: boolean;
+  /** Where a renamed or copied file was before. */
+  from?: string;
+}
+
+/**
+ * What the control side found out about the change itself, from Azure DevOps
+ * and without the pod: where the branch is, and which files it changes. A
+ * review counts only for a report that agrees with it.
+ */
+export interface VerifiedChange {
+  head?: string;
+  files?: string[];
+  /** Why it could not be found out. */
+  problem?: string;
 }
 
 /** What the runner established about the change before a reviewer started. */
@@ -111,7 +125,7 @@ export function isTestPath(path: string): boolean {
   return TEST_PATH.test(path) || TEST_CONFIG.test(path);
 }
 
-/** The changed files from `git diff --name-status -M`. A rename counts under its new name. */
+/** The changed files from `git diff --name-status -M`. A rename counts under its new name, and keeps the old one in `from`. */
 export function parseNameStatus(text: string): ChangedFile[] {
   const files: ChangedFile[] = [];
   for (const line of text.split("\n")) {
@@ -119,7 +133,8 @@ export function parseNameStatus(text: string): ChangedFile[] {
     const status = parts[0]?.trim() ?? "";
     const path = parts.at(-1)?.trim() ?? "";
     if (!status || parts.length < 2 || !path) continue;
-    files.push({ path, status: status[0]!, test: isTestPath(path) });
+    const from = parts.length > 2 ? parts[1]!.trim() : "";
+    files.push({ path, status: status[0]!, test: isTestPath(path), ...(from && from !== path ? { from } : {}) });
   }
   return files;
 }
@@ -265,6 +280,23 @@ export function needsSecond(facts: ReviewFacts, policy: ReviewPolicy, first: Ver
   return undefined;
 }
 
+/**
+ * Why a review session's report cannot be relied on, when what it says about
+ * the change differs from what the control side found: another commit, or a
+ * changed file the review did not cover. Listing more files than Azure DevOps
+ * does is no problem (git and Azure DevOps do not always agree on what is a
+ * rename); leaving one out is.
+ */
+export function reportMismatch(facts: ReviewFacts, verified: VerifiedChange): string | undefined {
+  const short = (sha: string) => sha.slice(0, 10) || "no commit";
+  if (verified.problem || !verified.head || !verified.files) return `the change could not be checked outside the review session (${verified.problem ?? "nothing came back"})`;
+  if (verified.head !== facts.head) return `the branch is at ${short(verified.head)}, and the review looked at ${short(facts.head)}`;
+  const covered = new Set(facts.files.flatMap((file) => (file.from ? [file.path, file.from] : [file.path])));
+  const missed = verified.files.filter((path) => !covered.has(path));
+  if (missed.length > 0) return `the review did not cover ${missed[0]}${missed.length > 1 ? ` and ${missed.length - 1} more` : ""}, which the change touches`;
+  return undefined;
+}
+
 export interface Judgement {
   state: "passed" | "changes_requested" | "held";
   reason: string;
@@ -330,17 +362,26 @@ export function findingLabel(kind: string): string {
 }
 
 /** The round's outcome as a comment on the pull request. Markdown, with the findings as the reviewer wrote them. */
+/**
+ * Text from a reviewer or an author as plain text in a Markdown comment: one
+ * line, with nothing in it that Markdown would turn into a link, an image, a
+ * mention or markup.
+ */
+export function plainMarkdown(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replace(/[\\`*_{}[\]()#+!|<>@~]/g, "\\$&").replace(/:\/\//g, ":\\//");
+}
+
 export function reviewComment(review: Review): string {
   const title = review.state === "passed" ? "passed" : review.state === "held" ? "held for a person" : "changes requested";
   const lines = [`**Factory review, round ${review.round}: ${title}**`, ""];
-  if (review.reason) lines.push(`${review.reason[0]!.toUpperCase()}${review.reason.slice(1)}.`, "");
-  if (review.summary) lines.push(review.summary, "");
+  if (review.reason) lines.push(`${plainMarkdown(`${review.reason[0]!.toUpperCase()}${review.reason.slice(1)}`)}.`, "");
+  if (review.summary) lines.push(plainMarkdown(review.summary), "");
   for (const finding of review.findings) {
-    lines.push(`- \`${finding.id}\` ${findingLabel(finding.class)}: ${finding.text}`);
+    lines.push(`- \`${finding.id.replace(/[^a-z0-9-]/gi, "")}\` ${plainMarkdown(findingLabel(finding.class))}: ${plainMarkdown(finding.text)}`);
     const last = finding.answers.at(-1);
-    if (last?.kind === "disagree") lines.push(`  - The author disagrees: ${last.reason || "no reason given"}`);
+    if (last?.kind === "disagree") lines.push(`  - The author disagrees: ${plainMarkdown(last.reason) || "no reason given"}`);
   }
   if (review.findings.length > 0) lines.push("");
-  lines.push(`This is a review by a separate AI session, of commit ${(review.head ?? "").slice(0, 10) || "unknown"}, against rule version ${review.ruleVersion ?? "unknown"}. It is a comment, not an approval: a person reviews and completes the pull request.`);
+  lines.push(`This is a review by a separate AI session, of commit ${(review.head ?? "").replace(/[^0-9a-f]/gi, "").slice(0, 10) || "unknown"}, against rule version ${review.ruleVersion ?? "unknown"}. It is a comment, not an approval: a person reviews and completes the pull request.`);
   return lines.join("\n").slice(0, 3900);
 }

@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -177,11 +177,27 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (match[2] === "/events" && req.method === "POST") {
       const body = (await readJson(req)) as { events?: unknown };
       if (!Array.isArray(body?.events)) throw new HttpError(400, "events must be a list");
-      await factory.record(goalId, body.events.slice(0, 200).map(cleanEvent));
+      const events = body.events.slice(0, 200).map(cleanEvent);
+      // The broker's own notes about a goal carry no session; a pod's events carry the number from its token.
+      if ((body as { session?: unknown }).session === undefined) await factory.record(goalId, events);
+      else await factory.recordFrom(goalId, Number((body as { session?: unknown }).session), events);
       return sendJson(res, 200, { ok: true });
     }
-    if (match[2] === "/result" && req.method === "POST") return sendJson(res, 200, { goal: await factory.finish(goalId, await readJson(req)) });
-    if (match[2] === "/review" && req.method === "POST") return sendJson(res, 200, await factory.finishReview(goalId, await readJson(req)));
+    // The broker says which session a report is from (from its token) and, for a review, what it found out about the change itself.
+    if (match[2] === "/result" && req.method === "POST") {
+      const body = (await readJson(req)) as { session?: unknown } | undefined;
+      return sendJson(res, 200, { goal: await factory.finish(goalId, body, Number(body?.session)) });
+    }
+    if (match[2] === "/review" && req.method === "POST") {
+      const body = (await readJson(req)) as { session?: unknown; verified?: unknown } | undefined;
+      const seen = (typeof body?.verified === "object" && body.verified !== null ? body.verified : { problem: "the broker sent nothing" }) as Record<string, unknown>;
+      const verified: VerifiedChange = {
+        ...(typeof seen.head === "string" ? { head: seen.head.slice(0, 64) } : {}),
+        ...(Array.isArray(seen.files) ? { files: seen.files.filter((path): path is string => typeof path === "string").slice(0, 5000) } : {}),
+        ...(typeof seen.problem === "string" ? { problem: seen.problem.slice(0, 300) } : {}),
+      };
+      return sendJson(res, 200, await factory.finishReview(goalId, body, Number(body?.session), verified));
+    }
     throw new HttpError(405, "Method not allowed");
   }
   return createServer((req, res) => void handle(req, res).catch((error) => sendError(res, error)));

@@ -46,7 +46,7 @@ before(async () => {
     if (req.url === "/internal/catalog/orders-api") return void res.end(JSON.stringify({ skills: [skill], mcpServers: [server] }));
     if (req.url?.startsWith("/internal/catalog/")) return void res.end(JSON.stringify({ skills: [], mcpServers: [] }));
     if (req.url?.startsWith("/internal/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
-    res.end(JSON.stringify({ id: "g1", title: "T", description: "D", tier: "routine", repoId: "orders-api", branch: "factory/g1" }));
+    res.end(JSON.stringify({ id: "g1", title: "T", description: "D", tier: "routine", repoId: "orders-api", branch: "factory/g1", session: 1 }));
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   broker = brokerServer({
@@ -63,7 +63,7 @@ after(() => {
   broker.close();
 });
 
-const token = (repoId: string) => signSessionToken({ goalId: "g1", repoId, exp: Math.floor(Date.now() / 1000) + 60 }, "key");
+const token = (repoId: string) => signSessionToken({ goalId: "g1", repoId, session: 1, exp: Math.floor(Date.now() / 1000) + 60 }, "key");
 
 test("mcp: a session's catalog has broker paths, never a server's address or headers", () => {
   const catalog = sessionCatalog({ skills: [skill], mcpServers: [server, { ...server, id: "m2", name: "local", transport: "stdio", command: "npx", args: ["-y", "x"], env: { A: "b" }, tools: [] }] });

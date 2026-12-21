@@ -31,6 +31,7 @@ let api: Server;
 let broker: Server;
 let base = "";
 const results: unknown[] = [];
+const events: unknown[] = [];
 let failPullRequest = false;
 
 before(async () => {
@@ -41,8 +42,10 @@ before(async () => {
     req.on("end", () => {
       if (req.headers.authorization !== "Bearer internal") return void res.writeHead(401).end();
       if (req.url?.endsWith("/result")) results.push(JSON.parse(Buffer.concat(chunks).toString()));
+      if (req.url?.endsWith("/events")) events.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", tier: "exploration", repoId: "orders-api", branch: "factory/g1-add-csv-export" }));
+      // The goal's first session is the one that runs.
+      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", tier: "exploration", repoId: "orders-api", branch: "factory/g1-add-csv-export", session: 1 }));
     });
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
@@ -54,7 +57,7 @@ before(async () => {
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
     tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
-    pullRequestState: async (_org, repo, _pat, id) => (repo.id === "orders-api" && id === 7 ? "completed" : "active"),
+    pullRequestState: async (_org, repo, _pat, id) => ({ state: repo.id === "orders-api" && id === 7 ? "completed" as const : "active" as const, head: "abc123" }),
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
@@ -65,7 +68,7 @@ after(() => {
   broker.close();
 });
 
-const token = (repoId = "orders-api", ttl = 60) => signSessionToken({ goalId: "g1", repoId, exp: Math.floor(Date.now() / 1000) + ttl }, "key");
+const token = (repoId = "orders-api", ttl = 60) => signSessionToken({ goalId: "g1", repoId, session: 1, exp: Math.floor(Date.now() / 1000) + ttl }, "key");
 const auth = (t = token()) => ({ authorization: `Bearer ${t}` });
 
 test("a session needs a valid, unexpired token", async () => {
@@ -119,7 +122,7 @@ test("only the API, with the internal key, can ask what became of a pull request
   assert.equal((await fetch(url, { headers: auth() })).status, 401);
   const reply = await fetch(url, { headers: { authorization: "Bearer internal" } });
   assert.equal(reply.status, 200);
-  assert.deepEqual(await reply.json(), { state: "completed" });
+  assert.deepEqual(await reply.json(), { state: "completed", head: "abc123" }, "with the commit the pull request is at");
   assert.equal((await fetch(`${base}/internal/pull-requests/nope/7`, { headers: { authorization: "Bearer internal" } })).status, 404);
 });
 
@@ -129,4 +132,25 @@ test("only the API, with the internal key, can list tickets", async () => {
   const reply = await fetch(`${base}/internal/tickets`, { headers: { authorization: "Bearer internal" } });
   assert.equal(reply.status, 200);
   assert.equal(((await reply.json()) as { tickets: unknown[] }).tickets.length, 1);
+});
+
+test("a token is for one session: an earlier session's token gets no assignment, no push and no result", async () => {
+  // Signed for the goal's session 0, still inside its lifetime; session 1 is the one that runs.
+  const old = { authorization: `Bearer ${signSessionToken({ goalId: "g1", repoId: "orders-api", session: 0, exp: Math.floor(Date.now() / 1000) + 60 }, "key")}`, "content-type": "application/json" };
+  const before = results.length;
+  assert.equal((await fetch(`${base}/session`, { headers: old })).status, 403);
+  assert.equal((await fetch(`${base}/session/copilot-token`, { headers: old })).status, 403);
+  assert.equal((await fetch(`${base}/git/orders-api/info/refs?service=git-receive-pack`, { headers: old })).status, 403);
+  const reply = await fetch(`${base}/session/result`, { method: "POST", headers: old, body: JSON.stringify({ outcome: "pushed", summary: "late" }) });
+  assert.equal(reply.status, 403);
+  assert.match(((await reply.json()) as { error: string }).error, /session has ended/);
+  assert.equal(results.length, before, "nothing reached the API, and no pull request was opened");
+});
+
+test("what a session sends is passed on with its session number, and without its tokens", async () => {
+  const own = token();
+  await fetch(`${base}/session/events`, { method: "POST", headers: auth(), body: JSON.stringify({ events: [{ type: "assistant.message", text: `my token is ${own}`, data: { nested: [`Bearer ${own}`, "not-a-real-token"] } }] }) });
+  assert.deepEqual(events.at(-1), { events: [{ type: "assistant.message", text: "my token is [secret]", data: { nested: ["Bearer [secret]", "[secret]"] } }], session: 1 });
+  await fetch(`${base}/session/result`, { method: "POST", headers: auth(), body: JSON.stringify({ outcome: "no_changes", summary: `nothing to do (${own})` }) });
+  assert.deepEqual(results.at(-1), { outcome: "no_changes", summary: "nothing to do ([secret])", session: 1 });
 });

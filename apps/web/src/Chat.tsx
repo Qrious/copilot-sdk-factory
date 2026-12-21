@@ -81,6 +81,13 @@ function label(event: SessionEvent): { tag: string; tone: "ok" | "bad" | "muted"
   return { tag: "Factory", tone: "muted" };
 }
 
+/**
+ * No images in what an agent writes: the browser would fetch an image's address
+ * from wherever it points, which is a way out of the fence for whatever the
+ * address carries.
+ */
+const NO_IMAGES = ["img"];
+
 /** Links in what the agent writes open in a new tab, and only web addresses become links. */
 function SafeLink({ href, children }: { href?: string; children?: React.ReactNode }) {
   return href && /^https?:\/\//.test(href) ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <span>{children}</span>;
@@ -235,7 +242,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                 <div key={item.key} className="msg agent">
                   <span className="who">Copilot</span>
                   <div className="bubble markdown">
-                    <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }}>
+                    <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }} disallowedElements={NO_IMAGES}>
                       {item.text}
                     </Markdown>
                   </div>
@@ -257,7 +264,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                   {/* The session's own closing report, which it writes in Markdown like its messages. */}
                   {item.event.text && (
                     <div className="markdown">
-                      <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }}>
+                      <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }} disallowedElements={NO_IMAGES}>
                         {item.event.text}
                       </Markdown>
                     </div>

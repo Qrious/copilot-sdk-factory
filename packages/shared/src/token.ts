@@ -8,6 +8,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 export interface SessionClaims {
   goalId: string;
   repoId: string;
+  /**
+   * Which of the goal's sessions this is (1 for the first). The token is good
+   * for that one session only: once it has reported, or the next one started,
+   * the broker and the API refuse it.
+   */
+  session: number;
   /** Seconds since the epoch. */
   exp: number;
   /** A review session: it may fetch its repository but not push, and it reports a review, not a result. */
@@ -31,7 +37,7 @@ export function verifySessionToken(token: string, key: string, now = Date.now())
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return undefined;
   try {
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SessionClaims;
-    if (typeof claims.goalId !== "string" || typeof claims.repoId !== "string" || typeof claims.exp !== "number") return undefined;
+    if (typeof claims.goalId !== "string" || typeof claims.repoId !== "string" || typeof claims.exp !== "number" || !Number.isInteger(claims.session)) return undefined;
     if (claims.exp * 1000 <= now) return undefined;
     return claims;
   } catch {

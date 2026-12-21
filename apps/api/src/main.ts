@@ -53,7 +53,9 @@ const internalPort = Number(process.env.INTERNAL_PORT ?? 8081);
 const catalogStore: CatalogStore = dev ? new MemoryCatalogStore() : new PgCatalogStore(requireEnv("DATABASE_URL"));
 await catalogStore.init();
 const catalog = new Catalog(config, catalogStore);
-publicServer({ config, store, factory, tickets, catalog, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
+// The board has no login. On a person's own machine it listens on loopback only; in the cluster the pod's port is reached through a port-forward bound to loopback (bootstrap/open.sh).
+const bind = process.env.BIND ?? (dev ? "127.0.0.1" : undefined);
+publicServer({ config, store, factory, tickets, catalog, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, bind, () => log("web app and API listening", { port, dev }));
 internalServer(factory, store, internalKey, catalog).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
 
 setInterval(() => void factory.tick().catch((error) => log("tick failed", { error: String(error) })), 5000);

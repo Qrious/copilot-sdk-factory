@@ -179,6 +179,8 @@ export interface SessionResult {
 /** What the API tells the broker about a goal when a session asks for its assignment. */
 export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
   followUp?: FollowUp;
+  /** The number of the session that is running for the goal now, when one is. A token for another session is refused. */
+  session?: number;
   /** Review is on for this goal's repository. */
   reviewed?: boolean;
   fix?: Assignment["fix"];

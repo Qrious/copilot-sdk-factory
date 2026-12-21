@@ -19,6 +19,7 @@ let base = "";
 const reviews: unknown[] = [];
 const comments: Array<{ id: number; content: string; open: boolean }> = [];
 let failComment = false;
+let failChange = false;
 let state = "changes_requested";
 const events: unknown[] = [];
 
@@ -39,7 +40,7 @@ before(async () => {
       if (req.url?.includes("/catalog/")) return void res.end(JSON.stringify({ skills: [{ id: "s", name: "a-skill", description: "d", body: "b", enabled: true, repos: "all" }], mcpServers: [] }));
       res.end(JSON.stringify({
         id: "g1", title: "Add CSV export", description: "Details", tier: "routine", repoId: "orders-api", branch: "factory/g1-add-csv-export", model: "claude-sonnet-4.5",
-        reviewed: true, review: { round: 1, findings: [], authorSummary: "Added it." },
+        reviewed: true, review: { round: 1, findings: [], authorSummary: "Added it." }, session: 1,
       }));
     });
   });
@@ -47,6 +48,10 @@ before(async () => {
   broker = brokerServer({
     config, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token",
     apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
+    change: async (_org, _repo, _pat, branch) => {
+      if (failChange) throw new Error("Azure DevOps did not return the branch");
+      return { head: "0123456789abcdef", files: [`seen-on/${branch}`] };
+    },
     comment: async (_org, _repo, _pat, id, content, open) => {
       if (failComment) throw new Error("Azure DevOps did not add the comment");
       comments.push({ id, content, open });
@@ -61,7 +66,7 @@ after(() => {
   broker.close();
 });
 
-const token = (review: boolean) => signSessionToken({ goalId: "g1", repoId: "orders-api", exp: Math.floor(Date.now() / 1000) + 60, ...(review ? { review: true } : {}) }, "key");
+const token = (review: boolean) => signSessionToken({ goalId: "g1", repoId: "orders-api", session: 1, exp: Math.floor(Date.now() / 1000) + 60, ...(review ? { review: true } : {}) }, "key");
 const auth = (review = true) => ({ authorization: `Bearer ${token(review)}`, "content-type": "application/json" });
 
 test("a review session cannot push, report a result or reach an MCP server", async () => {
@@ -91,7 +96,12 @@ test("a review session's assignment has the rule and the review's own model, and
 test("a review's outcome is posted on the pull request: open while something is left to do, closed when it passed", async () => {
   const sent = await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [] }) });
   assert.deepEqual(await sent.json(), { ok: true, state: "changes_requested", reason: "1 finding for the author" });
-  assert.deepEqual(reviews.at(-1), { verdicts: [] });
+  // The report goes on with the session's number and with what the broker itself found the change to be.
+  assert.deepEqual(reviews.at(-1), { verdicts: [], session: 1, verified: { head: "0123456789abcdef", files: ["seen-on/factory/g1-add-csv-export"] } });
+  failChange = true;
+  await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [], problem: `leaked ${token(true)}` }) });
+  assert.deepEqual(reviews.at(-1), { verdicts: [], problem: "leaked [secret]", session: 1, verified: { problem: "Azure DevOps did not return the branch" } }, "a lookup that fails is said, for the API to hold the review");
+  failChange = false;
   assert.deepEqual(comments.at(-1), { id: 7, content: "**Factory review, round 1**", open: true });
   state = "passed";
   await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: "{}" });

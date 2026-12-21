@@ -48,14 +48,17 @@ test("config: rejects a duplicate repo id and a bad organization", () => {
 
 test("session token: round trip, tampering, expiry, wrong key", () => {
   const exp = Math.floor(Date.now() / 1000) + 60;
-  const token = signSessionToken({ goalId: "g1", repoId: "orders-api", exp }, "key");
-  assert.deepEqual(verifySessionToken(token, "key"), { goalId: "g1", repoId: "orders-api", exp });
+  const token = signSessionToken({ goalId: "g1", repoId: "orders-api", session: 1, exp }, "key");
+  assert.deepEqual(verifySessionToken(token, "key"), { goalId: "g1", repoId: "orders-api", session: 1, exp });
   assert.equal(verifySessionToken(token, "other"), undefined);
   const [payload, signature] = token.split(".");
   const forged = Buffer.from(JSON.stringify({ goalId: "g1", repoId: "other-repo", exp })).toString("base64url");
   assert.equal(verifySessionToken(`${forged}.${signature}`, "key"), undefined);
   assert.equal(verifySessionToken(`${payload}.${signature}`, "key", (exp + 1) * 1000), undefined);
   assert.equal(verifySessionToken("garbage", "key"), undefined);
+  // A token says which of the goal's sessions it is for; one that does not is no token.
+  const unbound = signSessionToken({ goalId: "g1", repoId: "orders-api", exp } as Parameters<typeof signSessionToken>[0], "key");
+  assert.equal(verifySessionToken(unbound, "key"), undefined);
 });
 
 test("config: organization name, packages URL and feeds", () => {

@@ -77,6 +77,8 @@ async function call<T>(doFetch: Fetch, url: string, pat: string, body?: unknown)
     headers: { authorization: basicAuthHeader(pat), accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
+    // The request carries the PAT: it goes where it was sent and nowhere a redirect points.
+    redirect: "error",
   });
   const text = await response.text();
   if (response.status === 203 || response.status === 401) throw new Error("Azure DevOps rejected the access token (expired, revoked, or missing the Work Items read scope)");

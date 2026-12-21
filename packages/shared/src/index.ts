@@ -6,5 +6,6 @@ export * from "./metrics.ts";
 export * from "./html.ts";
 export * from "./certificates.ts";
 export * from "./branchName.ts";
+export * from "./protected.ts";
 export * from "./review.ts";
 export * from "./reviewRule.ts";

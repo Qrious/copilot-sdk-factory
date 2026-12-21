@@ -42,8 +42,10 @@ class FakeLauncher implements Launcher {
 
 class FakePullRequests implements PullRequestWatcher {
   states = new Map<number, "active" | "completed" | "abandoned">();
+  heads = new Map<number, string>();
   async state(goal: Goal) {
-    return this.states.get(goal.prId!) ?? "active";
+    const head = this.heads.get(goal.prId!);
+    return head ? { state: this.states.get(goal.prId!) ?? "active", head } : this.states.get(goal.prId!) ?? "active";
   }
 }
 
@@ -464,7 +466,89 @@ test("review: a pushed change goes to a review session with a read-only token be
   const forReviewer = await factory.goalForSession(goal.id);
   assert.deepEqual(forReviewer.review, { round: 1, findings: [], authorSummary: "Added the export." });
   assert.equal(forReviewer.followUp, undefined);
-  await assert.rejects(factory.finish(goal.id, pushed).then(() => factory.finishReview(goal.id, {})), /no review is running/, "a result is not a review");
+  await assert.rejects(factory.finish(goal.id, pushed), /it ends with a review, not a result/, "a result does not end a review");
+  assert.equal((await store.getGoal(goal.id))?.status, "running", "and the review goes on");
+});
+
+test("review: a token is for one session, so the author's cannot report while the reviewer runs", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(reviewed, store, launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  assert.equal(verifySessionToken(launcher.launched[0]!.token, "key")?.session, 1);
+  assert.equal((await factory.goalForSession(goal.id)).session, 1);
+  await assert.rejects(factory.finish(goal.id, pushed, 2), /not the goal's current session/, "a number that is not the running session's");
+  await factory.finish(goal.id, pushed, 1);
+  assert.equal((await factory.goalForSession(goal.id)).session, undefined, "between sessions no token counts");
+  await factory.tick();
+  assert.equal(verifySessionToken(launcher.launched[1]!.token, "key")?.session, 2);
+  assert.equal((await factory.goalForSession(goal.id)).session, 2);
+  // The author's session, number 1, is over. What it still sends is refused.
+  await assert.rejects(factory.finish(goal.id, { outcome: "no_changes", summary: "late" }, 1), /not the goal's current session/);
+  await assert.rejects(factory.finishReview(goal.id, reviewReport([verdict()]), 1), /not the goal's current session/);
+  await assert.rejects(factory.recordFrom(goal.id, 1, [{ at: new Date().toISOString(), type: "assistant.message", text: "late" }]), /not the goal's current session/);
+  await factory.recordFrom(goal.id, 2, [{ at: new Date().toISOString(), type: "assistant.message", text: "the reviewer" }]);
+  assert.equal((await factory.finishReview(goal.id, reviewReport([verdict()]), 2)).goal.review?.state, "passed");
+});
+
+test("review: a report counts only when it agrees with what the broker found the change to be", async () => {
+  const reviewOnce = async (verified: Parameters<Factory["finishReview"]>[3], report: unknown = reviewReport([verdict()])) => {
+    const store = new MemoryStore();
+    const factory = new Factory(reviewed, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    await factory.finish(goal.id, pushed);
+    await factory.tick();
+    return (await factory.finishReview(goal.id, report, 2, verified)).goal.review!;
+  };
+  const same = { head: "0123456789abcdef", files: ["src/export.ts"] };
+  assert.equal((await reviewOnce(same)).state, "passed");
+  const moved = await reviewOnce({ ...same, head: "fedcba9876543210" });
+  assert.deepEqual([moved.state, moved.reason], ["held", "the branch is at fedcba9876, and the review looked at 0123456789"]);
+  const left = await reviewOnce({ ...same, files: ["src/export.ts", "src/hidden.ts"] });
+  assert.deepEqual([left.state, left.reason], ["held", "the review did not cover src/hidden.ts, which the change touches"]);
+  const unknown = await reviewOnce({ problem: "Azure DevOps did not return the branch" });
+  assert.equal(unknown.state, "held");
+  assert.match(unknown.reason ?? "", /could not be checked outside the review session/);
+  // A protected path is held from the broker's list, whatever the pod said about it.
+  const guarded = await reviewOnce(
+    { head: same.head, files: ["src/export.ts", "src/orders/AGENTS.md"] },
+    reviewReport([verdict({ hunks: [...verdict().hunks, { file: "src/orders/AGENTS.md", hunk: "*", class: "task", evidence: "asked", covered_by: [] }] })], { facts: { head: same.head, files: [{ path: "src/export.ts", status: "M", test: false }, { path: "src/orders/AGENTS.md", status: "M", test: false }], lines: 12, guards: [] } }),
+  );
+  assert.equal(guarded.state, "held");
+  assert.match(guarded.reason ?? "", /touches src\/orders\/AGENTS.md/);
+});
+
+test("review: one approving verdict is not enough for a change that needs two", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(reviewed, store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  const big = reviewReport([verdict()], { facts: { head: "0123456789abcdef", files: [{ path: "src/export.ts", status: "M", test: false }], lines: 5000, guards: [] } });
+  const review = (await factory.finishReview(goal.id, big)).goal.review!;
+  assert.deepEqual([review.state, review.reason], ["held", "the change needs a second reviewer (it changes 5000 lines (more than 400)) and one answered"]);
+});
+
+test("review: a pass is for one commit, and is held when the pull request moves on", async () => {
+  const store = new MemoryStore();
+  const prs = new FakePullRequests();
+  const factory = new Factory(reviewed, store, new FakeLauncher(), "key", { pullRequests: prs, prCheckMs: 0 });
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  await factory.finishReview(goal.id, reviewReport([verdict()]));
+  prs.heads.set(7, "0123456789abcdef");
+  await factory.tick();
+  assert.equal((await store.getGoal(goal.id))?.review?.state, "passed", "the same commit: the pass stands");
+  prs.heads.set(7, "9999999999aaaaaa");
+  await factory.tick();
+  const after = (await store.getGoal(goal.id))!;
+  assert.deepEqual([after.status, after.review?.state], ["pr_open", "held"]);
+  assert.match(after.review?.reason ?? "", /changed after the review passed \(it is at 9999999999, the review looked at 0123456789\)/);
 });
 
 test("review: findings go back to the author, its answers go to the next round, and a pass waits for a person", async () => {

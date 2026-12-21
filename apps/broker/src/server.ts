@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   HttpError, REVIEW_RULE, alongsideName, bearer, findRepo, log, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
-  type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
+  type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, getPullRequestState } from "./ado.ts";
+import { commentOnPullRequest, createDraftPullRequest, getChange, getPullRequestState } from "./ado.ts";
+import { scrub } from "./scrub.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
@@ -21,6 +22,7 @@ export interface BrokerOptions {
   openPullRequest?: typeof createDraftPullRequest;
   pullRequestState?: typeof getPullRequestState;
   comment?: typeof commentOnPullRequest;
+  change?: typeof getChange;
   tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
   /** Where the private instructions are mounted (instructions/ in the repo). */
@@ -43,6 +45,7 @@ export function brokerServer(options: BrokerOptions): Server {
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
   const comment = options.comment ?? commentOnPullRequest;
+  const change = options.change ?? getChange;
   const tickets = options.tickets ?? ((cfg: FactoryConfig, pat: string) => listTickets(cfg, pat));
   const ticket = options.ticket ?? ((cfg: FactoryConfig, pat: string, id: number) => getTicket(cfg, pat, id));
 
@@ -79,6 +82,17 @@ export function brokerServer(options: BrokerOptions): Server {
     return repo;
   }
 
+  /**
+   * The goal, for the session that is running for it now. A token is for one
+   * session: once that session has reported, or the next one has started, it
+   * gets nothing more, though the token itself has not expired.
+   */
+  async function running(claims: SessionClaims): Promise<GoalForSession> {
+    const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
+    if (goal.session !== claims.session) throw new HttpError(403, "This session has ended: its token is no longer accepted");
+    return goal;
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://broker");
     if (url.pathname === "/healthz") return sendJson(res, 200, { ok: true });
@@ -90,7 +104,8 @@ export function brokerServer(options: BrokerOptions): Server {
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
       const repo = findRepo(config, pr[1]!);
       if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
-      return sendJson(res, 200, { state: await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2])) });
+      const seen = await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2]));
+      return sendJson(res, 200, typeof seen === "string" ? { state: seen } : seen);
     }
 
     // The API asks for one work item's details (read only).
@@ -120,6 +135,8 @@ export function brokerServer(options: BrokerOptions): Server {
     const token = bearer(req);
     const claims = token ? verifySessionToken(token, signingKey) : undefined;
     if (!claims) throw new HttpError(401, "Missing, invalid or expired session token");
+    // Taken out of everything this session sends on to the board.
+    const secrets = [token, copilotToken];
 
     // The repositories cloned alongside the session's own, read only.
     const along = /^\/git\/([a-z0-9-]+)\/alongside\/(\d{1,2})\/(.+)$/.exec(url.pathname);
@@ -143,6 +160,8 @@ export function brokerServer(options: BrokerOptions): Server {
       // A review session reads its repository and cannot push to it.
       const upstreamPath = gitUpstreamPath(req.method ?? "", git[2]!, url.searchParams, claims.review === true);
       if (!upstreamPath) throw new HttpError(403, claims.review ? "A review session is read only: only git fetch is forwarded" : "Only git fetch and push are forwarded");
+      // Only while its session runs: a token that outlives its session must not push after the review.
+      await running(claims);
       return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath);
     }
 
@@ -160,7 +179,7 @@ export function brokerServer(options: BrokerOptions): Server {
 
     if (url.pathname === "/session" && req.method === "GET") {
       const repo = repoFor(claims);
-      const goal = (await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession;
+      const goal = await running(claims);
       const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
       const instructions = withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
       const catalog = goal.review ? { skills: [], mcpServers: [] } : sessionCatalog(await catalogFor(repo.id));
@@ -186,17 +205,28 @@ export function brokerServer(options: BrokerOptions): Server {
 
     if (url.pathname === "/session/copilot-token" && req.method === "GET") {
       // Phase 1 hands over the configured token as it is. See the README for what that means.
+      await running(claims);
       return sendJson(res, 200, { token: copilotToken });
     }
 
     if (url.pathname === "/session/events" && req.method === "POST") {
-      await api("POST", `/internal/goals/${claims.goalId}/events`, await readJson(req));
+      const sent = (await readJson(req)) as { events?: unknown } | undefined;
+      await api("POST", `/internal/goals/${claims.goalId}/events`, { events: scrub(sent?.events, secrets), session: claims.session });
       return sendJson(res, 200, { ok: true });
     }
 
     if (url.pathname === "/session/review" && req.method === "POST") {
       if (!claims.review) throw new HttpError(403, "Only a review session reports a review");
-      const answer = (await api("POST", `/internal/goals/${claims.goalId}/review`, await readJson(req))) as { goal: Goal; comment: string };
+      const report = scrub((await readJson(req)) as Record<string, unknown> | undefined, secrets);
+      // What the change is, asked of Azure DevOps and not of the pod: the API holds a review that disagrees with it.
+      const goalNow = await running(claims);
+      let verified: VerifiedChange;
+      try {
+        verified = await change(config.azureDevOps.organization, repoFor(claims), adoPat, goalNow.branch);
+      } catch (error) {
+        verified = { problem: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
+      }
+      const answer = (await api("POST", `/internal/goals/${claims.goalId}/review`, { ...report, session: claims.session, verified })) as { goal: Goal; comment: string };
       const { review, prId } = answer.goal;
       // Each round's outcome goes on the pull request as a comment. Not posting it changes nothing about the outcome.
       if (config.review.comment && prId !== undefined && review) {
@@ -213,9 +243,11 @@ export function brokerServer(options: BrokerOptions): Server {
 
     if (url.pathname === "/session/result" && req.method === "POST") {
       if (claims.review) throw new HttpError(403, "A review session reports a review, not a result");
-      const result = (await readJson(req)) as SessionResult;
+      const result = scrub((await readJson(req)) as SessionResult, secrets);
       const report: SessionResult & { prUrl?: string; prId?: number } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
-      const pushedGoal = report.outcome === "pushed" ? ((await api("GET", `/internal/goals/${claims.goalId}`)) as GoalForSession) : undefined;
+      // Checked before anything is done on its word, such as opening a pull request.
+      const goalNow = await running(claims);
+      const pushedGoal = report.outcome === "pushed" ? goalNow : undefined;
       if (pushedGoal?.prId !== undefined && pushedGoal.prUrl) {
         // A follow-up pushed to a branch that already has a pull request; it shows the new commits.
         report.prUrl = pushedGoal.prUrl;
@@ -241,7 +273,7 @@ export function brokerServer(options: BrokerOptions): Server {
           report.summary = `The branch ${goal.branch} was pushed, but no pull request was opened: ${reason}`;
         }
       }
-      await api("POST", `/internal/goals/${claims.goalId}/result`, report);
+      await api("POST", `/internal/goals/${claims.goalId}/result`, { ...report, session: claims.session });
       return sendJson(res, 200, { ok: true, prUrl: report.prUrl });
     }
 

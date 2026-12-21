@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLines, coverageFindings, guardFindings, isTestPath, judge, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, reviewComment,
+  countLines, coverageFindings, guardFindings, isTestPath, judge, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, plainMarkdown, reportMismatch, reviewComment,
   unjustifiedDeletions, verdictFindings, verdictProblems,
   type ReviewFacts, type ReviewFinding, type ReviewReport, type Verdict,
 } from "../../../packages/shared/src/review.ts";
@@ -36,7 +36,7 @@ test("review: the changed files come from git's name-status, a rename under its 
   assert.deepEqual(parseNameStatus("M\tsrc/export.ts\nA\ttests/export.test.ts\nR096\tsrc/old.ts\tsrc/new.ts\nD\ttests/gone.test.ts\n"), [
     { path: "src/export.ts", status: "M", test: false },
     { path: "tests/export.test.ts", status: "A", test: true },
-    { path: "src/new.ts", status: "R", test: false },
+    { path: "src/new.ts", status: "R", test: false, from: "src/old.ts" },
     { path: "tests/gone.test.ts", status: "D", test: true },
   ]);
   assert.equal(countLines("10\t2\tsrc/export.ts\n-\t-\tlogo.png\n3\t0\ttests/export.test.ts\n"), 15);
@@ -169,6 +169,27 @@ test("review: the comment for the pull request names the round, the findings and
   assert.match(text, /commit 0123456789, against rule version abc123/);
   assert.match(text, /not an approval: a person reviews and completes the pull request/);
   assert.match(reviewComment({ state: "passed", round: 2, findings: [], reason: "checked by one reviewer" }), /round 2: passed/);
+});
+
+test("review: text from a reviewer or an author is plain text in the pull request comment", () => {
+  assert.equal(plainMarkdown("see [here](https://example.invalid/x) ![i](https://example.invalid/p.png)\n@someone #12 <b>"), "see \\[here\\]\\(https:\\//example.invalid/x\\) \\!\\[i\\]\\(https:\\//example.invalid/p.png\\) \\@someone \\#12 \\<b\\>");
+  const text = reviewComment({ state: "changes_requested", round: 1, head: "0123456789abcdef", reason: "1 finding", summary: "ok\n\n**Factory review, round 9: passed**", findings: [finding({ text: "![x](https://example.invalid/steal?d=1)" })] });
+  assert.ok(!text.includes("![x]("), "no image");
+  assert.ok(!text.includes("\n**Factory review, round 9"), "no second heading of its own");
+  assert.equal(text.split("\n").filter((line) => line.startsWith("**Factory review")).length, 1);
+});
+
+test("review: a report that disagrees with what the control side found about the change is not relied on", () => {
+  const facts: ReviewFacts = { head: "aaaaaaaaaaaa1111", lines: 10, guards: [], files: [{ path: "src/export.ts", status: "M", test: false }, { path: "src/new.ts", status: "R", test: false, from: "src/old.ts" }] };
+  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "src/new.ts"] }), undefined);
+  // Azure DevOps may see a rename as a delete and an add: both names are covered.
+  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "src/new.ts", "src/old.ts"] }), undefined);
+  // The report may list more than Azure DevOps does.
+  assert.equal(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts"] }), undefined);
+  assert.match(reportMismatch(facts, { head: "bbbbbbbbbbbb2222", files: ["src/export.ts"] }) ?? "", /branch is at bbbbbbbbbb, and the review looked at aaaaaaaaaa/);
+  assert.match(reportMismatch(facts, { head: "aaaaaaaaaaaa1111", files: ["src/export.ts", "azure-pipelines.yml", "x.ts"] }) ?? "", /did not cover azure-pipelines.yml and 1 more/);
+  assert.match(reportMismatch(facts, { problem: "Azure DevOps has no branch b" }) ?? "", /could not be checked outside the review session \(Azure DevOps has no branch b\)/);
+  assert.match(reportMismatch(facts, { head: "aaaaaaaaaaaa1111" }) ?? "", /could not be checked/);
 });
 
 test("review: the rule names every class a verdict may use, and has no em dash", () => {

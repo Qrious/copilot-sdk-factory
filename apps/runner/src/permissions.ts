@@ -1,5 +1,8 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import type { RepoCommands, Tier } from "@cf/shared";
+import { protectedPath, type RepoCommands, type Tier } from "@cf/shared";
+
+// Tests and the review import it from here, where the write rule uses it.
+export { protectedPath };
 
 /**
  * The first rungs of the design's decision ladder: hard deny, rule allow, tier
@@ -58,22 +61,8 @@ const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file
 const PRODUCT = /^(factory-app(\s|$)|docker\s+(ps|logs|images|inspect|stats\s+--no-stream)(\s|$)|docker\s+compose\s+(ps|logs)(\s|$)|curl\s+(-[a-zA-Z]+\s+)*['"]?https?:\/\/(localhost|127\.0\.0\.1)[:/])/;
 const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
-const PROTECTED_WRITES: Array<[RegExp, string]> = [
-  [/^\.git(\/|$)/, "git's own files are changed with git commands, not written directly"],
-  [/^(azure-pipelines[^/]*\.ya?ml|\.azuredevops\/|\.pipelines\/|\.github\/workflows\/)/, "pipeline definitions are protected"],
-  [/^openspec\/specs\//, "the main specs change only when a change is archived"],
-  // A session does not rewrite the instructions it is working under; a person
-  // (or a separate step a person approves) changes them.
-  [/^(AGENTS\.md|CLAUDE\.md|REVIEW\.md|\.github\/copilot-instructions\.md|\.github\/instructions\/|\.github\/skills\/|\.github\/prompts\/|openspec\/config\.ya?ml)/i, "the agent's own instructions are changed by a person, not by the session that follows them"],
-];
-
 /** Looking at a repository with git, without changing it or talking to a server. */
 const GIT_READ = /^git\s+(-C\s+\S+\s+|--no-pager\s+)*(diff|log|show|status|blame|grep|ls-files|ls-tree|rev-parse|rev-list|cat-file|merge-base|shortlog|describe|branch\s+--show-current)(\s|$)/;
-
-/** Why a path may only be changed by a person, when it is one of those: pipelines, the agent's own instructions, the review's own rules. */
-export function protectedPath(rel: string): string | undefined {
-  return PROTECTED_WRITES.find(([pattern]) => pattern.test(rel))?.[1];
-}
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;
 
@@ -143,7 +132,8 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (!where) return deny("hard-deny", "writing outside the workspace is never allowed");
       if (where.area === "scratch") return allow("rule", "write in temp space");
       if (CREDENTIAL_FILES.test(where.rel)) return deny("hard-deny", "credential files are never written");
-      for (const [pattern, reason] of PROTECTED_WRITES) if (pattern.test(where.rel)) return deny("hard-deny", reason);
+      const guarded = protectedPath(where.rel);
+      if (guarded) return deny("hard-deny", guarded);
       return allow("rule", "write inside the workspace");
     }
     case "url":
