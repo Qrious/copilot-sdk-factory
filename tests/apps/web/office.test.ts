@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Goal, GoalStatus } from "@cf/shared";
-import { officeLayout, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
+import { headingOf, officeLayout, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
 const limits = { maxConcurrent: 2, maxOpenPullRequests: 3 };
@@ -132,6 +132,14 @@ test("office walk: every walk arrives, never turns back, and keeps to its route"
     assert.deepEqual(state.at, to);
   }
   assert.deepEqual(walk({ x: 0, y: 0 }, [{ x: 3, y: 0 }, { x: 3, y: 4 }], 4), { at: { x: 3, y: 1 }, way: [{ x: 3, y: 4 }] });
+});
+
+test("office heading: a step along a tile axis faces the way it goes on screen", () => {
+  const here = { x: 3, y: 3 };
+  assert.deepEqual(headingOf(here, { x: 3, y: 4 }), { away: false, right: false });
+  assert.deepEqual(headingOf(here, { x: 4, y: 3 }), { away: false, right: true });
+  assert.deepEqual(headingOf(here, { x: 3, y: 2 }), { away: true, right: true });
+  assert.deepEqual(headingOf(here, { x: 2, y: 3 }), { away: true, right: false });
 });
 
 test("office route: on one floor the way is straight, and it never starts where you already are", () => {

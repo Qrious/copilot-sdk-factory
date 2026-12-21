@@ -16,11 +16,14 @@ const FOOT: Partial<Record<SpriteName, [number, number]>> = {
   sofa: [0.5, 0.82],
   plant: [0.5, 0.9],
   coffee: [0.5, 0.86],
-  broker: [0.5, 0.84],
   trophy: [0.5, 0.92],
   door: [0.5, 0.96],
-  hatch: [0.5, 0.5],
 };
+/**
+ * The furniture was drawn a little flatter along the room and steeper across it than the floor's 2:1.
+ * Leaning a sprite down to the right by this much per pixel puts its edges on the floor's lines; uprights stay upright.
+ */
+const LEAN: Partial<Record<SpriteName, number>> = { desk: 0.1, coffee: 0.1 };
 const PERSON: [number, number] = [0.5, 0.97];
 /** A desk with someone typing at it: the foot is the middle of the desk's floor. */
 const TYPING: [number, number] = [0.52, 0.86];
@@ -28,7 +31,7 @@ const TYPING: [number, number] = [0.52, 0.86];
 export interface Sprites {
   ready: boolean;
   /** Draws a sprite with its foot on a point of the canvas. Nothing until the image has loaded. */
-  draw: (context: CanvasRenderingContext2D, name: SpriteName, at: [number, number], scale?: number) => void;
+  draw: (context: CanvasRenderingContext2D, name: SpriteName, at: [number, number], scale?: number, mirror?: boolean) => void;
   /** How far above their feet a standing person's head ends, and a seated one's above the floor behind their desk. */
   head: number;
   seatedHead: number;
@@ -40,12 +43,17 @@ export function loadSprites(onReady: () => void): Sprites {
     ready: false,
     head: 74,
     seatedHead: 62,
-    draw(context, name, [x, y], scale = 1) {
+    draw(context, name, [x, y], scale = 1, mirror = false) {
       if (!sprites.ready) return;
       const [sx, sy, sw, sh] = ATLAS[name];
       const [fx, fy] = FOOT[name] ?? (name.startsWith("typing") ? TYPING : PERSON);
       const w = (sw / DENSITY) * scale, h = (sh / DENSITY) * scale;
-      context.drawImage(image, sx, sy, sw, sh, x - w * fx, y - h * fy, w, h);
+      const lean = name.startsWith("typing") ? LEAN.desk ?? 0 : LEAN[name] ?? 0;
+      // About the foot: mirrored for the walking sprites, which face left, and leaned for furniture drawn at a flatter angle.
+      context.save();
+      context.transform(mirror ? -1 : 1, lean, 0, 1, x, y);
+      context.drawImage(image, sx, sy, sw, sh, -w * fx, -h * fy, w, h);
+      context.restore();
     },
   };
   image.onload = () => {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Goal } from "@cf/shared/types";
 import { STATUS } from "./format.ts";
-import { officePlan, officeRoute, officeScreen, skinOf, walk, type OfficePlan, type Point } from "./office.ts";
+import { headingOf, officePlan, officeRoute, officeScreen, skinOf, walk, type OfficePlan, type Point } from "./office.ts";
 import { drawOffice, type Actor } from "./officeArt.ts";
 import { loadSprites, type Sprites } from "./officeSprites.ts";
 
@@ -79,7 +79,9 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
         routes.current.set(seat.goal.id, { to: route.to, way: step.way });
         at.set(seat.goal.id, to);
         const arrived = to.x === seat.x && to.y === seat.y;
-        return { id: seat.goal.id, status: seat.goal.status, skin: skinOf(seat.goal.id), x: to.x, y: to.y, walking: !arrived, ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
+        // Facing where the next step goes, so a pause between frames does not turn anyone round.
+        const ahead = step.way[0] ?? seat;
+        return { id: seat.goal.id, status: seat.goal.status, skin: skinOf(seat.goal.id), x: to.x, y: to.y, walking: !arrived, ...(arrived ? {} : { heading: headingOf(to, ahead) }), ...(seat.place === "desk" && arrived ? { desk: seat.index } : {}) };
       });
       for (const id of at.keys()) if (!current.seats.some((seat) => seat.goal.id === id)) { at.delete(id); routes.current.delete(id); }
       first = false;

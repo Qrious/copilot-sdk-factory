@@ -29,6 +29,8 @@ export interface Actor extends Point {
   /** Sitting at this desk (it has arrived). */
   desk?: number;
   walking: boolean;
+  /** While walking: which way it goes on screen. Away is up the picture, right is to the right. */
+  heading?: { away: boolean; right: boolean };
 }
 
 export interface OfficeScene {
@@ -132,10 +134,10 @@ function room(c: Ctx, scene: OfficeScene, sprites: Sprites) {
   }
   c.stroke();
   quad(c, [at(L.doorX, L.corridorY), at(L.doorX + 2, L.corridorY), at(L.doorX + 2, L.corridorY + 1), at(L.doorX, L.corridorY + 1)], "rgba(255,122,61,0.35)");
-  // Sunlight from the upper left, falling across each floor.
-  for (const [x, y, w, d] of [[0.9, 0.5, 1.2, 2.4], [2.5, 0.5, 1.2, 2.4], [R.x + 0.8, 0.4, 1.3, R.depth - 1.2], [R.x + 3.2, 0.4, 1.3, R.depth - 1.2], [L.reviewX + 0.9, 0.5, 1.3, R.depth - 1.5], [1.2, L.corridorY + 0.6, 1.4, 2.4]] as const) {
-    quad(c, [at(x, y), at(x + w, y), at(x + w + d * 0.45, y + d), at(x + d * 0.45, y + d)], C.sun);
-  }
+  // Sunlight on the floor, only where a window is: the lobby's two in the back wall, and the one in the left wall by the corridor.
+  for (const [a, b] of [[0.5, 1.8], [2.1, 3.5]] as const) quad(c, [at(a, 0.15), at(b, 0.15), at(b + 0.4, 2.5), at(a + 0.4, 2.5)], C.sun);
+  const sy = L.corridorY + 0.35;
+  quad(c, [at(0.15, sy), at(0.15, sy + 1.3), at(2.4, sy + 2.1), at(2.4, sy + 0.8)], C.sun);
   // The two back walls.
   quad(c, [at(0, 0), at(0, D), at(0, D, wall), at(0, 0, wall)], C.wallLeft);
   quad(c, [at(0, 0), at(W, 0), at(W, 0, wall), at(0, 0, wall)], C.wallBack);
@@ -334,13 +336,18 @@ export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: numb
   });
   for (const actor of scene.actors) {
     if (actor.desk !== undefined) continue;
-    const { x, y, status } = actor, bob = actor.walking && f % 2 ? 2 : 0;
+    const { x, y, status, heading } = actor;
     // Someone at their review desk is drawn with it, below.
     if (status === "pr_open" && !actor.walking && L.review.some((spot) => spot.x === x && spot.y === y)) continue;
     add(x, y, () => {
       const feet = at(x, y);
       ring(c, feet, RING[status] ?? C.grey);
-      sprites.draw(c, `${POSE[status]}${actor.skin}` as SpriteName, at(x, y, bob));
+      if (actor.walking && heading) {
+        // Two frames of a stride, seen from the front or from behind; the sheets face left.
+        sprites.draw(c, `walk${heading.away ? "back" : "front"}${f % 4 < 2 ? "A" : "B"}${actor.skin}` as SpriteName, feet, 1, heading.right);
+        return;
+      }
+      sprites.draw(c, `${POSE[status]}${actor.skin}` as SpriteName, feet);
       if (actor.walking) return;
       const head = at(x, y, sprites.head);
       if (status === "queued") bubble(c, head, scene.paused ? "sleep" : "wait", f);

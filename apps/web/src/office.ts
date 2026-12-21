@@ -111,6 +111,12 @@ export function walk(from: Point, way: Point[], speed: number): { at: Point; way
   return { at, way: rest };
 }
 
+/** Which way a step from one tile point to another goes on screen: away from the viewer or towards, and to the right or the left. */
+export function headingOf(from: Point, to: Point): { away: boolean; right: boolean } {
+  const dx = to.x - from.x, dy = to.y - from.y;
+  return { away: dx + dy < 0, right: dx - dy > 0 };
+}
+
 /** Tiles to pixels: a tile is 56 wide and 28 high on screen, and `z` lifts a point off the floor. */
 export const TILE = 28;
 const WALL = 104;
