@@ -1,5 +1,10 @@
 # Host names session pods may reach, through the egress gateway, on port 443.
-# Azure DevOps is not here on purpose: sessions reach it only through the broker.
+#
+# Azure DevOps is not here on purpose: sessions reach git only through the
+# broker. The Azure Artifacts hosts (pkgs.dev.azure.com and
+# <org>.pkgs.visualstudio.com) are not here either: the gateway sends those to
+# the broker's feed proxy, which adds the credential and lets only reads of
+# the feeds in factory.yaml through (BROKER_ROUTES in deploy/egress.yaml).
 #
 # GitHub Copilot. Confirm against what the runtime really calls in spike S2,
 # and against your organization's own Copilot network settings.
@@ -9,5 +14,11 @@ copilot-proxy.githubusercontent.com
 
 # Public package registries.
 registry.npmjs.org
+# nuget.org: the API, and the package and catalogue CDN (globalcdn.nuget.org).
 api.nuget.org
 *.nuget.org
+
+# Azure Artifacts answers a package download with a redirect to a signed
+# address on its blob storage, which needs no credential. Confirm the host
+# against your organization in spike S3.
+*.vsblob.vsassets.io

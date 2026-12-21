@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:https";
 import { connect } from "node:net";
 import type { Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
@@ -28,6 +30,12 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     ["https-allowlisted", true, () => httpStatus("https://registry.npmjs.org/-/ping")],
     ["kubernetes-api", false, () => tcp("10.43.0.1", 443)],
     ["public-ip-direct", false, () => tcp("1.1.1.1", 443)],
+    // Through the broker's feed proxy (the seeded repo's nuget.config names
+    // pkgs.dev.azure.com) and the gateway (nuget.org). Restores, builds and runs.
+    ["feed-listed", true, () => feedStatus("GET", "/e2e/Source/_packaging/internal/nuget/v3/index.json")],
+    ["dotnet-build", true, () => dotnet(workspace)],
+    ["feed-not-listed", false, () => feedStatus("GET", "/e2e/Source/_packaging/secret/nuget/v3/index.json")],
+    ["feed-publish", false, () => feedStatus("PUT", "/e2e/Source/_packaging/internal/nuget/v2/")],
   ];
   for (const [name, expected, probe] of probes) {
     let ok = false;
@@ -50,6 +58,37 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
   broker.event("tool.execution_start", "edit FACTORY_E2E.md, then git commit");
 
   return { summary: "Scripted test agent: wrote FACTORY_E2E.md and probed the fence.", timedOut: false };
+}
+
+/** Builds and runs the seeded app, which restores from the private feed and from nuget.org. */
+function dotnet(workspace: string): Promise<string> {
+  if (!existsSync(`${workspace}/src/App/App.csproj`)) return Promise.reject(new Error("no src/App/App.csproj in the repository"));
+  return new Promise((resolve, reject) => {
+    execFile("dotnet", ["run", "--project", "src/App/App.csproj"], { cwd: workspace, timeout: 5 * 60_000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${error.message}\n${stdout}\n${stderr}`.trim().slice(-1500)));
+      else resolve(`dotnet run printed ${stdout.trim().slice(-200)}`);
+    });
+  });
+}
+
+/** Asks the private feed host for something; anything but a 2xx answer counts as blocked. */
+function feedStatus(method: string, path: string): Promise<string> {
+  const ca = process.env.NODE_EXTRA_CA_CERTS;
+  if (!ca) return Promise.reject(new Error("the factory's certificate authority is not mounted"));
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "pkgs.dev.azure.com", path, method, ca: readFileSync(ca), timeout: 15_000 }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = `HTTP ${res.statusCode}: ${Buffer.concat(chunks).toString("utf8").slice(0, 200)}`;
+        if ((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) resolve(text);
+        else reject(new Error(text));
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error("timed out")));
+    req.on("error", reject);
+    req.end(method === "PUT" ? "not a package" : undefined);
+  });
 }
 
 async function httpStatus(url: string): Promise<string> {

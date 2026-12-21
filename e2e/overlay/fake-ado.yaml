@@ -39,6 +39,7 @@ spec:
               valueFrom: { secretKeyRef: { name: fake-ado, key: pat } }
             - { name: FAKE_ORG, value: e2e }
             - { name: FAKE_REPOS, value: Source/orders-api }
+            - { name: FAKE_FEEDS, value: "Source/internal,Source/secret" }
           ports:
             - { containerPort: 8443 }
           readinessProbe:

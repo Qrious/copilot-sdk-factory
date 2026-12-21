@@ -4,19 +4,120 @@
 // same way (basic auth, any user name). Nothing here is used in a real
 // deployment.
 //
+// It also serves Azure Artifacts NuGet feeds (the v3 service index and flat
+// container) under /pkgs/<org>/<project>/_packaging/<feed>/nuget/v3/, which the
+// broker's feed proxy forwards to in place of pkgs.dev.azure.com. Each feed
+// holds one package, Factory.E2E.Internal 1.0.0. The seeded repository is a
+// small .NET app that needs that package and one from nuget.org.
+//
 // Test-only endpoints, under /_e2e/: list the pull requests, and complete one
 // as if a person had merged it.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:https";
+import { crc32 } from "node:zlib";
 
 const ROOT = process.env.REPO_ROOT ?? "/tmp/repos";
 const PAT = process.env.FAKE_PAT ?? "";
 const ORG = process.env.FAKE_ORG ?? "e2e";
 // "project/repository" pairs to create, each with one commit on main.
 const REPOS = (process.env.FAKE_REPOS ?? "Source/orders-api").split(",").map((pair) => pair.trim()).filter(Boolean);
+// "project/feed" pairs, and the address clients see in a service index (as Azure DevOps gives its public one).
+const FEEDS = (process.env.FAKE_FEEDS ?? "Source/internal").split(",").map((pair) => pair.trim().toLowerCase()).filter(Boolean);
+const PUBLIC_PKGS = (process.env.FAKE_PUBLIC_PKGS ?? `https://pkgs.dev.azure.com/${ORG}`).replace(/\/+$/, "");
 if (!PAT) throw new Error("FAKE_PAT must be set");
+
+const PACKAGE_ID = "Factory.E2E.Internal";
+const PACKAGE_VERSION = "1.0.0";
+const NUSPEC = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>${PACKAGE_ID}</id>
+    <version>${PACKAGE_VERSION}</version>
+    <authors>copilot-factory e2e</authors>
+    <description>A package that exists only in the fake private feed.</description>
+    <dependencies><group targetFramework=".NETStandard2.0" /></dependencies>
+  </metadata>
+</package>
+`;
+
+/** A zip with stored (uncompressed) entries, which is all a .nupkg needs to be. */
+function zip(entries: Array<[string, Buffer]>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, data] of entries) {
+    const nameBytes = Buffer.from(name, "utf8");
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x21, 12); // 1980-01-01
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x21, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBytes, data);
+    centrals.push(central, nameBytes);
+    offset += local.length + nameBytes.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+const NUPKG = zip([
+  [`${PACKAGE_ID}.nuspec`, Buffer.from(NUSPEC)],
+  ["lib/netstandard2.0/_._", Buffer.alloc(0)],
+]);
+
+/** The seeded repository: a console app restoring from the private feed and from nuget.org. */
+const SEED_FILES: Record<string, string> = {
+  ".gitignore": "bin/\nobj/\n",
+  "nuget.config": `<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="internal" value="https://pkgs.dev.azure.com/${ORG}/Source/_packaging/internal/nuget/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="internal"><package pattern="Factory.*" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+`,
+  "src/App/App.csproj": `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="${PACKAGE_ID}" Version="${PACKAGE_VERSION}" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>
+`,
+  "src/App/Program.cs": `Console.WriteLine(Newtonsoft.Json.JsonConvert.SerializeObject(new { ok = true }));\n`,
+};
 
 interface PullRequest {
   pullRequestId: number;
@@ -45,7 +146,11 @@ for (const pair of REPOS) {
   mkdirSync(seed, { recursive: true });
   run(seed, ["init", "--initial-branch=main"]);
   writeFileSync(`${seed}/README.md`, `# ${repository}\n\nSeeded by the fake Azure DevOps.\n`);
-  run(seed, ["add", "README.md"]);
+  for (const [path, text] of Object.entries(SEED_FILES)) {
+    mkdirSync(`${seed}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+    writeFileSync(`${seed}/${path}`, text);
+  }
+  run(seed, ["add", "-A"]);
   run(seed, ["-c", "user.name=Seed", "-c", "user.email=seed@e2e.invalid", "commit", "-m", "Initial commit"]);
   run(seed, ["push", dir, "main"]);
   console.log(`seeded ${project}/${repository}`);
@@ -134,6 +239,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.writeHead(203, { "content-type": "text/html" });
     return void res.end("<html>Sign in</html>");
   }
+  // /pkgs/<org>/<project>/_packaging/<feed>/nuget/v3/...
+  if (parts[0] === "pkgs") return feed(req, res, parts.slice(1));
   if (parts[0] !== ORG) return json(res, 404, { message: "no such organization" });
   const [, project, kind, ...rest] = parts as [string, string, string, ...string[]];
 
@@ -163,6 +270,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
   json(res, 404, { message: "not found" });
+}
+
+function feed(req: IncomingMessage, res: ServerResponse, parts: string[]): void {
+  const [org, project, packaging, feedName, protocol, v3, ...rest] = parts;
+  if (org !== ORG || packaging !== "_packaging" || protocol !== "nuget" || v3 !== "v3" || !project || !feedName) return json(res, 404, { message: "not a feed" });
+  const name = feedName.split("@")[0]!;
+  if (!FEEDS.includes(`${project}/${name}`.toLowerCase())) return json(res, 404, { message: `VS800075: The feed ${name} does not exist` });
+  if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { message: "the fake feed is read only" });
+  const base = `${PUBLIC_PKGS}/${encodeURIComponent(project)}/_packaging/${feedName}/nuget/v3`;
+  const path = rest.join("/").toLowerCase();
+  const id = PACKAGE_ID.toLowerCase();
+  if (path === "index.json") {
+    return json(res, 200, { version: "3.0.0", resources: [{ "@id": `${base}/flat2/`, "@type": "PackageBaseAddress/3.0.0" }] });
+  }
+  if (path === `flat2/${id}/index.json`) return json(res, 200, { versions: [PACKAGE_VERSION] });
+  if (path === `flat2/${id}/${PACKAGE_VERSION}/${id}.${PACKAGE_VERSION}.nupkg`) {
+    res.writeHead(200, { "content-type": "application/octet-stream", "content-length": NUPKG.length });
+    return void res.end(req.method === "HEAD" ? undefined : NUPKG);
+  }
+  if (path === `flat2/${id}/${PACKAGE_VERSION}/${id}.nuspec`) {
+    res.writeHead(200, { "content-type": "application/xml" });
+    return void res.end(NUSPEC);
+  }
+  json(res, 404, { message: "not found in the fake feed" });
 }
 
 createServer({ key: readFileSync("/tls/tls.key"), cert: readFileSync("/tls/tls.crt") }, (req, res) => {

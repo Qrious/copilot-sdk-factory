@@ -46,8 +46,8 @@ const NEVER: Array<[RegExp, string]> = [
   [/^(dotnet\s+nuget\s+push|nuget\s+push|twine\s+upload)\b/, "publishing packages is never allowed in a session"],
 ];
 
-const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[)\b/;
-const RESTORE = /^(dotnet\s+restore|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
+const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[|dotnet\s+(--info|--version|--list-sdks|--list-runtimes|(nuget\s+)?list\s+package|package\s+list|sln\s+list|workload\s+list)(\s|$))/;
+const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
 const PROTECTED_WRITES: Array<[RegExp, string]> = [
   [/^\.git(\/|$)/, "git's own files are changed with git commands, not written directly"],

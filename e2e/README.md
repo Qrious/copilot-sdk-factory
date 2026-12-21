@@ -2,8 +2,8 @@
 
 `e2e/run.sh` (or `npm run e2e`) runs the factory as `deploy/` describes it,
 on a laptop, and checks that one ad hoc task goes all the way to a draft pull
-request. Needs Docker, kubectl, openssl and Node 24. Takes about five minutes,
-most of it building the images.
+request. Needs Docker, kubectl, openssl and Node 24. Takes about five to ten minutes,
+most of it building the images (the runner carries the .NET SDK).
 
 ## What it sets up
 
@@ -11,17 +11,18 @@ most of it building the images.
 - **The factory from `deploy/`**, through `e2e/overlay`, which changes three things:
   - Session pods run under the default runtime, because Docker Desktop's VM has no Sysbox. The admission policy that requires Sysbox is removed for that reason; everything else in the fence stays, including `hostUsers: false`.
   - The API starts sessions with `SESSION_AGENT=scripted`, so the runner uses `apps/runner/src/scripted.ts` instead of Copilot. It calls no model: it probes the fence, asks the permission handler about `az account show`, and makes one commit.
-  - The broker trusts the fake Azure DevOps's certificate authority.
-- **A fake Azure DevOps** (`e2e/fake-ado/server.ts`). It serves git's smart HTTP protocol through `git http-backend` and the pull request calls the broker makes, at Azure DevOps's own paths, and answers a wrong PAT with a sign-in page (HTTP 203) the way Azure DevOps does. Test-only endpoints under `/_e2e/` list pull requests and branches, and complete a pull request as if a person merged it.
+  - The broker trusts the fake Azure DevOps's certificate authority, and session pods get 1.5 GiB instead of 4 GiB.
+- **A fake Azure DevOps** (`e2e/fake-ado/server.ts`). It serves git's smart HTTP protocol through `git http-backend` and the pull request calls the broker makes, at Azure DevOps's own paths, and answers a wrong PAT with a sign-in page (HTTP 203) the way Azure DevOps does. It also serves two Azure Artifacts NuGet feeds: `Source/internal`, which `e2e/factory.yaml` lists, and `Source/secret`, which it does not. The broker's `packagesUrl` points at the fake, but sessions still ask for `pkgs.dev.azure.com`, as a real `nuget.config` would. The seeded repository is a .NET console app that needs a package from `internal` and Newtonsoft.Json from nuget.org. Test-only endpoints under `/_e2e/` list pull requests and branches, and complete a pull request as if a person merged it.
 
 ## What it checks (`e2e/check.ts`)
 
 1. Two tasks with `maxConcurrent: 1`: the first runs, the second waits.
 2. The first ends in a draft pull request whose source branch carries the agent's commit.
 3. From inside the session pod: the broker and an allowlisted name (`registry.npmjs.org`) are reachable; an unlisted name, a cluster service name, the Kubernetes API and a public address dialled directly are not. The handler refuses `az`.
-4. Backpressure: with `maxOpenPullRequests: 1`, the second task stays queued while the first PR is open, and the board says why.
-5. Completing the first PR in the fake Azure DevOps marks the goal merged, and the second task then runs to its own PR.
-6. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
+4. .NET and feeds: `dotnet run` restores from the private feed through the feed proxy and from nuget.org through the gateway, builds and runs. An unlisted feed gets a 403 and a publish gets a 405.
+5. Backpressure: with `maxOpenPullRequests: 1`, the second task stays queued while the first PR is open, and the board says why.
+6. Completing the first PR in the fake Azure DevOps marks the goal merged, and the second task then runs to its own PR.
+7. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
 
 ## Options
 

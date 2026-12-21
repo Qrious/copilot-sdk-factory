@@ -56,6 +56,7 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
           dnsPolicy: "None",
           dnsConfig: { nameservers: [settings.egressIp] },
           hostAliases: [{ ip: settings.brokerIp, hostnames: [settings.brokerHost] }],
+          volumes: [{ name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } }],
           containers: [
             {
               name: "runner",
@@ -65,7 +66,11 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
                 { name: "BROKER_URL", value: `http://${settings.brokerHost}:8080` },
                 { name: "SESSION_TOKEN", value: sessionToken },
                 ...(settings.agent ? [{ name: "FACTORY_AGENT", value: settings.agent }] : []),
+                { name: "FACTORY_TRUST_FILE", value: "/etc/factory-trust/ca.crt" },
               ],
+              // The factory's certificate authority (public part only), which the
+              // broker's feed proxy uses for the Azure Artifacts host names.
+              volumeMounts: [{ name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true }],
               resources: {
                 requests: { memory: settings.memory, cpu: "250m" },
                 limits: { memory: settings.memory, cpu: settings.cpu },

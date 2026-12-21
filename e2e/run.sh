@@ -76,6 +76,9 @@ kubectl -n cf-control create secret generic fake-ado-ca --from-file=ca.crt="$WOR
 kubectl -n cf-fake-ado create secret generic fake-ado --from-literal=pat="$pat" >/dev/null
 kubectl -n cf-fake-ado create secret tls fake-ado-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
 kubectl -n cf-fake-ado create configmap fake-ado-server --from-file=server.ts=e2e/fake-ado/server.ts >/dev/null
+bootstrap/feed-proxy-cert.sh "$WORK/feed-proxy"
+kubectl -n cf-control create secret tls cf-feed-proxy-tls --cert="$WORK/feed-proxy/tls.crt" --key="$WORK/feed-proxy/tls.key" >/dev/null
+kubectl -n cf-sessions create configmap cf-session-trust --from-file=ca.crt="$WORK/feed-proxy/ca.crt" >/dev/null
 kubectl -n cf-control create configmap factory-config --from-file=factory.yaml=e2e/factory.yaml >/dev/null
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt >/dev/null
 

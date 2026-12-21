@@ -41,6 +41,9 @@ test("git, pushes to origin, declared commands, restore and read-only commands p
     "git push -u origin factory/abc-add-export",
     "dotnet test --filter Orders",
     "dotnet restore && dotnet build",
+    "dotnet tool restore",
+    "dotnet --list-sdks",
+    "dotnet list package --outdated",
     "npm ci",
     "grep -rn Export src | head -20",
   ]) {

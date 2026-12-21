@@ -31,7 +31,8 @@ patches:
                 env:
                   - { name: SESSION_RUNTIME_CLASS, value: "" }
                   - { name: SESSION_AGENT, value: scripted }
-                  - { name: SESSION_MEMORY, value: 512Mi }
+                  # Enough for dotnet build; the default is 4Gi.
+                  - { name: SESSION_MEMORY, value: 1536Mi }
                   - { name: SESSION_CPU, value: "1" }
                   - { name: PR_CHECK_SECONDS, value: "3" }
   - patch: |-

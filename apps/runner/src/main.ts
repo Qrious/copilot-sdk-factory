@@ -3,6 +3,7 @@ import { requireEnv, type SessionResult } from "@cf/shared";
 import { Broker } from "./broker.ts";
 import { git } from "./git.ts";
 import { runScripted } from "./scripted.ts";
+import { trustFactoryAuthority } from "./trust.ts";
 
 const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
@@ -25,6 +26,7 @@ async function run(): Promise<SessionResult> {
   await git(workspace, ["config", "user.email", assignment.commitEmail]);
   await git(workspace, ["checkout", "-b", assignment.branch]);
   broker.event("runner.clone", `Cloned ${assignment.repoId} and created ${assignment.branch}`);
+  if (trustFactoryAuthority()) broker.event("runner.trust", "Azure Artifacts feeds are reached through the broker's feed proxy");
 
   // The scripted agent is the end-to-end test's stand-in for Copilot; see scripted.ts.
   const outcome = process.env.FACTORY_AGENT === "scripted"

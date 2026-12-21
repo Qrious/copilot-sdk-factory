@@ -67,7 +67,7 @@ step("The fence, seen from inside the session pod");
 const events = (await goal(a.id)).events;
 const probes = events.filter((e) => e.type.startsWith("probe."));
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 7, "every probe reported");
+assert.ok(probes.length >= 11, "every probe reported");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
 

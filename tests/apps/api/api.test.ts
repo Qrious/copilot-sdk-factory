@@ -136,6 +136,8 @@ test("the session job is fenced", async () => {
   assert.equal(pod.automountServiceAccountToken, false);
   assert.equal(pod.dnsPolicy, "None");
   assert.deepEqual(pod.dnsConfig, { nameservers: ["10.43.0.53"] });
+  // Only the public part of the factory's certificate authority is mounted.
+  assert.deepEqual(pod.volumes, [{ name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } }]);
 });
 
 test("backpressure: no session starts while the review queue is full, and a merged PR frees a place", async () => {
