@@ -304,7 +304,8 @@ export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: numb
     quad(c, [at(L.doorX, front, 56), at(L.doorX + 2, front, 56), at(L.doorX + 2, front, 60), at(L.doorX, front, 60)], C.metal);
     quad(c, [at(L.doorX + 0.97, front), at(L.doorX + 1.03, front), at(L.doorX + 1.03, front, 56), at(L.doorX + 0.97, front, 56)], C.metal);
   });
-  add(0.6, 5, () => { shadow(c, at(0.85, 5.1), 44); sprites.draw(c, "sofa", at(0.75, 5)); });
+  // The sofa is long and stands against the wall: only what is beyond its far end can be behind it, so it is drawn early.
+  add(0.2, 3.3, () => { shadow(c, at(0.85, 5.1), 44); sprites.draw(c, "sofa", at(0.75, 5)); });
   for (const [x, y] of [[3.4, 0.6], [L.width - 0.6, L.corridorY - 0.6], [0.6, L.depth - 0.6]] as const) add(x, y, () => { shadow(c, at(x, y), 16); sprites.draw(c, "plant", at(x, y)); });
   add(L.coffee.x + 1, 0.6, () => { shadow(c, at(L.coffee.x + 1, 0.75), 38); sprites.draw(c, "coffee", at(L.coffee.x + 1, 0.6)); });
   scene.idle.forEach((spot, i) => add(spot.x, spot.y, () => {

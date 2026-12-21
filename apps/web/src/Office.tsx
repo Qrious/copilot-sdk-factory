@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Goal } from "@cf/shared/types";
 import { STATUS } from "./format.ts";
-import { headingOf, officePlan, officeRoute, officeScreen, skinOf, stepWalkers, type Walker, type OfficePlan, type Point } from "./office.ts";
+import { chairOf, headingOf, officePlan, officeRoute, officeScreen, skinOf, stepWalkers, type Walker, type OfficePlan, type Point } from "./office.ts";
 import { drawOffice, type Actor } from "./officeArt.ts";
 import { loadSprites, type Sprites } from "./officeSprites.ts";
 
@@ -69,7 +69,8 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
       // Everyone's walk, in a fixed order, so the same person goes first every frame.
       const before = walkers.current, seats = [...current.seats].sort((a, b) => (a.goal.id < b.goal.id ? -1 : 1));
       let all: Walker[] = seats.map((seat) => {
-        const known = before.get(seat.goal.id), to = { x: seat.x, y: seat.y };
+        // Someone with a desk walks to its chair, round the desk.
+        const known = before.get(seat.goal.id), to = seat.place === "desk" ? chairOf(seat) : { x: seat.x, y: seat.y };
         // A goal new to the room walks in through the lobby door; on the first frame everyone is simply there.
         const at = known?.at ?? (first || still ? to : current.layout.entry);
         if (still) return { id: seat.goal.id, at: to, to, way: [] };

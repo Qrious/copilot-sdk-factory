@@ -39,6 +39,7 @@ export interface OfficeLayout {
 const LOBBY = 4;
 const CORRIDOR = 3;
 const NOOK = 2;
+const PITCH = 3.4;
 const COFFEE: readonly Point[] = [{ x: 1.3, y: 1.4 }, { x: 0.5, y: 2.3 }, { x: 1.5, y: 3.1 }, { x: 0.6, y: 4.2 }, { x: 1.4, y: 5.2 }, { x: 0.7, y: 6.2 }];
 
 export function officeLayout(desks: number, reviewSpots: number): OfficeLayout {
@@ -47,13 +48,15 @@ export function officeLayout(desks: number, reviewSpots: number): OfficeLayout {
   // Review has desks too: one column of them, or two when there are many spots.
   const reviewColumns = reviewSpots > 4 ? 2 : 1;
   const reviewRows = Math.ceil(reviewSpots / reviewColumns);
-  const depth = Math.ceil(Math.max(8, rows * 3.5 + 1, reviewRows * 2.8 + 0.8));
-  const roomWidth = columns * 3 + NOOK;
+  const depth = Math.ceil(Math.max(8, rows * 3.5 + 1.5, reviewRows * 2.8 + 0.8));
+  // Desks stand far enough apart for someone to walk between them.
+  const desksWidth = Math.ceil(0.6 + columns * PITCH);
+  const roomWidth = desksWidth + NOOK;
   const nookX = LOBBY + roomWidth - NOOK;
   const reviewX = LOBBY + roomWidth;
-  const doorX = LOBBY + Math.floor((columns * 3) / 2) - 1;
-  // A lone row of desks stands in the middle of the room, not against the back wall.
-  const firstRow = rows === 1 ? 3 : 1.5;
+  const doorX = LOBBY + Math.floor(desksWidth / 2) - 1;
+  // A lone row of desks stands in the middle of the room; with more rows there is still room to walk behind the first.
+  const firstRow = rows === 1 ? 3 : 2.5;
   return {
     width: reviewX + reviewColumns * 3 + 1,
     depth: depth + CORRIDOR,
@@ -61,9 +64,10 @@ export function officeLayout(desks: number, reviewSpots: number): OfficeLayout {
     reviewX,
     corridorY: depth,
     doorX,
-    desks: Array.from({ length: desks }, (_, i) => ({ x: LOBBY + 0.6 + (i % columns) * 2.9, y: firstRow + Math.floor(i / columns) * 3.5 })),
+    desks: Array.from({ length: desks }, (_, i) => ({ x: LOBBY + 0.6 + (i % columns) * PITCH, y: firstRow + Math.floor(i / columns) * 3.5 })),
     coffee: { x: nookX, spots: COFFEE.filter((spot) => spot.y <= depth - 1).map((spot) => ({ x: nookX + spot.x, y: spot.y })) },
-    bench: Array.from({ length: Math.floor((depth - 3.2) / 1.6) + 1 }, (_, i) => ({ x: 1.4, y: 2.6 + i * 1.6 })),
+    // In front of the sofa, a step clear of it.
+    bench: Array.from({ length: Math.floor((depth - 4.2) / 1.6) + 1 }, (_, i) => ({ x: 1.9, y: 3.6 + i * 1.6 })),
     review: Array.from({ length: reviewSpots }, (_, i) => ({ x: reviewX + 1.7 + (i % reviewColumns) * 3, y: 2.4 + Math.floor(i / reviewColumns) * 2.8 })),
     corridor: [{ x: 1.6, y: depth + 2 }, { x: reviewX + 1.2, y: depth + 2 }],
     entry: { x: 0.7, y: 1.7 },
@@ -85,11 +89,17 @@ export interface Box {
   y1: number;
 }
 
+/** Where a desk's owner sits: on the chair behind it. They walk there round the desk, not to the desk itself. */
+export const chairOf = (desk: Point): Point => ({ x: desk.x + 1, y: desk.y - 0.55 });
+/** Where they stand just before sitting down and just after getting up: behind the chair, clear of the desk. */
+export const standOf = (desk: Point): Point => ({ x: desk.x + 1, y: desk.y - 1.35 });
+const deskBox = (d: Point): Box => ({ x0: d.x - 0.1, y0: d.y - 0.95, x1: d.x + 2.1, y1: d.y + 1.05 });
+
 /** What stands on the floor and has to be walked round: desks with their chairs, review desks, the sofa, the coffee counter, the plants. */
 export function officeObstacles(layout: OfficeLayout): Box[] {
   const plant = (x: number, y: number): Box => ({ x0: x - 0.3, y0: y - 0.3, x1: x + 0.3, y1: y + 0.3 });
   return [
-    ...layout.desks.map((d) => ({ x0: d.x, y0: d.y - 0.7, x1: d.x + 2, y1: d.y + 1 })),
+    ...layout.desks.map(deskBox),
     ...layout.review.map((r) => ({ x0: r.x - 0.8, y0: r.y - 1.5, x1: r.x + 0.8, y1: r.y - 0.4 })),
     { x0: 0.2, y0: 3.3, x1: 1.3, y1: 6.7 },
     { x0: layout.coffee.x, y0: 0, x1: layout.coffee.x + 2, y1: 1.1 },
@@ -134,10 +144,20 @@ function clear(layout: OfficeLayout, boxes: Box[], a: Point, b: Point): boolean 
 /**
  * The way from one point to another on foot: the points to walk to in turn,
  * ending with `to`. It goes round the furniture, and in or out of the fenced
- * room only through the gap in the glass. Furniture that `from` or `to` is at
- * (someone's own desk) does not count.
+ * room only through the gap in the glass. Furniture that `from` or `to` is
+ * inside does not count, so nobody is ever shut in. A desk's chair is reached
+ * and left by the spot behind it, so its owner never crosses the desk.
  */
 export function officeRoute(layout: OfficeLayout, from: Point, to: Point, avoid: Box[] = []): Point[] {
+  const behind = (p: Point) => layout.desks.find((d) => inside(deskBox(d), p, 0));
+  const up = behind(from), down = behind(to);
+  const start = up ? standOf(up) : from, end = down ? standOf(down) : to;
+  if (up && down && up === down) return [to];
+  const way = [...(up ? [start] : []), ...(start.x === end.x && start.y === end.y ? [] : search(layout, start, end, avoid)), ...(down ? [to] : [])];
+  return way.filter((p, i) => { const last = way[i - 1] ?? from; return p.x !== last.x || p.y !== last.y; });
+}
+
+function search(layout: OfficeLayout, from: Point, to: Point, avoid: Box[]): Point[] {
   const boxes = [...officeObstacles(layout), ...avoid].filter((box) => !inside(box, from, 0.25) && !inside(box, to, 0.25));
   const free = (a: Point, b: Point) => clear(layout, boxes, a, b);
   if (free(from, to)) return [to];
@@ -168,7 +188,7 @@ export function officeRoute(layout: OfficeLayout, from: Point, to: Point, avoid:
     }
   }
   // No way round someone standing in the way: the way without them, which exists wherever people stand.
-  if (!came.has(END)) return avoid.length > 0 ? officeRoute(layout, from, to) : [to];
+  if (!came.has(END)) return avoid.length > 0 ? search(layout, from, to, []) : [to];
   const path: Point[] = [];
   for (let n = END; n !== START; n = came.get(n)!) path.unshift(point(n));
   // Straighten it: from each point, on to the furthest one that can be walked to directly.

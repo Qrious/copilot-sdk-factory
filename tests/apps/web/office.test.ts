@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Goal, GoalStatus } from "@cf/shared";
 import { PERSONAL_SPACE, stepWalkers, type Walker } from "../../../apps/web/src/office.ts";
-import { GLASS_MARGIN, glassDistance, headingOf, officeLayout, officeObstacles, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
+import { chairOf, standOf, GLASS_MARGIN, glassDistance, headingOf, officeLayout, officeObstacles, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
 const limits = { maxConcurrent: 2, maxOpenPullRequests: 3 };
@@ -74,7 +74,7 @@ test("office layout: everything stands on its own floor, and nothing shares a sp
     for (const b of layout.bench) assert.ok(b.x < room.x && b.y < layout.corridorY);
     for (const c of layout.corridor) assert.ok(c.y > layout.corridorY && c.y < layout.depth);
     assert.ok(layout.doorX >= room.x && layout.doorX + 2 <= layout.coffee.x, "the gap in the glass is in the room's front");
-    const all = [...layout.desks, ...layout.coffee.spots, ...layout.bench, ...layout.review, ...layout.corridor].map((p) => `${p.x},${p.y}`);
+    const all = [...layout.desks.map(chairOf), ...layout.coffee.spots, ...layout.bench, ...layout.review, ...layout.corridor].map((p) => `${p.x},${p.y}`);
     assert.equal(new Set(all).size, all.length);
   }
 });
@@ -94,10 +94,10 @@ test("office screen: every tile lands inside the picture, and a tile further for
 test("office route: nobody walks through the glass, only through its gap", () => {
   for (const [desks, spots] of [[2, 5], [4, 3], [8, 2]] as const) {
     const layout = officeLayout(desks, spots);
-    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks.map(chairOf), ...layout.coffee.spots, ...layout.review, ...layout.corridor];
     for (const from of places) for (const to of places) {
       const route = officeRoute(layout, from, to);
-      assert.deepEqual(route.at(-1), to);
+      assert.deepEqual(route.at(-1) ?? from, to);
       let at = from;
       for (const next of route) {
         // Walk the leg in small steps and watch which floor each step is on.
@@ -118,7 +118,7 @@ test("office route: nobody walks through the glass, only through its gap", () =>
 
 test("office walk: every walk arrives, never turns back, and keeps to its route", () => {
   const layout = officeLayout(4, 3);
-  const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.review, ...layout.corridor];
+  const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks.map(chairOf), ...layout.review, ...layout.corridor];
   for (const from of places) for (const to of places) {
     const route = officeRoute(layout, from, to);
     const length = route.reduce((sum, p, i) => sum + Math.hypot(p.x - (route[i - 1] ?? from).x, p.y - (route[i - 1] ?? from).y), 0);
@@ -139,7 +139,7 @@ test("office route: nobody walks through a desk, the sofa or the counter, except
     const layout = officeLayout(desks, spots);
     const boxes = officeObstacles(layout);
     const within = (p: { x: number; y: number }, m: number) => boxes.filter((b) => p.x > b.x0 - m && p.x < b.x1 + m && p.y > b.y0 - m && p.y < b.y1 + m);
-    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks.map(chairOf), ...layout.coffee.spots, ...layout.review, ...layout.corridor];
     for (const from of places) for (const to of places) {
       const own = new Set([...within(from, 0.25), ...within(to, 0.25)]);
       let at = from;
@@ -157,7 +157,7 @@ test("office route: nobody walks through a desk, the sofa or the counter, except
 test("office route: a walker keeps a body's width from the glass, all the way", () => {
   for (const [desks, spots] of [[2, 5], [4, 3], [8, 2]] as const) {
     const layout = officeLayout(desks, spots);
-    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks.map(chairOf), ...layout.coffee.spots, ...layout.review, ...layout.corridor];
     for (const place of places) assert.ok(glassDistance(layout, place) >= GLASS_MARGIN, "nobody's place is against the glass");
     for (const from of places) for (const to of places) {
       let at = from;
@@ -193,13 +193,13 @@ function crowd(layout: ReturnType<typeof officeLayout>, trips: Array<[from: { x:
 test("office crowd: people who set out together walk in a line, not on top of each other", () => {
   const layout = officeLayout(4, 3);
   // Three tasks started at once, all from the door: two to desks, one to the sofa.
-  assert.ok(crowd(layout, [[layout.entry, layout.desks[0]!], [layout.entry, layout.desks[1]!], [layout.entry, layout.desks[2]!]]) >= PERSONAL_SPACE - 0.01);
+  assert.ok(crowd(layout, [[layout.entry, chairOf(layout.desks[0]!)], [layout.entry, chairOf(layout.desks[1]!)], [layout.entry, chairOf(layout.desks[2]!)]]) >= PERSONAL_SPACE - 0.01);
 });
 
 test("office crowd: people who meet head on pass each other, and both arrive", () => {
   const layout = officeLayout(4, 3);
   // One in through the gap while another comes out of it, and two crossing in the corridor.
-  assert.ok(crowd(layout, [[layout.entry, layout.desks[0]!], [layout.desks[1]!, layout.review[0]!]]) >= 0.5);
+  assert.ok(crowd(layout, [[layout.entry, chairOf(layout.desks[0]!)], [chairOf(layout.desks[1]!), layout.review[0]!]]) >= 0.5);
   assert.ok(crowd(layout, [[layout.corridor[0]!, layout.corridor[1]!], [layout.corridor[1]!, layout.corridor[0]!]]) >= PERSONAL_SPACE - 0.01);
 });
 
@@ -208,6 +208,29 @@ test("office crowd: someone standing in the way is walked round", () => {
   const [left, right] = [layout.corridor[0]!, layout.corridor[1]!];
   const middle = { x: (left.x + right.x) / 2, y: left.y };
   assert.ok(crowd(layout, [[middle, middle], [left, right]]) >= PERSONAL_SPACE - 0.01);
+});
+
+test("office route: someone reaches their chair from behind, and never crosses their desk coming or going", () => {
+  for (const desks of [2, 4, 8]) {
+    const layout = officeLayout(desks, 3);
+    layout.desks.forEach((desk) => {
+      const onDesk = (p: { x: number; y: number }) => p.x > desk.x && p.x < desk.x + 2 && p.y > desk.y - 0.3 && p.y < desk.y + 1;
+      for (const other of [layout.entry, layout.review[0]!, layout.corridor[1]!]) for (const [from, to] of [[other, chairOf(desk)], [chairOf(desk), other]] as const) {
+        const route = officeRoute(layout, from, to);
+        // Sitting down and getting up is one short step between the chair and the spot behind it.
+        assert.ok(route.some((p) => p.x === standOf(desk).x && p.y === standOf(desk).y), "by the spot behind the chair");
+        let at = from;
+        for (const next of route) {
+          for (let i = 0; i <= 30; i++) {
+            const p = { x: at.x + ((next.x - at.x) * i) / 30, y: at.y + ((next.y - at.y) * i) / 30 };
+            assert.ok(!onDesk(p), `across their own desk at ${p.x.toFixed(1)},${p.y.toFixed(1)}`);
+          }
+          at = next;
+        }
+        assert.deepEqual(at, to);
+      }
+    });
+  }
 });
 
 test("office heading: a step along a tile axis faces the way it goes on screen", () => {
