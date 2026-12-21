@@ -14,12 +14,56 @@ export class SimulatedLauncher implements Launcher {
   /** The made-up share of the subscription's budget that is left. */
   private left = 74;
 
+  /** A made-up review: the first round misses a test, the next one passes. */
+  private review(goal: Goal, timers: NodeJS.Timeout[]): void {
+    const round = (goal.review?.round ?? 0) + 1;
+    const open = goal.review?.findings ?? [];
+    const steps: Array<[string, string]> = [
+      ["runner.clone", `Cloned ${goal.repoId} at ${goal.branch} to review it, read only (simulated)`],
+      ["review.start", `Review round ${round}: 2 files, 64 lines${open.length ? `, ${open.length} finding${open.length === 1 ? "" : "s"} open from before` : ""}`],
+      ["tool.execution_start", `view {"path":"/work/review/change.diff"}`],
+      ["permission.deny", "write src/example.ts (a review session changes nothing; put what you found in your verdict)"],
+      ["assistant.message", round === 1 ? "The export does what the task asks, but nothing tests the filtered case, and the import order in `src/example.ts` changed for no reason." : "The filtered case is tested now, and the author is right about the imports: the linter orders them."],
+    ];
+    steps.forEach(([type, text], i) => timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1200)));
+    const verdict = {
+      verdict: round === 1 ? "changes_requested" : "approve",
+      summary: round === 1 ? "Does what the task asks; one behaviour is untested." : "Does what the task asks, and the filtered export is covered.",
+      hunks: [
+        { file: "src/example.ts", hunk: "*", class: round === 1 ? "style_churn" : "task", evidence: round === 1 ? "the imports were reordered; the task does not need that" : "the task asks for the export", covered_by: ["tests/example.test.ts"] },
+        { file: "tests/example.test.ts", hunk: "*", class: "test_added", evidence: "new tests for the export", covered_by: [] },
+      ],
+      functional_impact: { present: false, uncertain: false, description: "", evidence: "simulated" },
+      test_gaps: round === 1 ? ["The export with a filter set is not tested"] : [], concerns: [], obsolete_tests: [],
+      prior_findings: open.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "simulated" })),
+    };
+    timers.push(setTimeout(() => {
+      this.active.delete(goal.id);
+      void this.factory?.finishReview(goal.id, {
+        facts: { head: "5f3c2a9e41d07b6c8a12", files: [{ path: "src/example.ts", status: "M", test: false }, { path: "tests/example.test.ts", status: "A", test: true }], lines: 64, guards: [] },
+        verdicts: [verdict], checks: [],
+      }).catch(() => {});
+    }, (steps.length + 1) * 1200));
+  }
+
   async launch(goal: Goal): Promise<void> {
     const timers: NodeJS.Timeout[] = [];
     this.active.set(goal.id, timers);
+    if (goal.stage === "review" && goal.review?.state === "queued") return this.review(goal, timers);
+    // The author answering a review: it fixes the first finding and disputes the rest.
+    const fixing = goal.review?.state === "changes_requested" && !goal.followUp ? goal.review.findings : undefined;
     // A shell command whose output arrives while it runs, as a real session reports it.
     const call = { toolCallId: `sim-${goal.id}` };
-    const steps: Array<[string, string, Record<string, unknown>?]> = goal.followUp
+    const steps: Array<[string, string, Record<string, unknown>?]> = fixing
+      ? [
+          ["runner.clone", `Cloned ${goal.repoId} and continued ${goal.branch} (simulated)`],
+          ["assistant.message", `The reviewer found ${fixing.length} thing${fixing.length === 1 ? "" : "s"}. Adding the missing test first.`],
+          ["tool.execution_start", `edit {"path":"tests/example.test.ts"}`],
+          ["permission.allow", "write tests/example.test.ts"],
+          ["assistant.message", "Added a test for the filtered export. I left the import order as it is: the linter puts it that way."],
+          ["runner.push", `Pushed ${goal.branch} (simulated)`],
+        ]
+      : goal.followUp
       ? [
           ["runner.clone", `Cloned ${goal.repoId} and continued ${goal.branch} (simulated)`],
           ["assistant.message", `You asked: "${goal.followUp.slice(0, 200)}". Looking at what the last session did first.`],
@@ -55,7 +99,7 @@ export class SimulatedLauncher implements Launcher {
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       void this.factory
-        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
+        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", ...(fixing ? { answers: fixing.map((f) => (f.class === "style_churn" ? { id: f.id, kind: "disagree", reason: "the linter orders the imports this way" } : { id: f.id, kind: "fixed", reason: "" })) } : {}), prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
         .catch(() => {});
     }, (steps.length + 1) * 1200));
   }

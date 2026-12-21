@@ -151,6 +151,21 @@ every principle applies as written. Here is where each one lands:
 - **Local repositories.** A repository alongside can come from a clone on the factory's own machine instead of Azure DevOps (`alongside: [{ local }]`), for changes a person can read but not push. The git-ignored `local-repos/` folder is mounted into the broker read only, through a persistent volume because the namespace refuses host paths in pods. The broker runs `git upload-pack` on the named folder, with none of its own environment, and answers only the two fetch requests; a session still talks only to the broker, and only sessions of the repository that names the clone get it. This puts a `git` binary and a host folder within the broker's reach, which is why the mount is read only and one folder.
 - **Base branch.** A repository can name a `baseBranch` that carries what the code needs to build and run in a session. Sessions start from it; at the end the runner rebases only the agent's commits onto `defaultBranch` and pushes those (asking the agent, in the same session, to resolve a commit that does not apply there, and checking that nothing of the base branch came along), and a follow-up re-applies them on top of the base branch. Work that only applies on top of the base branch is pushed to a side branch and no pull request is opened.
 
+### The review session (built ahead of its phase)
+
+With review on, a change is reviewed by a second session before its pull request waits for a person. The parts, and why each is there:
+
+- **A reviewer that did not write the change.** The review is its own pod and a new Copilot session. It is given the task, the diff, the rule and the author's closing summary as a claim to check. It gets none of the author's conversation, none of a person's replies and none of the board's skills or MCP servers, so nothing the author was told or talked itself into reaches the reviewer.
+- **Read only where it counts.** The session token says it is a review. The broker forwards only git fetch for it, gives it no MCP server and accepts a review from it, not a result. The permission rules allow reading and read-only commands; that keeps the work sensible, and the token is the boundary.
+- **One rule, read by both sides, with a version.** The author's prompt and the reviewer's prompt carry the same text. Every hunk gets one class: in scope (the task asks for it, or the task's change needs it), or a finding (a refactor, an unrelated fix, churn, a new dependency or abstraction, a suppression), and for tests either an honest change or one that makes a test easier to pass. A hash of the text is recorded with each review.
+- **A verdict in a fixed shape, judged by code.** The reviewer ends with a JSON verdict. The runner checks it is whole, names only classes of the rule, covers every changed file and decides every open finding, and asks a fresh reviewer once more if not. The API checks it again and decides: anything found goes back to the author; the change passes only when every reviewer approves, nothing was found and nothing is open.
+- **Checks no model is asked for.** Added lines that skip a test, named covering tests that do not exist in the reviewed commit, deleted tests whose code is still there, and changes to paths only a person may change (these are held, not reviewed).
+- **A second reviewer for what matters more.** A large change, or one that alters what can be observed, gets a second reviewer that does not see the first one's verdict and is asked to find the reason not to pass it.
+- **A bounded loop with a way out to a person.** Findings go back to the author's session, which fixes or disputes each. A round limit, a finding disputed twice, an unusable reviewer or a lost pod all end with the review held for a person. A failed review never fails the change.
+- **Nothing is approved.** The outcome is a comment on the draft pull request and a state on the board. The factory still does not vote, merge or publish the draft.
+
+What it does not do yet: run the build or the tests (it reads them), review against OpenSpec delta specs, or learn from reviews a person overturned.
+
 ## 3. Architecture
 
 ```
@@ -398,7 +413,7 @@ piece that would move if another one fits better.
 
 **Phase 4: telemetry.** Collector, stage metrics, skills table, baseline import from Azure DevOps.
 
-**Phase 5: review and evals.** Review session against the delta specs and `REVIEW.md`, archive on approval, eval set from corrected transcripts, classifier out of shadow mode if the numbers support it.
+**Phase 5: review and evals.** Review session against the delta specs and `REVIEW.md`, archive on approval, eval set from corrected transcripts, classifier out of shadow mode if the numbers support it. The review session itself is built, ahead of Phases 2 to 4 (see "The review session" in section 2): it reviews against the task and the review rule, since there are no delta specs yet.
 
 ## 11. Open points
 

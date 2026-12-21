@@ -29,6 +29,8 @@ export interface RepoConfig {
   run?: RunConfig;
   /** Session resources for this repository, when the defaults are not enough (Aspire runs containers). */
   session: { memory?: string; cpu?: string };
+  /** Whether this repository's changes are reviewed by a separate session; absent: review.enabled. */
+  review?: boolean;
 }
 
 /**
@@ -126,6 +128,24 @@ export interface FactoryConfig {
     commitName: string;
     commitEmail: string;
   };
+  /**
+   * The review of a change by a separate session, after the session that made
+   * it: a fresh reviewer that can read the repository and nothing else, and
+   * sends what it finds back to the author for up to `maxRounds` rounds.
+   */
+  review: {
+    /** Whether changes are reviewed, for repositories that do not say themselves (repos[].review). */
+    enabled: boolean;
+    /** Rounds of review before a person decides. */
+    maxRounds: number;
+    /** A change of more lines or files than these gets a second reviewer, who does not see the first one's answer. */
+    significantLines: number;
+    significantFiles: number;
+    /** The model the reviewer runs with; absent: the goal's own. */
+    model?: string;
+    /** Whether each round's outcome is posted as a comment on the pull request. */
+    comment: boolean;
+  };
 }
 
 export class ConfigError extends Error {}
@@ -146,6 +166,11 @@ function str(value: unknown, where: string): string {
 function obj(value: unknown, where: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ConfigError(`${where} must be a mapping`);
   return value as Record<string, unknown>;
+}
+
+function flag(value: unknown, where: string): boolean {
+  if (typeof value !== "boolean") throw new ConfigError(`${where} must be true or false`);
+  return value;
 }
 
 function optStr(value: unknown, where: string): string | undefined {
@@ -209,6 +234,7 @@ export function parseConfig(text: string): FactoryConfig {
       },
       tier: { default: defaultTier, critical: Array.isArray(tier.critical) ? tier.critical.map(String) : [] },
       ...workspaceSettings(repo, where),
+      ...(repo.review === undefined || repo.review === null ? {} : { review: flag(repo.review, `${where}.review`) }),
     };
   });
 
@@ -223,6 +249,16 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(maxOpenPullRequests) || maxOpenPullRequests < 1) throw new ConfigError("sessions.maxOpenPullRequests must be a whole number of at least 1");
   if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
+
+  const review = root.review === undefined || root.review === null ? {} : obj(root.review, "review");
+  const maxRounds = Number(review.maxRounds ?? 3);
+  if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 10) throw new ConfigError("review.maxRounds must be a whole number from 1 to 10");
+  const significantLines = Number(review.significantLines ?? 400);
+  const significantFiles = Number(review.significantFiles ?? 15);
+  if (!Number.isInteger(significantLines) || significantLines < 1) throw new ConfigError("review.significantLines must be a whole number of at least 1");
+  if (!Number.isInteger(significantFiles) || significantFiles < 1) throw new ConfigError("review.significantFiles must be a whole number of at least 1");
+  const reviewModel = optStr(review.model, "review.model");
+  if (reviewModel !== undefined && !MODEL.test(reviewModel)) throw new ConfigError("review.model must be a model id such as gpt-5, or auto");
 
   const model = optStr(sessions.model, "sessions.model") ?? "auto";
   if (!MODEL.test(model)) throw new ConfigError("sessions.model must be a model id such as gpt-5, or auto");
@@ -250,6 +286,12 @@ export function parseConfig(text: string): FactoryConfig {
       models: [...new Set(listed as string[])],
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",
       commitEmail: optStr(sessions.commitEmail, "sessions.commitEmail") ?? "copilot-factory@localhost",
+    },
+    review: {
+      enabled: review.enabled === undefined ? false : flag(review.enabled, "review.enabled"),
+      maxRounds, significantLines, significantFiles,
+      ...(reviewModel ? { model: reviewModel } : {}),
+      comment: review.comment === undefined ? true : flag(review.comment, "review.comment"),
     },
   };
 }
@@ -321,6 +363,11 @@ function orgName(organization: string): string {
 
 export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/factory.yaml"): FactoryConfig {
   return parseConfig(readFileSync(path, "utf8"));
+}
+
+/** Whether a repository's changes are reviewed by a separate session: its own setting, otherwise review.enabled. */
+export function reviewOn(config: FactoryConfig, repo: Pick<RepoConfig, "review"> | undefined): boolean {
+  return repo?.review ?? config.review.enabled;
 }
 
 export function findRepo(config: FactoryConfig, repoId: string): RepoConfig | undefined {

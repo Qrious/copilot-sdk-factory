@@ -4,7 +4,9 @@ import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail,
 
 export interface FactoryInfo {
   organization: string;
-  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string }>;
+  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string; review: boolean }>;
+  /** The review of a change by a separate session (review in factory.yaml). */
+  review: { maxRounds: number; significantLines: number; significantFiles: number; model?: string; comment: boolean };
   feeds: Array<{ project?: string; name: string }>;
   /** What sessions run with unless a task picks another, and what the picker offers (sessions.model and sessions.models). */
   models: { default: string; offered: string[] };

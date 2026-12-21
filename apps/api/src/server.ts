@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, offeredModels, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -108,8 +108,9 @@ export function publicServer(options: PublicServerOptions): Server {
         organization: config.azureDevOps.organization,
         repos: config.azureDevOps.repos.map((repo) => ({
           id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default,
-          defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
+          defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}), review: reviewOn(config, repo),
         })),
+        review: { maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, ...(config.review.model ? { model: config.review.model } : {}), comment: config.review.comment },
         feeds: config.azureDevOps.feeds,
         models: { default: config.sessions.model, offered: offeredModels(config) },
         branchName: { ...(await factory.branchPattern()), placeholders: BRANCH_PLACEHOLDERS },
@@ -169,7 +170,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (forRepo && req.method === "GET") return sendJson(res, 200, catalog ? await catalog.forRepo(forRepo[1]!) : { skills: [], mcpServers: [] });
     const saved = /^\/internal\/instructions\/([a-z0-9-]+)$/.exec(url.pathname);
     if (saved && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions(saved[1]!) });
-    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result)?$/.exec(url.pathname);
+    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result|\/review)?$/.exec(url.pathname);
     if (!match) throw new HttpError(404, "Not found");
     const goalId = match[1]!;
     if (!match[2] && req.method === "GET") return sendJson(res, 200, await factory.goalForSession(goalId));
@@ -180,6 +181,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
       return sendJson(res, 200, { ok: true });
     }
     if (match[2] === "/result" && req.method === "POST") return sendJson(res, 200, { goal: await factory.finish(goalId, await readJson(req)) });
+    if (match[2] === "/review" && req.method === "POST") return sendJson(res, 200, await factory.finishReview(goalId, await readJson(req)));
     throw new HttpError(405, "Method not allowed");
   }
   return createServer((req, res) => void handle(req, res).catch((error) => sendError(res, error)));

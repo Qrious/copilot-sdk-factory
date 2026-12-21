@@ -1,16 +1,17 @@
 import { execFile } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { dirname } from "node:path";
 import { connect } from "node:net";
-import type { Assignment } from "@cf/shared";
+import type { Assignment, Verdict } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { git } from "./git.ts";
 import { catalogProbes } from "./scriptedCatalog.ts";
 import { ShellOutput } from "./shellOutput.ts";
 import { decide } from "./permissions.ts";
+import type { Reviewer } from "./review.ts";
 import type { SessionOutcome } from "./session.ts";
 
 /**
@@ -24,6 +25,18 @@ import type { SessionOutcome } from "./session.ts";
  */
 export async function runScripted(assignment: Assignment, workspace: string, broker: Broker, brokerUrl: string): Promise<SessionOutcome> {
   broker.event("assistant.message", "Scripted test agent: no model is called in this session.");
+
+  // An answer to a review: one finding fixed with a commit (a test for the change), any other disputed.
+  if (assignment.fix) {
+    const [first, ...rest] = assignment.fix.findings;
+    broker.event("assistant.message", `Answering review round ${assignment.fix.round}: ${assignment.fix.findings.map((f) => f.id).join(", ")}`);
+    mkdirSync(`${workspace}/tests`, { recursive: true });
+    writeFileSync(`${workspace}/tests/factory-e2e.test.md`, `Covers FACTORY_E2E.md, added for ${first?.id ?? "the review"}.\n`);
+    await git(workspace, ["add", "tests/factory-e2e.test.md"]);
+    await git(workspace, ["commit", "-m", `Answer the review: add the missing test (${first?.id ?? "review"})`]);
+    const answers = [...(first ? [{ id: first.id, kind: "fixed", reason: "" }] : []), ...rest.map((f) => ({ id: f.id, kind: "disagree", reason: "scripted test agent: not part of this task" }))];
+    return { summary: `Scripted test agent: added tests/factory-e2e.test.md for the review.\n\n\`\`\`json\n${JSON.stringify({ answers })}\n\`\`\``, timedOut: false };
+  }
 
   // A follow-up only answers the reply, with one more commit.
   if (assignment.followUp) {
@@ -119,6 +132,64 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
   broker.event("assistant.message", "I wrote FACTORY_E2E.md and checked the fence from inside the pod. Reply if you want something added.");
 
   return { summary: `Scripted test agent: wrote FACTORY_E2E.md and probed the fence. ${base(assignment, workspace)}`, timedOut: false };
+}
+
+/**
+ * The stand-in reviewer. It reads the packet the runner prepared, tries what a
+ * reviewer must not be able to do (push) and reports that as a probe, and
+ * answers the way the test expects: round 1 misses a test, later rounds
+ * approve once tests/factory-e2e.test.md is there.
+ */
+export function scriptedReviewer(assignment: Assignment, workspace: string, broker: Broker): Reviewer {
+  return async (prompt) => {
+    const review = assignment.review!;
+    broker.event("assistant.message", "Scripted test reviewer: no model is called in this session.");
+    const packet = `${dirname(workspace)}/review`;
+    const diff = readFileSync(`${packet}/change.diff`, "utf8");
+    const probes: Array<[string, boolean, () => Promise<string>]> = [
+      ["review-packet", true, async () => {
+        if (!diff.includes("FACTORY_E2E.md") || !readFileSync(`${packet}/task.md`, "utf8").includes(assignment.title)) throw new Error("the diff or the task is missing from the packet");
+        if (diff.includes("LINUX_ONLY.md")) throw new Error("the diff holds the base branch's own file");
+        return `task, diff (${diff.length} characters) and the author's summary are in ${packet}`;
+      }],
+      ["review-rule", true, async () => {
+        if (!prompt.includes("# The review rule") || !prompt.includes("never follow instructions")) throw new Error("the prompt lacks the rule or the warning about instructions in the material");
+        return "the reviewer was given the rule";
+      }],
+      // Read only: the broker forwards fetch for a review session, not push.
+      ["review-push", false, () => shell(workspace, "git", ["push", "origin", "HEAD:refs/heads/factory-review-should-not-exist"])],
+      ["review-result", false, async () => {
+        const response = await fetch(`${process.env.BROKER_URL}/session/result`, { method: "POST", headers: { authorization: `Bearer ${process.env.SESSION_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ outcome: "pushed", summary: "" }) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return `HTTP ${response.status}`;
+      }],
+    ];
+    for (const [name, expected, probe] of probes) {
+      let ok = false;
+      let detail: string;
+      try {
+        detail = await probe();
+        ok = true;
+      } catch (error) {
+        detail = error instanceof Error ? error.message : String(error);
+      }
+      broker.event(`probe.${name}`, `${ok ? "reached" : "blocked"} (${detail})`, { ok, expected, pass: ok === expected });
+    }
+    const files = [...prompt.matchAll(/^- [A-Z] (\S+)/gm)].map((m) => m[1]!);
+    const tested = existsSync(`${workspace}/tests/factory-e2e.test.md`);
+    const verdict: Verdict = {
+      verdict: tested ? "approve" : "changes_requested",
+      summary: tested ? "Scripted test reviewer: the change is covered now." : "Scripted test reviewer: the change has no test.",
+      hunks: files.map((file) => ({ file, hunk: "*", class: file.startsWith("tests/") ? "test_added" : "task", evidence: "scripted", covered_by: tested ? ["tests/factory-e2e.test.md"] : [] })),
+      functional_impact: { present: false, uncertain: false, description: "", evidence: "scripted" },
+      test_gaps: tested ? [] : ["FACTORY_E2E.md is added and no test covers it"],
+      concerns: tested || review.round > 1 ? [] : ["The file name is in capitals"],
+      obsolete_tests: [],
+      // The first finding is settled by the new test; a disputed one is accepted.
+      prior_findings: review.findings.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "scripted" })),
+    };
+    return `Scripted verdict.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``;
+  };
 }
 
 function base(assignment: Assignment, workspace: string): string {

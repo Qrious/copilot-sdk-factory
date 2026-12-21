@@ -152,6 +152,8 @@ interface PullRequest {
   description: string;
   isDraft: boolean;
   status: "active" | "completed" | "abandoned";
+  /** Comment threads, as the broker posts a review's outcome. */
+  threads?: Array<{ status: string; content: string }>;
 }
 const pullRequests: PullRequest[] = [];
 
@@ -392,6 +394,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const pr: PullRequest = { ...body, pullRequestId: pullRequests.length + 1, project, repository, status: "active" };
       pullRequests.push(pr);
       return json(res, 201, pr);
+    }
+    if (req.method === "POST" && rest.length === 6 && rest[5] === "threads") {
+      const pr = pullRequests.find((p) => p.pullRequestId === Number(rest[4]) && p.repository === repository);
+      if (!pr) return json(res, 404, { message: "no such pull request" });
+      const body = JSON.parse(await readBody(req)) as { status?: string; comments?: Array<{ content?: string }> };
+      (pr.threads ??= []).push({ status: String(body.status), content: String(body.comments?.[0]?.content ?? "") });
+      return json(res, 200, { id: pr.threads.length });
     }
     if (req.method === "GET" && rest.length === 5) {
       const pr = pullRequests.find((p) => p.pullRequestId === Number(rest[4]) && p.repository === repository);

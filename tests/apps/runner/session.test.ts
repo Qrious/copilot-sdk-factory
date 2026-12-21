@@ -37,3 +37,19 @@ test("prompt: the repositories alongside and how to run the product", () => {
   assert.match(text, /Docker engine/);
   assert.doesNotMatch(prompt(base), /Running the product/);
 });
+
+test("prompt: with review on the author reads the rule; answering a review it gets the findings and how to answer", () => {
+  assert.doesNotMatch(prompt(base), /How your change is reviewed/);
+  const reviewed = prompt({ ...base, reviewRule: "# The review rule\n\nOnly what the task needs." });
+  assert.match(reviewed, /# How your change is reviewed[\s\S]*It has not seen this conversation[\s\S]*# The review rule\n\nOnly what the task needs\./);
+
+  const fix = prompt({ ...base, fix: { round: 2, findings: [
+    { id: "r1-1", class: "test_gap", text: "the filter is not tested", round: 1, answers: [{ round: 1, kind: "disagree", reason: "covered elsewhere" }] },
+    { id: "r2-1", class: "concern", text: "the file is read twice", round: 2, answers: [] },
+  ] } });
+  assert.match(fix, /# The review of your change \(round 2\)/);
+  assert.match(fix, /- r1-1 \(test gap\): the filter is not tested\n  You disagreed before \("covered elsewhere"\)[^\n]*a finding disputed twice goes to a person/);
+  assert.match(fix, /- r2-1 \(concern\): the file is read twice/);
+  assert.match(fix, /Do not answer a finding by weakening a test/);
+  assert.match(fix, /\{"answers":\[\{"id":"r1-1","kind":"fixed","reason":""\},\{"id":"r2-1","kind":"disagree"/);
+});

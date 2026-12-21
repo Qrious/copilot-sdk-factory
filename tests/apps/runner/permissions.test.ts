@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decide, segments, type Policy } from "../../../apps/runner/src/permissions.ts";
+import { decide, protectedPath, segments, type Policy } from "../../../apps/runner/src/permissions.ts";
 
 const policy = (tier: Policy["tier"] = "routine"): Policy => ({
   workspace: "/work/repo",
@@ -101,4 +101,30 @@ test("running the product: factory-app, its containers and localhost pass by rul
   for (const command of ["docker run alpine", "docker rm -f x", "curl https://example.com", "curl http://localhost.evil.example/"]) {
     assert.equal(shell(command, "routine").verdict, "deny", command);
   }
+});
+
+test("a review session reads and changes nothing", () => {
+  const reviewer: Policy = { workspace: "/work/repo", tier: "exploration", commands: {}, scratch: ["/work/review"], pushAllowed: false, readOnly: true };
+  const ask = (command: string) => decide({ kind: "shell", command }, reviewer);
+  for (const command of ["git diff main...HEAD", "git log --oneline -5", "git show HEAD:src/a.ts", "git --no-pager blame src/a.ts", "cat src/a.ts | head -20", "rg export src", "ls tests"]) {
+    assert.equal(ask(command).verdict, "allow", command);
+  }
+  for (const command of ["git commit -am x", "git push origin HEAD", "git checkout main", "git stash", "npm test", "dotnet build", "rm -rf src", "sed -i s/a/b/ src/a.ts", "cat a && git reset --hard"]) {
+    const decision = ask(command);
+    assert.equal(decision.verdict, "deny", command);
+    assert.equal(decision.rung, "hard-deny", command);
+  }
+  assert.equal(ask("az account show").reason, "cloud, cluster and remote-shell tools are never allowed in a session");
+  assert.equal(decide({ kind: "read", path: "src/a.ts" }, reviewer).verdict, "allow");
+  assert.equal(decide({ kind: "read", path: "/work/review/change.diff" }, reviewer).verdict, "allow");
+  assert.equal(decide({ kind: "read", path: "/etc/passwd" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "write", path: "src/a.ts" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "write", path: "/work/review/note.md" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "url", url: "https://example.com" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "mcp", server: "docs", tool: "search", readOnly: true }, reviewer).verdict, "deny");
+});
+
+test("the paths only a person changes include the review's own rules", () => {
+  for (const path of ["AGENTS.md", "REVIEW.md", ".github/workflows/ci.yml", "azure-pipelines.yml", "openspec/specs/orders/spec.md", ".github/skills/x/SKILL.md"]) assert.ok(protectedPath(path), path);
+  for (const path of ["src/export.ts", "docs/REVIEW.md", "README.md"]) assert.equal(protectedPath(path), undefined, path);
 });

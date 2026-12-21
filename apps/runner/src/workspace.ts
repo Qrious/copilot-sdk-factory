@@ -51,7 +51,8 @@ export async function prepare(assignment: Assignment, cloneUrl: string, workRoot
   await git(workspace, ["config", "user.email", assignment.commitEmail]);
   if (assignment.baseBranch) await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.defaultBranch)]);
 
-  if (assignment.followUp?.branchExists) {
+  // An answer to a review continues the branch the review looked at.
+  if (assignment.followUp?.branchExists || assignment.fix) {
     await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.branch)]);
     if (!assignment.baseBranch) {
       await git(workspace, ["checkout", "-b", assignment.branch, `origin/${assignment.branch}`]);
@@ -78,6 +79,31 @@ export async function prepare(assignment: Assignment, cloneUrl: string, workRoot
     await git(workspace, ["checkout", "-b", assignment.branch]);
   }
   return { startHead: (await git(workspace, ["rev-parse", "HEAD"])).stdout.trim(), base };
+}
+
+/**
+ * A clone for a review session: the goal's branch as it is on the server,
+ * checked out without a local branch, and the commit it left the default
+ * branch at. The change under review is everything between the two.
+ */
+export async function prepareReview(assignment: Assignment, cloneUrl: string, workRoot: string, workspace: string, settings: Array<[string, string]> = []): Promise<{ head: string; from: string }> {
+  await git(workRoot, [...settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "clone", "--depth", DEPTH, "--branch", assignment.defaultBranch, cloneUrl, workspace]);
+  for (const [key, value] of settings) await git(workspace, ["config", key, value]);
+  await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.branch)]);
+  await git(workspace, ["checkout", "--detach", `origin/${assignment.branch}`]);
+  const head = (await git(workspace, ["rev-parse", "HEAD"])).stdout.trim();
+  const mergeBase = () => git(workspace, ["merge-base", `origin/${assignment.defaultBranch}`, "HEAD"]).then((out) => out.stdout.trim());
+  let from: string;
+  try {
+    from = await mergeBase();
+  } catch {
+    // The two shallow histories do not meet yet: fetch more of both, once.
+    await git(workspace, ["fetch", "--deepen", "2000", "origin", remote(assignment.defaultBranch), remote(assignment.branch)]);
+    from = await mergeBase().catch(() => {
+      throw new Error(`Could not find where ${assignment.branch} left ${assignment.defaultBranch}, so there is no change to review`);
+    });
+  }
+  return { head, from };
 }
 
 /** Commits what the session left uncommitted, so a stopped session's work is not lost with its pod. */

@@ -10,6 +10,8 @@ export interface SessionClaims {
   repoId: string;
   /** Seconds since the epoch. */
   exp: number;
+  /** A review session: it may fetch its repository but not push, and it reports a review, not a result. */
+  review?: boolean;
 }
 
 function sign(payload: string, key: string): string {

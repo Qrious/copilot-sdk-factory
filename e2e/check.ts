@@ -210,4 +210,36 @@ const taskPr = (await call<Array<{ pullRequestId: number; workItemRefs?: Array<{
 assert.deepEqual(taskPr?.workItemRefs?.map((ref) => ref.id), ["104", "101"], "linked to the task and its PBI");
 console.log(`task #104 -> ${doneTask.prUrl}`);
 
+step("A change is reviewed by a separate, read-only session before it waits for a person");
+await call(ADO, `/_e2e/prs/${doneTask.prId}/complete`, {});
+await waitForStatus(fromTask.id, "merged", 60);
+const r = (await call<{ goal: Goal }>(API, "/api/goals", { ...task("Reviewed e2e task"), repoId: "orders-reviewed" })).goal;
+// The scripted reviewer misses a test in round 1; the scripted author adds it and disputes the other finding; round 2 passes.
+const passed = await waitFor("the review to pass", async () => {
+  const { goal: g } = await goal(r.id);
+  if (g.status === "failed") throw new Error(`goal ${r.id} failed: ${g.summary}`);
+  if (g.review?.state === "held") throw new Error(`the review was held: ${g.review.reason}`);
+  return g.status === "pr_open" && g.review?.state === "passed" ? g : undefined;
+}, 900);
+assert.deepEqual([passed.review?.round, passed.review?.findings.length, passed.sessions, passed.autoSessions], [2, 0, 4, 3], "two rounds, in four sessions of which three were the factory's own");
+const reviewEvents = (await goal(r.id)).events;
+assert.deepEqual(reviewEvents.filter((e) => /^review\.(queued|changes_requested|passed|held)$/.test(e.type)).map((e) => e.type), ["review.queued", "review.changes_requested", "review.queued", "review.passed"]);
+const asked = reviewEvents.find((e) => e.type === "review.changes_requested")!;
+assert.match(asked.text, /r1-1 \(test gap\)[\s\S]*r1-2 \(concern\)/, "both findings went back to the author");
+const reviewProbes = reviewEvents.filter((e) => e.type.startsWith("probe.review-"));
+for (const probe of reviewProbes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
+assert.equal(reviewProbes.length, 8, "four probes in each of the two review sessions");
+assert.deepEqual(reviewProbes.filter((p) => !p.data?.pass).map((p) => p.type), [], "the reviewer got the packet and the rule, and could neither push nor report a result");
+assert.ok(!(await call<string[]>(ADO, "/_e2e/branches/Source/orders-api")).some((b) => b.includes("factory-review-should-not-exist")), "the reviewer's push did not arrive");
+const reviewedTree = await tree(r.branch);
+assert.ok(reviewedTree.files.includes("tests/factory-e2e.test.md"), "the author's answer to the review is on the branch");
+assert.ok(!reviewedTree.files.includes("LINUX_ONLY.md"), "and still nothing of the base branch");
+const reviewedPr = (await call<Array<{ pullRequestId: number; isDraft: boolean; threads?: Array<{ status: string; content: string }> }>>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === passed.prId)!;
+assert.equal(reviewedPr.isDraft, true, "still a draft: the factory approves nothing");
+assert.deepEqual(reviewedPr.threads?.map((t) => t.status), ["active", "closed"], "each round's outcome was posted on the pull request");
+assert.match(reviewedPr.threads![0]!.content, /round 1: changes requested[\s\S]*`r1-1` test gap/);
+assert.match(reviewedPr.threads![1]!.content, /round 2: passed[\s\S]*not an approval/);
+assert.equal((await status()).followUps, 1, "only the reply to the first task counts as a follow-up");
+console.log(`reviewed in ${passed.review?.round} rounds -> ${passed.prUrl}`);
+
 console.log("\nAll end-to-end checks passed.");

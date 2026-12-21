@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig } from "../../../packages/shared/src/config.ts";
+import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig, reviewOn } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -133,4 +133,33 @@ azureDevOps:
   assert.throws(() => withAlongside("{ local: ../orders-aspire, path: A }"), /alongside\[0\]\.local must be one folder name/);
   assert.throws(() => withAlongside("{ local: /home/you/src/orders-aspire, path: A }"), /alongside\[0\]\.local must be one folder name/);
   assert.throws(() => withAlongside("{ path: A }"), /alongside\[0\]\.project/);
+});
+
+test("config: review is off unless switched on, for all repositories or for one", () => {
+  const yaml = (extra: string, repo = "") => `
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos:
+    - { id: orders-api, project: Source, repository: orders-api${repo} }
+    - { id: portal-web, project: Source, repository: portal-web }
+${extra}`;
+  const off = parseConfig(yaml(""));
+  assert.deepEqual(off.review, { enabled: false, maxRounds: 3, significantLines: 400, significantFiles: 15, comment: true });
+  assert.equal(reviewOn(off, findRepo(off, "orders-api")), false);
+
+  const one = parseConfig(yaml("", ", review: true"));
+  assert.deepEqual([reviewOn(one, findRepo(one, "orders-api")), reviewOn(one, findRepo(one, "portal-web"))], [true, false]);
+
+  const all = parseConfig(yaml("review: { enabled: true, maxRounds: 2, model: gpt-5, comment: false, significantLines: 200, significantFiles: 8 }", ", review: false"));
+  assert.deepEqual(all.review, { enabled: true, maxRounds: 2, significantLines: 200, significantFiles: 8, model: "gpt-5", comment: false });
+  assert.deepEqual([reviewOn(all, findRepo(all, "orders-api")), reviewOn(all, findRepo(all, "portal-web"))], [false, true]);
+
+  assert.throws(() => parseConfig(yaml("review: { enabled: yes please }")), /review\.enabled must be true or false/);
+  assert.throws(() => parseConfig(yaml("review: { maxRounds: 0 }")), /review\.maxRounds must be a whole number from 1 to 10/);
+  assert.throws(() => parseConfig(yaml("review: { significantLines: 0 }")), /review\.significantLines/);
+  assert.throws(() => parseConfig(yaml("review: { significantFiles: many }")), /review\.significantFiles/);
+  assert.throws(() => parseConfig(yaml("review: { model: 'not a model' }")), /review\.model/);
+  assert.throws(() => parseConfig(yaml("review: { comment: 1 }")), /review\.comment must be true or false/);
+  assert.throws(() => parseConfig(yaml("", ", review: sometimes")), /azureDevOps\.repos\[0\]\.review must be true or false/);
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig, verifySessionToken, type Goal, type TicketDetail } from "@cf/shared";
-import { Factory, conversation, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
+import { Factory, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { MemoryStore } from "../../../apps/api/src/store.ts";
 
@@ -421,4 +421,155 @@ test("branch names: from factory.yaml's pattern, then from the one set on the bo
   await factory.resume();
   assert.equal((await factory.branchPattern()).pattern, "feature/<pbi-id>-<work-slug>");
   assert.equal((await factory.setBranchPattern({ branchName: "" })).pattern, "factory/<goal-id>-<work-item-id>-<work-slug>");
+});
+
+const reviewed = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos:
+    - { id: orders-api, project: Source A, repository: orders-api }
+    - { id: portal-web, project: Source B, repository: portal-web, review: false }
+sessions: { maxConcurrent: 5, maxOpenPullRequests: 5 }
+review: { enabled: true, maxRounds: 2 }
+`);
+
+const verdict = (over: Record<string, unknown> = {}) => ({
+  verdict: "approve", summary: "Does what the task asks.",
+  hunks: [{ file: "src/export.ts", hunk: "*", class: "task", evidence: "the task asks for it", covered_by: ["tests/export.test.ts"] }],
+  functional_impact: { present: false, uncertain: false, description: "", evidence: "" },
+  test_gaps: [], concerns: [], obsolete_tests: [], prior_findings: [], ...over,
+});
+const reviewReport = (verdicts: unknown[], over: Record<string, unknown> = {}) => ({
+  facts: { head: "0123456789abcdef", files: [{ path: "src/export.ts", status: "M", test: false }], lines: 12, guards: [] }, verdicts, checks: [], ...over,
+});
+const pushed = { outcome: "pushed", summary: "Added the export.", prUrl: "https://dev.azure.com/contoso/pr/7", prId: 7 };
+
+test("review: a pushed change goes to a review session with a read-only token before it waits for a person", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(reviewed, store, launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  assert.equal(verifySessionToken(launcher.launched[0]!.token, "key")?.review, undefined, "the author's token can push");
+  assert.equal((await factory.goalForSession(goal.id)).reviewed, true);
+
+  const queued = await factory.finish(goal.id, pushed);
+  assert.deepEqual([queued.status, queued.stage, queued.review?.state, queued.prId], ["queued", "review", "queued", 7]);
+  await factory.tick();
+  const running = (await store.getGoal(goal.id))!;
+  assert.deepEqual([running.status, running.review?.state, running.sessions, running.autoSessions], ["running", "running", 2, 1]);
+  assert.equal(verifySessionToken(launcher.launched[1]!.token, "key")?.review, true);
+  // The reviewer gets the author's summary as a claim, and none of the conversation.
+  const forReviewer = await factory.goalForSession(goal.id);
+  assert.deepEqual(forReviewer.review, { round: 1, findings: [], authorSummary: "Added the export." });
+  assert.equal(forReviewer.followUp, undefined);
+  await assert.rejects(factory.finish(goal.id, pushed).then(() => factory.finishReview(goal.id, {})), /no review is running/, "a result is not a review");
+});
+
+test("review: findings go back to the author, its answers go to the next round, and a pass waits for a person", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(reviewed, store, launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+
+  const first = await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", test_gaps: ["the filter is not tested"], concerns: ["the file is read twice"] })]));
+  assert.deepEqual([first.goal.status, first.goal.stage, first.goal.review?.state, first.goal.review?.round], ["queued", "build", "changes_requested", 1]);
+  assert.deepEqual(first.goal.review?.findings.map((f) => [f.id, f.class]), [["r1-1", "test_gap"], ["r1-2", "concern"]]);
+  assert.match(first.comment, /round 1: changes requested/);
+  assert.equal(first.goal.review?.ruleVersion?.length, 12);
+
+  // The author's next session is the factory's own: it gets the findings, and it is not a follow-up.
+  await factory.tick();
+  const fix = await factory.goalForSession(goal.id);
+  assert.deepEqual(fix.fix?.findings.map((f) => f.id), ["r1-1", "r1-2"]);
+  assert.equal(verifySessionToken(launcher.launched[2]!.token, "key")?.review, undefined);
+  assert.equal((await factory.status()).followUps, 0);
+
+  const answered = await factory.finish(goal.id, { ...pushed, summary: "Added a test.", answers: [{ id: "r1-2", kind: "disagree", reason: "the second read is the stream" }] });
+  assert.deepEqual([answered.status, answered.stage, answered.review?.state], ["queued", "review", "queued"]);
+  assert.deepEqual(answered.review?.findings.map((f) => f.answers.at(-1)?.kind), ["fixed", "disagree"]);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(goal.id)).review?.round, 2);
+
+  const second = await factory.finishReview(goal.id, reviewReport([verdict({ prior_findings: [{ id: "r1-1", status: "resolved", reason: "tested now" }, { id: "r1-2", status: "accepted_rebuttal", reason: "it is the stream" }] })]));
+  assert.deepEqual([second.goal.status, second.goal.stage, second.goal.review?.state, second.goal.review?.findings.length], ["pr_open", "review", "passed", 0]);
+  assert.match(second.comment, /round 2: passed/);
+  const types = (await store.listEvents(goal.id)).map((e) => e.type);
+  assert.deepEqual(types.filter((t) => t.startsWith("review.")), ["review.queued", "review.changes_requested", "review.queued", "review.passed"]);
+  // Four sessions ran; none of the three after the first was a person's follow-up, so replies are all still there.
+  assert.equal((await store.getGoal(goal.id))?.sessions, 4);
+  assert.equal((await factory.status()).followUps, 0);
+  await factory.reply(goal.id, { text: "Also include archived orders" });
+});
+
+test("review: a person decides at the round limit, and their reply starts the rounds again", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(reviewed, store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  const gap = () => verdict({ verdict: "changes_requested", test_gaps: ["the filter is not tested"], prior_findings: [{ id: "r1-1", status: "open", reason: "still not tested" }] });
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  await factory.finishReview(goal.id, reviewReport([gap()]));
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  const held = await factory.finishReview(goal.id, reviewReport([gap()]));
+  assert.deepEqual([held.goal.status, held.goal.review?.state, held.goal.review?.round], ["pr_open", "held", 2]);
+  assert.match(held.goal.review!.reason!, /still open after 2 rounds/);
+  assert.deepEqual(held.goal.review?.findings.map((f) => f.id), ["r1-1"]);
+
+  await factory.reply(goal.id, { text: "Test the filter with an empty list" });
+  await factory.tick();
+  assert.ok((await factory.goalForSession(goal.id)).followUp, "a person's reply is a follow-up, not an answer to the review");
+  const again = await factory.finish(goal.id, pushed);
+  assert.deepEqual([again.review?.state, again.review?.round], ["queued", 0]);
+  assert.equal((await factory.status()).followUps, 1);
+});
+
+test("review: an unusable report or a lost pod holds the review; it does not fail the change", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(reviewed, store, launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  // A verdict that says nothing about a changed file is not judged.
+  const bad = await factory.finishReview(goal.id, reviewReport([verdict({ hunks: [] })]));
+  assert.deepEqual([bad.goal.status, bad.goal.review?.state], ["pr_open", "held"]);
+  assert.match(bad.goal.review!.reason!, /could not be used \(no class given for src\/export\.ts\)/);
+
+  const other = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(other.id, { ...pushed, prId: 8 });
+  await factory.tick();
+  launcher.states.delete(other.id);
+  const stored = (store as unknown as { goals: Map<string, Goal> }).goals;
+  stored.set(other.id, { ...stored.get(other.id)!, updatedAt: new Date(Date.now() - 60_000).toISOString() });
+  await factory.tick();
+  const lost = (await store.getGoal(other.id))!;
+  assert.deepEqual([lost.status, lost.review?.state], ["pr_open", "held"]);
+  assert.match(lost.review!.reason!, /review session's pod disappeared/);
+
+  // A change to what only a person may change is held whatever a reviewer would say.
+  const third = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(third.id, { ...pushed, prId: 9 });
+  await factory.tick();
+  const guarded = await factory.finishReview(third.id, reviewReport([], { facts: { head: "abc", files: [{ path: "AGENTS.md", status: "M", test: false }], lines: 2, guards: [], hold: "the change touches AGENTS.md" } }));
+  assert.deepEqual([guarded.goal.review?.state, guarded.goal.review?.reason], ["held", "the change touches AGENTS.md"]);
+});
+
+test("review: off for a repository, its pull request waits for a person as before", async () => {
+  const factory = new Factory(reviewed, new MemoryStore(), new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal({ ...task, repoId: "portal-web" });
+  await factory.tick();
+  const done = await factory.finish(goal.id, pushed);
+  assert.deepEqual([done.status, done.review], ["pr_open", undefined]);
+  assert.equal(ruleVersion("a") === ruleVersion("b"), false);
 });

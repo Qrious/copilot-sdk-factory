@@ -1,7 +1,8 @@
 import { mkdirSync } from "node:fs";
-import { requireEnv, type SessionResult } from "@cf/shared";
+import { parseAnswers, requireEnv, type Assignment, type ReviewReport, type SessionResult } from "@cf/shared";
 import { Broker } from "./broker.ts";
-import { runScripted } from "./scripted.ts";
+import { runReview, type Reviewer } from "./review.ts";
+import { runScripted, scriptedReviewer } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
 import { dockerState, setUpApp, stopApp } from "./app.ts";
 import { REPLAY_STOPS, cloneAlongside, commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt, type Replay } from "./workspace.ts";
@@ -11,9 +12,33 @@ const sessionToken = requireEnv("SESSION_TOKEN");
 const broker = new Broker(brokerUrl, sessionToken);
 const workRoot = process.env.WORK_DIR ?? "/work";
 
-async function run(): Promise<SessionResult> {
-  const assignment = await broker.assignment();
-  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : ""}`);
+/** A review session: it reads the goal's branch, asks a fresh reviewer for a verdict and reports that. It pushes nothing. */
+async function review(assignment: Assignment): Promise<ReviewReport> {
+  broker.event("runner.start", `Review session for "${assignment.title}" in ${assignment.repoId}, round ${assignment.review!.round}`);
+  mkdirSync(workRoot, { recursive: true });
+  const workspace = `${workRoot}/${assignment.path}`;
+  const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
+  if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
+  trustFactoryAuthority();
+  let reviewer: Reviewer;
+  if (process.env.FACTORY_AGENT === "scripted") {
+    reviewer = scriptedReviewer(assignment, workspace, broker);
+  } else {
+    const { runCopilot } = await import("./session.ts");
+    const copilotToken = await broker.copilotToken();
+    // Every run is a new session: a second reviewer, or a second try, knows nothing of the one before.
+    reviewer = async (prompt, minutes) => {
+      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, undefined, { prompt, packet: `${workRoot}/review`, minutes });
+      if (outcome.timedOut) throw new Error(`the reviewer did not finish in ${minutes} minutes`);
+      if (!outcome.summary && outcome.error) throw new Error(outcome.error);
+      return outcome.summary;
+    };
+  }
+  return runReview(assignment, broker, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth, reviewer);
+}
+
+async function run(assignment: Assignment): Promise<SessionResult> {
+  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
 
   // The repository is reached through the broker, which adds the Azure DevOps
   // credential. The header below is this session's own token: it works only
@@ -25,7 +50,7 @@ async function run(): Promise<SessionResult> {
   const prepared = await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth);
   broker.event("runner.clone", assignment.baseBranch
     ? `Cloned ${assignment.repoId} from ${assignment.baseBranch}; only this goal's commits will go to ${assignment.defaultBranch}`
-    : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists ? ` and continued ${assignment.branch}` : ` and created ${assignment.branch}`}`);
+    : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists || assignment.fix ? ` and continued ${assignment.branch}` : ` and created ${assignment.branch}`}`);
   for (const repo of await cloneAlongside(assignment, brokerUrl, workRoot, auth)) {
     broker.event(repo.error ? "runner.error" : "runner.clone", repo.error ? `Could not clone ${repo.name} alongside: ${repo.error}` : `Cloned ${repo.name} alongside, read only, into ${repo.path}`);
   }
@@ -66,35 +91,56 @@ async function run(): Promise<SessionResult> {
   // Not in the middle of a move: what lies uncommitted then is a half-resolved conflict, and deliver() puts it aside.
   if (!moving && (await commitLeftovers(workspace, assignment.title))) broker.event("runner.commit", "Committed changes the session left uncommitted");
   const notes = [outcome.timedOut ? `The session was stopped at its ${assignment.timeoutMinutes}-minute limit.` : "", outcome.error ? `The session reported an error: ${outcome.error}` : ""].filter(Boolean);
-  const summary = [outcome.summary || "The session ended without a summary.", ...notes].join("\n\n");
+  // A session that answers a review ends its summary with what it says about each finding; that part is for the factory.
+  const answered = assignment.fix ? parseAnswers(outcome.summary, assignment.fix.findings, assignment.fix.round) : undefined;
+  const answers = answered ? { answers: [...answered.answers].map(([id, answer]) => ({ id, kind: answer.kind, reason: answer.reason })) } : {};
+  const summary = [(answered?.summary ?? outcome.summary) || "The session ended without a summary.", ...notes].join("\n\n");
   const delivered = await deliver(assignment, workspace, prepared, moving);
   if (delivered.problem) {
     broker.event("runner.conflict", delivered.problem);
     return { outcome: "failed", summary: `${summary}\n\n${delivered.problem}` };
   }
-  if (!delivered.pushed) return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary };
+  if (!delivered.pushed) return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary, ...answers };
   broker.event("runner.push", `Pushed ${assignment.branch} (${delivered.commits} new commit${delivered.commits === 1 ? "" : "s"})`);
-  if (!delivered.resolved) return { outcome: "pushed", summary };
+  if (!delivered.resolved) return { outcome: "pushed", summary, ...answers };
   // A reviewer has to know which files the agent adapted, and that nothing here could build them.
   const resolved = `Moved from ${assignment.baseBranch} to ${assignment.defaultBranch} with conflicts in ${delivered.resolved.join(", ")}. The agent resolved them; the result was not built or tested against ${assignment.defaultBranch}. Review those files.`;
   broker.event("runner.replay", resolved);
   // The note must survive the summary's length limit, so a long summary gives way to it.
-  return { outcome: "pushed", summary: `${summary.slice(0, 3400)}\n\n${resolved}` };
+  return { outcome: "pushed", summary: `${summary.slice(0, 3400)}\n\n${resolved}`, ...answers };
 }
 
-let result: SessionResult;
+// The session token must not travel into the UI inside an error message.
+const scrub = (error: unknown) => (error instanceof Error ? error.message : String(error)).split(sessionToken).join("[session token]");
+
+let result: SessionResult | undefined;
+let report: ReviewReport | undefined;
 try {
-  result = await run();
+  const assignment = await broker.assignment();
+  if (assignment.review) {
+    try {
+      report = await review(assignment);
+    } catch (error) {
+      // No verdict is not a verdict against the change: the review is held for a person.
+      report = { facts: { head: "", files: [], lines: 0, guards: [] }, verdicts: [], checks: [], problem: `the review session failed: ${scrub(error).slice(0, 400)}` };
+      broker.event("runner.error", report.problem!);
+    }
+  } else {
+    result = await run(assignment);
+  }
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  // The session token must not travel into the UI inside an error message.
-  result = { outcome: "failed", summary: message.split(sessionToken).join("[session token]") };
+  result = { outcome: "failed", summary: scrub(error) };
   broker.event("runner.error", result.summary);
 }
 await broker.flush();
 try {
-  const reply = await broker.result(result);
-  console.log(`Reported ${result.outcome}${reply.prUrl ? `: ${reply.prUrl}` : ""}`);
+  if (report) {
+    const reply = await broker.review(report);
+    console.log(`Reported a review: ${reply.state ?? "unknown"}${reply.reason ? ` (${reply.reason})` : ""}`);
+    process.exit(0);
+  }
+  const reply = await broker.result(result!);
+  console.log(`Reported ${result!.outcome}${reply.prUrl ? `: ${reply.prUrl}` : ""}`);
   process.exit(0);
 } catch (error) {
   console.error(`Could not report the result: ${error instanceof Error ? error.message : error}`);

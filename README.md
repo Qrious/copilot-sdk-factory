@@ -18,11 +18,11 @@ The design follows Anthropic's AI-native SDLC stages and the principles of
 loop engineering, with [OpenSpec](https://github.com/Fission-AI/OpenSpec) as the
 planned artifact flow. Read [docs/design.md](docs/design.md) for the whole picture.
 
-> **Status: Phase 1 of 5, not yet run against real services.** One ad hoc task
-> goes from the web app to a draft pull request, and an end-to-end test proves
-> the chain on a laptop against a fake Azure DevOps with a scripted agent. A real
-> Copilot session, real Azure DevOps and Sysbox on WSL2 are the open spikes. See
-> [Status](#status).
+> **Status: Phase 1 of 5, in use for simple pull requests.** A task goes from
+> the web app to a draft pull request, with a real Copilot session against real
+> Azure DevOps under Sysbox on WSL2, and an end-to-end test proves the chain on
+> a laptop against a fake Azure DevOps with a scripted agent. The OpenSpec flow
+> is not built. See [Status](#status).
 
 ## How it works
 
@@ -52,7 +52,9 @@ session Job. The runner in the pod asks the broker for its assignment, clones
 through the broker's git proxy, and runs Copilot with the permission handler.
 When the session ends it commits what is left, pushes its branch, and reports.
 The broker then opens a draft pull request, and the API follows that pull
-request until someone merges or abandons it.
+request until someone merges or abandons it. With review on, a second session
+that can only read reviews the change first, and what it finds goes back to
+the session that wrote it (see [AI review](#ai-review)).
 
 ## Getting started
 
@@ -236,6 +238,13 @@ wrong value stops the services at start with a message that names the key.
 | `sessions.models` | none | More model ids the board's picker offers |
 | `sessions.commitName` | `Copilot Factory` | Who the session's commits are from |
 | `sessions.commitEmail` | `copilot-factory@localhost` | The address on those commits |
+| `review.enabled` | `false` | Whether a separate session reviews each change before the pull request waits for you |
+| `repos[].review` | `review.enabled` | The same, for one repository |
+| `review.maxRounds` | `3` | Rounds of review with the author before a person decides (1 to 10) |
+| `review.significantLines` | `400` | A change of more lines than this gets a second reviewer |
+| `review.significantFiles` | `15` | And so does a change of more files than this |
+| `review.model` | the goal's model | The model the reviewer runs with |
+| `review.comment` | `true` | Post each round's outcome on the pull request as a comment |
 
 ### Running the product (Aspire)
 
@@ -284,7 +293,7 @@ See [instructions/README.md](instructions/README.md).
 ### The views
 
 - **Work**: your tickets (Tasks grouped under their PBI or Bug, with finished Tasks folded away and a long list scrolling) and the goals moving through the stages. Closed goals stay for a week, or until you remove them from the board; a removed goal still counts in Metrics. The **Board / Office** switch shows the same goals as an open-plan office seen from a corner instead of columns: a person typing at a desk for every running session (as many desks as `sessions.maxConcurrent`, with a free desk's owner at the coffee machine), queued tasks in the lobby, open pull requests at review desks (as many as `sessions.maxOpenPullRequests`), goals that ended without a merge in the corridor, and a trophy for each merge this week. Everyone stands in a ring in the colour of their status. The desks are behind glass with one gap; when the factory is paused the gap is shut and the lights are off. A click on a person opens the same session panel as a card does. Under a task's name is what its sessions have used so far (tokens, and the cost the model calls report), and the top bar and the line above the office say what the Copilot subscription has left, once a session has reported it; the simulated session makes both up, and the report from a real subscription has not been seen yet. The people and furniture are sprites drawn by an image model, bundled with the board.
-- **Inbox**: what is waiting on you. In a dark factory this is the main screen, and it should get shorter.
+- **Inbox**: what is waiting on you: AI reviews held for you first, then pull requests to review and sessions that ended without one. In a dark factory this is the main screen, and it should get shorter.
 - **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
 - **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.
 
@@ -311,6 +320,26 @@ give twice belongs there.
 Click a ticket in the Plan column to read it (description, acceptance
 criteria, repro steps, discussion) in a window over the board, without leaving
 for Azure DevOps.
+
+### AI review
+
+With `review.enabled: true` (or `review: true` on a repository), a change is
+reviewed by a second session before its pull request waits for you. The goal
+stays in the board's **Review** column the whole time, and its card says where
+the review stands.
+
+- **A separate reviewer.** The review runs in its own pod with a new Copilot session. It gets the task, the diff, the review rule and the author's closing summary, which it is told to treat as a claim. It gets nothing of the author's conversation or of your replies, and none of the board's skills or MCP servers.
+- **Read only.** The reviewer's session token cannot push: the broker forwards only `git fetch` for it and refuses a result from it. Its permission rules allow reading files and read-only commands (`git diff`, `git log`, `grep`), and nothing that writes, builds, runs tests or fetches. So it judges whether the tests cover the change by reading them; it does not run them.
+- **One rule for both.** The author and the reviewer are given the same text ([packages/shared/src/reviewRule.ts](packages/shared/src/reviewRule.ts)): a change contains only what its task needs, and never makes a test easier to pass. The reviewer gives every changed file's hunks a class of that rule. A hash of the text is recorded with every review, so you can tell which rule a review used. A `REVIEW.md` at the root of a repository adds that repository's own rules; a session cannot change it.
+- **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
+- **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, or one the first reviewer says changes behaviour a user can observe. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
+- **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of the Inbox.
+- **A comment, never an approval.** Each round's outcome is posted on the pull request as a comment (`review.comment`), open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
+
+A reviewer that gives no usable verdict is asked once more, in a new session.
+If that fails too, or the review pod is lost, the review is held for you; it
+never counts against the change. A reply of yours to a held review starts a
+follow-up session as usual, and the rounds begin again after it.
 
 ### Tiers
 
@@ -357,6 +386,7 @@ but a shell command can be written in more ways than its rules can read.
 - Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository.
 - OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a single-use state that lasts ten minutes, `https` addresses only), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
 - Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
+- A review session's token is marked as one. The broker forwards only `git fetch` for it, gives it no MCP server, and takes a review from it and not a result. Its verdict is checked and judged by the API, outside the pod.
 - The web app has no login. It is bound to 127.0.0.1 and refuses cross-site requests and unknown host names. Do not expose it another way.
 
 ## Status
@@ -365,7 +395,7 @@ The design has five phases ([docs/design.md](docs/design.md#10-phases)).
 Phase 1, the walking skeleton, is built:
 
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
-- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. Read only; starting work from a ticket is next.
+- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. A goal starts from a ticket by hand; automatic intake is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
 - Four views: **Work** (the board, or the same goals as an office seen from a corner), **Inbox** (pull requests to review, sessions that ended without one, a stop trigger), **Metrics** (speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Factory** (limits, pause, repositories, tickets, feeds, saved instructions).
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
@@ -374,6 +404,7 @@ Phase 1, the walking skeleton, is built:
 - The first three rungs of the permission handler: hard deny, rule allow, tier.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
 - A model per task, from a list in `factory.yaml`, and OAuth sign-in for remote MCP servers.
+- The first part of Phase 5: a review of each change by a separate, read-only session, with findings going back to the author for a few rounds, off unless switched on. It reviews against the task and the review rule; reviewing against OpenSpec delta specs, archiving on approval and the eval set wait for the OpenSpec flow.
 - A session image with git, Node 24 and the .NET 10 SDK.
 
 **Verified** on macOS with Docker Desktop, by the end-to-end test. Session pods
@@ -387,27 +418,41 @@ OAuth sign-in for MCP servers is checked by unit tests against a stand-in
 sign-in server, and its discovery step was tried once against a public MCP
 server. A whole sign-in with a real provider, and a real session calling a
 server signed in to that way, have not been run. The model choice is checked
-up to the assignment a session gets; that a real Copilot session honours it is
-part of spike S2. The same goes for live command output: the collecting,
-capping and scrubbing are unit tested and the path to the board is in the
-end-to-end test, but that the Copilot runtime sends `tool.shell_output` events
-in a session pod has not been seen with a real session. If it does not, the
-output still appears, all at once when the command ends.
+up to the assignment a session gets; that a real Copilot session honours it
+has not been checked. Live command output is unit tested (collecting, capping,
+scrubbing), its path to the board is in the end-to-end test, and it has been
+seen arriving while a command runs in a real session.
+
+AI review is checked by unit tests (the verdict checks, the judging, the
+goal's states, the read-only token and rules) and by the end-to-end test, where
+a scripted reviewer and a scripted author go two rounds and the reviewer's push
+is refused. It has not been run with a real Copilot session: whether a model
+keeps to the verdict's JSON shape, how good its findings are, and how many
+premium requests a review costs are not known. The call that posts the comment
+has only been made against the fake Azure DevOps.
 
 A repository alongside from a local clone is checked by unit tests with a real
 `git clone`, and by the end-to-end test with a clone inside its cluster. The
 `bootstrap/deploy.sh` step that mounts your `local-repos/` folder under WSL2,
 and moving that mount with `LOCAL_REPOS`, have not been run.
 
-**Not verified yet** (the Phase 0 spikes, which need a Windows machine and real
-credentials):
+**Seen on a real setup** (WSL2, by the owner, with simple pull requests; no
+notes under `docs/spikes/` yet):
+
+| Spike | What was seen |
+|---|---|
+| S1 | Session pods run under Sysbox on k3s on WSL2, and a session with `docker: true` started its product. |
+| S2 | A real Copilot session runs headless in a pod, through the gateway, and ends in a draft pull request. |
+| S3 | Git and pull requests against real Azure DevOps, and a package restore from a private Azure Artifacts feed through the feed proxy. |
+| S4 | It works on the network it was run on. TLS inspection is handled by `certificates/`; an explicit proxy that must be used for outbound traffic is not, as the gateway connects straight out today. |
+
+**Not verified yet:**
 
 | Spike | Question |
 |---|---|
-| S1 | Does Sysbox run under k3s on the WSL2 kernel, and does a Docker engine start inside a session pod for Aspire? (The end-to-end test runs without Sysbox, so it checks the alongside clone and `factory-app`, not Docker.) |
-| S2 | Does a real Copilot session run headless in a pod? Which hosts does it need, and does the organization's policy let a program approve tool calls? |
-| S3 | Git, pull requests and feeds against real Azure DevOps, including the host package downloads redirect to. |
-| S4 | Does it work behind the company network? TLS inspection is handled by `certificates/`; an explicit proxy that must be used for outbound traffic is not, as the gateway connects straight out today. |
+| S3, in part | That branch policies refuse a direct push to each listed repository's production branches, and a feed that a `nuget.config` names by its ID. |
+| S5 | Is headless SDK use allowed by the Copilot licence in use and its organization's policy? A question for whoever owns the licence, not a test. |
+| S6 | Do OpenSpec's Copilot skills load and run headless through the SDK, and does `continue` stop cleanly after one artifact? Nothing has run OpenSpec yet. |
 
 **Known limits of Phase 1:**
 

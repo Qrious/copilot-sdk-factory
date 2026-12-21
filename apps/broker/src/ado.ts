@@ -60,6 +60,22 @@ export async function createDraftPullRequest(organization: string, repo: RepoCon
   return { id: created.pullRequestId, url: `${repoGitUrl(organization, repo)}/pullrequest/${created.pullRequestId}` };
 }
 
+/**
+ * Adds a comment thread to a pull request. `open` leaves the thread active,
+ * for something that still needs doing; otherwise it is posted closed, as a note.
+ * It is a comment only: the factory never votes on a pull request.
+ */
+export async function commentOnPullRequest(organization: string, repo: RepoConfig, pat: string, id: number, content: string, open: boolean): Promise<void> {
+  const response = await fetch(`${pullRequestsApi(organization, repo)}/${id}/threads?api-version=7.1`, {
+    method: "POST",
+    headers: { authorization: basic(pat), "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ comments: [{ parentCommentId: 0, content: content.slice(0, 4000), commentType: "text" }], status: open ? "active" : "closed" }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (!response.ok) throw new Error(`Azure DevOps did not add the comment to pull request ${id} (${response.status}): ${(await response.text()).slice(0, 200)}`);
+}
+
 /** Whether a pull request is still open, was merged (`completed`) or was abandoned. */
 export async function getPullRequestState(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PullRequestState> {
   const response = await fetch(`${pullRequestsApi(organization, repo)}/${id}?api-version=7.1`, {

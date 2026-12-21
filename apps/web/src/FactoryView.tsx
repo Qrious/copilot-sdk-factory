@@ -60,7 +60,7 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
       <h3>Repositories</h3>
       <table className="viz-table">
         <thead>
-          <tr><th>Id</th><th>Azure DevOps</th><th>Sessions start from</th><th>Pull requests to</th><th>Default tier</th></tr>
+          <tr><th>Id</th><th>Azure DevOps</th><th>Sessions start from</th><th>Pull requests to</th><th>Default tier</th><th>AI review</th></tr>
         </thead>
         <tbody>
           {info.repos.map((repo) => (
@@ -70,10 +70,17 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
               <td><code>{repo.baseBranch ?? repo.defaultBranch}</code></td>
               <td><code>{repo.defaultBranch}</code></td>
               <td>{repo.defaultTier}</td>
+              <td>{repo.review ? "on" : "off"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      <p className="muted hint">
+        With AI review on, a separate session that can only read reviews each change before it waits for you: at most {info.review.maxRounds} round{info.review.maxRounds === 1 ? "" : "s"} with the author,
+        a second reviewer for a change of more than {info.review.significantLines} lines or {info.review.significantFiles} files or one that changes behaviour
+        {info.review.model ? <>, with the model <code>{info.review.model}</code></> : ""}. {info.review.comment ? "Each round's outcome is posted on the pull request as a comment." : "Outcomes are not posted on the pull request."} Set
+        under <code>review</code> in factory.yaml, and per repository with <code>review: true</code> or <code>false</code>.
+      </p>
 
       <h3>Tickets</h3>
       <p>

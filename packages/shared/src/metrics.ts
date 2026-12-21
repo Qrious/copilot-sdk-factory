@@ -73,6 +73,8 @@ export interface Metrics {
 
 const HOUR = 3_600_000;
 const OUTCOME = /^factory\.(pr_open|no_changes|failed|stopped)$/;
+/** How a review session ended. */
+const REVIEWED = /^review\.(passed|held|changes_requested)$/;
 
 export function median(values: number[]): number | undefined {
   if (values.length === 0) return undefined;
@@ -187,6 +189,19 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
             }
           }
         }
+      } else if (e.type === "review.queued") {
+        // The change goes to a review session first: nobody is waiting on a person yet.
+        prOpenedAt = undefined;
+        waitingSince = at;
+      } else if (REVIEWED.test(e.type)) {
+        // A review session ended. Its time is agent time; what comes next is the author again, or a person.
+        if (sessionStart !== undefined && counts) {
+          time.agentHours += (at - sessionStart) / HOUR;
+          sessionMinutes.push((at - sessionStart) / 60_000);
+        }
+        sessionStart = undefined;
+        if (e.type === "review.changes_requested") waitingSince = at;
+        else prOpenedAt = at;
       } else if (e.type === "factory.failed" && counts) {
         // A failure outside a session (the pod could not start).
         failedSessions += 1;

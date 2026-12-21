@@ -22,6 +22,7 @@ azureDevOps:
       tier:
         default: routine
         critical: ["**/Auth/**", "**/Migrations/**"]
+      # review: false                     # this repository's changes are not reviewed by a separate session, whatever review.enabled says
       # Optional, for a product that runs through an Aspire AppHost in another repository:
       # baseBranch: linux-support         # where sessions start; PRs still go to defaultBranch
       # path: Orders                      # this repo's folder in the session (default: repo)
@@ -53,3 +54,13 @@ sessions:
   # branchName: feature/<pbi-id>-<work-slug>   # how a goal's branch is named; also set on the board (Factory). Placeholders: <goal-id> <work-slug> <pbi-id> <work-item-id> <type>
   commitName: Copilot Factory   # who the session's commits are from
   commitEmail: copilot-factory@your-org.example
+
+# The review of each change by a separate session that can only read, before
+# the pull request waits for you. Findings go back to the author's session.
+review:
+  enabled: true                 # false (the default) when left out; a repository can say otherwise with review: true or false
+  maxRounds: 3                  # rounds of review with the author before a person decides
+  significantLines: 400         # a change of more lines than this gets a second reviewer, who does not see the first one's answer
+  significantFiles: 15          # and so does a change of more files than this, or one that changes behaviour
+  # model: gpt-5                # the reviewer's model; left out, the goal's own
+  comment: true                 # post each round's outcome on the pull request as a comment

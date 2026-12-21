@@ -1,4 +1,4 @@
-import type { Assignment, NewSessionEvent, SessionResult } from "@cf/shared";
+import type { Assignment, NewSessionEvent, ReviewReport, SessionResult } from "@cf/shared";
 
 /** The runner's side of the broker's session endpoints. */
 export class Broker {
@@ -35,6 +35,11 @@ export class Broker {
 
   result(result: SessionResult): Promise<{ prUrl?: string }> {
     return this.call("POST", "/session/result", result);
+  }
+
+  /** A review session's report. The answer says what the factory decided from it. */
+  review(report: ReviewReport): Promise<{ state?: string; reason?: string }> {
+    return this.call("POST", "/session/review", report);
   }
 
   /** Queues an event for the UI. Events are sent in batches and never block the session. */

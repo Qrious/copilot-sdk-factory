@@ -1,4 +1,5 @@
 // Types shared by the API, the broker, the runner and the web app.
+import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
 
 export const STAGES = ["plan", "design", "build", "test", "review"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -44,6 +45,10 @@ export interface Goal {
   followUp?: string;
   /** How many sessions have run for this goal. */
   sessions?: number;
+  /** How many of them the factory started by itself: reviews, and the author answering a review. They are not follow-ups. */
+  autoSessions?: number;
+  /** Where the review of this goal's change by a separate session stands, when review is on for its repository. */
+  review?: Review;
   /** Why the goal failed, or what the session reported when it ended. */
   summary?: string;
   /** What this goal's sessions have used so far, added up from their model calls. */
@@ -121,6 +126,26 @@ export interface Assignment {
   instructionFiles?: string[];
   /** Set when this session answers a person's reply to an earlier session on the same goal. */
   followUp?: FollowUp;
+  /** Set when review is on: the rule this change will be reviewed against, for the author to read. */
+  reviewRule?: string;
+  /** Set when this session answers a review: the findings to fix or dispute, on the goal's existing branch. */
+  fix?: { round: number; findings: ReviewFinding[] };
+  /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
+  review?: ReviewAssignment;
+}
+
+/** What a review session is given. Nothing of the author's conversation is in it, only what the author claimed at the end. */
+export interface ReviewAssignment {
+  /** This round's number, from 1. */
+  round: number;
+  rule: string;
+  /** The findings still open from earlier rounds, with what the author answered. */
+  findings: ReviewFinding[];
+  /** The author's own summary of the change: a claim to check, not evidence. */
+  authorSummary: string;
+  maxRounds: number;
+  significantLines: number;
+  significantFiles: number;
 }
 
 /** One turn of the conversation on a goal, as the next session reads it. */
@@ -147,11 +172,18 @@ export interface RepoCommands {
 export interface SessionResult {
   outcome: "pushed" | "no_changes" | "failed";
   summary: string;
+  /** From a session that answered a review: what it says about each finding. */
+  answers?: Array<{ id: string } & Omit<FindingAnswer, "round">>;
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
 export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
   followUp?: FollowUp;
+  /** Review is on for this goal's repository. */
+  reviewed?: boolean;
+  fix?: Assignment["fix"];
+  /** This session is the reviewer: the round, the open findings and the author's summary. */
+  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary">;
 };
 
 /**

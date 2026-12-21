@@ -75,3 +75,28 @@ test("metrics: speed, where the time went, autonomy, failures and cost", () => {
   ]);
   assert.deepEqual(m.failures, [{ cause: "Changes conflict with the target branch", count: 1 }]);
 });
+
+test("metrics: a review session's time is agent time, and a person's review starts when it has passed", () => {
+  const now = new Date("2026-12-21T12:00:00Z");
+  // Build 1 h, wait 0.5 h, review 0.5 h (changes), wait 0.5 h, answer 1 h, review 0.5 h (passed), then a person takes 3 h.
+  const goals = [goal("r", "merged", "2026-12-21T00:00:00Z", { sessions: 4, autoSessions: 3 })];
+  const events = [
+    ev("r", "2026-12-21T00:00:00Z", "factory.started"),
+    ev("r", "2026-12-21T01:00:00Z", "factory.pr_open", "Done"),
+    ev("r", "2026-12-21T01:00:00Z", "review.queued"),
+    ev("r", "2026-12-21T01:30:00Z", "factory.started"),
+    ev("r", "2026-12-21T02:00:00Z", "review.changes_requested"),
+    ev("r", "2026-12-21T02:30:00Z", "factory.started"),
+    ev("r", "2026-12-21T03:30:00Z", "factory.pr_open", "Fixed"),
+    ev("r", "2026-12-21T03:30:00Z", "review.queued"),
+    ev("r", "2026-12-21T03:30:00Z", "factory.started"),
+    ev("r", "2026-12-21T04:00:00Z", "review.passed"),
+    ev("r", "2026-12-21T07:00:00Z", "factory.merged"),
+  ];
+  const m = computeMetrics(goals, events, now, 1);
+  assert.deepEqual(m.time, { queuedHours: 1, agentHours: 3, reviewHours: 3 });
+  assert.equal(m.sessions, 4);
+  assert.equal(m.followUps, 0, "the factory's own sessions are not follow-ups");
+  assert.equal(m.kpis.firstPassShare, 1);
+  assert.equal(m.kpis.medianReviewHours, 3);
+});

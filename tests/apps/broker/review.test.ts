@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, test } from "node:test";
+import { parseConfig, signSessionToken, type Assignment } from "@cf/shared";
+import { brokerServer } from "../../../apps/broker/src/server.ts";
+
+const config = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+review: { enabled: true, model: gpt-5 }
+`);
+
+let api: Server;
+let broker: Server;
+let base = "";
+const reviews: unknown[] = [];
+const comments: Array<{ id: number; content: string; open: boolean }> = [];
+let failComment = false;
+let state = "changes_requested";
+const events: unknown[] = [];
+
+before(async () => {
+  // A stand-in for the factory API's internal port, with a goal whose review is running.
+  api = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url?.endsWith("/review")) {
+        reviews.push(body);
+        return void res.end(JSON.stringify({ goal: { id: "g1", prId: 7, review: { state, round: 1, findings: [], reason: "1 finding for the author" } }, comment: "**Factory review, round 1**" }));
+      }
+      if (req.url?.endsWith("/events")) events.push(body);
+      if (req.url?.includes("/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
+      if (req.url?.includes("/catalog/")) return void res.end(JSON.stringify({ skills: [{ id: "s", name: "a-skill", description: "d", body: "b", enabled: true, repos: "all" }], mcpServers: [] }));
+      res.end(JSON.stringify({
+        id: "g1", title: "Add CSV export", description: "Details", tier: "routine", repoId: "orders-api", branch: "factory/g1-add-csv-export", model: "claude-sonnet-4.5",
+        reviewed: true, review: { round: 1, findings: [], authorSummary: "Added it." },
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+  broker = brokerServer({
+    config, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token",
+    apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
+    comment: async (_org, _repo, _pat, id, content, open) => {
+      if (failComment) throw new Error("Azure DevOps did not add the comment");
+      comments.push({ id, content, open });
+    },
+  });
+  await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
+});
+
+after(() => {
+  api.close();
+  broker.close();
+});
+
+const token = (review: boolean) => signSessionToken({ goalId: "g1", repoId: "orders-api", exp: Math.floor(Date.now() / 1000) + 60, ...(review ? { review: true } : {}) }, "key");
+const auth = (review = true) => ({ authorization: `Bearer ${token(review)}`, "content-type": "application/json" });
+
+test("a review session cannot push, report a result or reach an MCP server", async () => {
+  const push = await fetch(`${base}/git/orders-api/git-receive-pack`, { method: "POST", headers: auth() });
+  assert.equal(push.status, 403);
+  assert.match(await push.text(), /review session is read only/);
+  assert.equal((await fetch(`${base}/git/orders-api/info/refs?service=git-receive-pack`, { headers: auth() })).status, 403);
+  const result = await fetch(`${base}/session/result`, { method: "POST", headers: auth(), body: JSON.stringify({ outcome: "pushed", summary: "" }) });
+  assert.equal(result.status, 403);
+  assert.equal((await fetch(`${base}/mcp/abc/`, { method: "POST", headers: auth(), body: "{}" })).status, 403);
+  // And a session that is not a review cannot report one.
+  assert.equal((await fetch(`${base}/session/review`, { method: "POST", headers: auth(false), body: "{}" })).status, 403);
+});
+
+test("a review session's assignment has the rule and the review's own model, and nothing from the board's catalog", async () => {
+  const assignment = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as Assignment;
+  assert.equal(assignment.review?.round, 1);
+  assert.match(assignment.review!.rule, /# The review rule/);
+  assert.deepEqual([assignment.review?.maxRounds, assignment.review?.significantLines, assignment.review?.significantFiles], [3, 400, 15]);
+  assert.equal(assignment.review?.authorSummary, "Added it.");
+  assert.equal(assignment.model, "gpt-5");
+  assert.equal(assignment.catalog, undefined);
+  // A token that is not a review's gets nothing for a goal whose review is running.
+  assert.equal((await fetch(`${base}/session`, { headers: auth(false) })).status, 409);
+});
+
+test("a review's outcome is posted on the pull request: open while something is left to do, closed when it passed", async () => {
+  const sent = await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [] }) });
+  assert.deepEqual(await sent.json(), { ok: true, state: "changes_requested", reason: "1 finding for the author" });
+  assert.deepEqual(reviews.at(-1), { verdicts: [] });
+  assert.deepEqual(comments.at(-1), { id: 7, content: "**Factory review, round 1**", open: true });
+  state = "passed";
+  await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: "{}" });
+  assert.equal(comments.at(-1)?.open, false);
+  // A comment that cannot be posted is recorded and changes nothing about the outcome.
+  failComment = true;
+  const before = comments.length;
+  const still = await fetch(`${base}/session/review`, { method: "POST", headers: auth(), body: "{}" });
+  assert.equal(still.status, 200);
+  assert.equal(comments.length, before);
+  assert.match(JSON.stringify(events.at(-1)), /not posted on the pull request/);
+});

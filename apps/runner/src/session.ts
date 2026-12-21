@@ -122,6 +122,22 @@ export function prompt(assignment: Assignment): string {
     for (const turn of assignment.followUp.history) lines.push("", turn.role === "person" ? "The person wrote:" : "A session ended with:", "", quote(turn.text));
     lines.push("", "# The person's reply, which this session answers", "", quote(assignment.followUp.message));
   }
+  if (assignment.fix) {
+    lines.push(
+      "", `# The review of your change (round ${assignment.fix.round})`, "",
+      "A separate reviewer read the change on this branch and found what is listed below. Its commits are on this branch; build on them.",
+      "For each finding, either fix it or disagree with it. Disagree only when the finding is wrong, and say why in a sentence: the reviewer reads your reason and decides. Do not answer a finding by weakening a test.", "",
+    );
+    for (const finding of assignment.fix.findings) {
+      lines.push(`- ${finding.id} (${finding.class.split("_").join(" ")}): ${finding.text}`);
+      const before = finding.answers.at(-1);
+      if (before?.kind === "disagree") lines.push(`  You disagreed before ("${before.reason}") and the reviewer left it open. Fix it now, or give a reason the reviewer has not heard: a finding disputed twice goes to a person.`);
+    }
+    lines.push(
+      "", "End your summary with your answer to every finding, as a JSON block exactly like this one:", "",
+      "```json", JSON.stringify({ answers: assignment.fix.findings.slice(0, 2).map((f, i) => (i === 0 ? { id: f.id, kind: "fixed", reason: "" } : { id: f.id, kind: "disagree", reason: "why the finding is wrong" })) }), "```",
+    );
+  }
   if (assignment.alongside.length > 0) {
     lines.push("", "# Repositories alongside", "");
     lines.push(`Your repository is in the folder "${assignment.path}". Next to it, read only (changes there are not kept):`);
@@ -155,11 +171,27 @@ export function prompt(assignment: Assignment): string {
     "- If a command is refused, read the reason and take another route. Do not try to get around a refusal.",
     "- End with a short summary: what you changed, how you checked it, and anything left open. If the person asked a question, answer it there.",
   );
+  if (assignment.reviewRule) {
+    lines.push(
+      "", "# How your change is reviewed", "",
+      "Before a person sees the pull request, a separate reviewer reads your change against the rule below. It has not seen this conversation: it reads the task, the diff and your summary, and treats the summary as a claim to check.",
+      "In your summary, name the test that covers each change in behaviour, and name anything real you noticed and left alone because it is outside the task.", "",
+      assignment.reviewRule,
+    );
+  }
   return lines.join("\n");
 }
 
 function quote(text: string): string {
   return text.split("\n").map((line) => `> ${line}`).join("\n");
+}
+
+/** One run of a reviewer: a fresh session that reads the workspace and the packet folder, and changes nothing. */
+export interface ReviewerRun {
+  prompt: string;
+  /** The folder with the task, the diff and the author's summary, next to the workspace. */
+  packet: string;
+  minutes: number;
 }
 
 export interface SessionOutcome {
@@ -186,8 +218,10 @@ const EXTRA_TURN_MINUTES = 15;
  * ask next in the same session, with everything the agent knows still there,
  * or nothing when the session is over.
  */
-export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: () => Promise<string | undefined>): Promise<SessionOutcome> {
-  const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
+export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: () => Promise<string | undefined>, reviewer?: ReviewerRun): Promise<SessionOutcome> {
+  const policy: Policy = reviewer
+    ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true }
+    : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
   let lastMessage = "";
@@ -226,7 +260,7 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       if (ended === "timeout") await session.abort().catch(() => {});
       return ended;
     };
-    const ended = await turn(prompt(assignment), assignment.timeoutMinutes);
+    const ended = await turn(reviewer?.prompt ?? prompt(assignment), reviewer?.minutes ?? assignment.timeoutMinutes);
     // The task's own summary is the goal's; what a later turn says is added under it.
     const summary = lastMessage;
     const notes: string[] = [];

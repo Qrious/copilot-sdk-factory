@@ -30,6 +30,8 @@ export interface Policy {
   pushAllowed?: boolean;
   /** The MCP servers the session was configured with (from the board). */
   mcpServers?: string[];
+  /** A review session: it reads the workspace and its scratch folders, and changes nothing. */
+  readOnly?: boolean;
 }
 
 export interface Decision {
@@ -62,8 +64,16 @@ const PROTECTED_WRITES: Array<[RegExp, string]> = [
   [/^openspec\/specs\//, "the main specs change only when a change is archived"],
   // A session does not rewrite the instructions it is working under; a person
   // (or a separate step a person approves) changes them.
-  [/^(AGENTS\.md|CLAUDE\.md|\.github\/copilot-instructions\.md|\.github\/instructions\/|\.github\/skills\/|\.github\/prompts\/|openspec\/config\.ya?ml)/i, "the agent's own instructions are changed by a person, not by the session that follows them"],
+  [/^(AGENTS\.md|CLAUDE\.md|REVIEW\.md|\.github\/copilot-instructions\.md|\.github\/instructions\/|\.github\/skills\/|\.github\/prompts\/|openspec\/config\.ya?ml)/i, "the agent's own instructions are changed by a person, not by the session that follows them"],
 ];
+
+/** Looking at a repository with git, without changing it or talking to a server. */
+const GIT_READ = /^git\s+(-C\s+\S+\s+|--no-pager\s+)*(diff|log|show|status|blame|grep|ls-files|ls-tree|rev-parse|rev-list|cat-file|merge-base|shortlog|describe|branch\s+--show-current)(\s|$)/;
+
+/** Why a path may only be changed by a person, when it is one of those: pipelines, the agent's own instructions, the review's own rules. */
+export function protectedPath(rel: string): string | undefined {
+  return PROTECTED_WRITES.find(([pattern]) => pattern.test(rel))?.[1];
+}
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;
 
@@ -112,6 +122,11 @@ export function decide(ask: Ask, policy: Policy): Decision {
           return deny("hard-deny", "commit only; the factory pushes when the session ends, because only your commits (not the base branch's) go into the pull request");
         }
       }
+      if (policy.readOnly) {
+        const other = parts.find((part) => !(GIT_READ.test(part) || READ_ONLY.test(part)));
+        if (other) return deny("hard-deny", `a review session only reads: "${other.slice(0, 80)}" is not a read-only command`);
+        return allow("rule", "read-only command in a review session");
+      }
       const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || declared(policy, part)));
       if (unknown.length === 0) return allow("rule", "git, read-only, package restore, running the product, or a declared repository command");
       return byTier(policy, `command "${unknown[0]!.slice(0, 80)}"`);
@@ -123,6 +138,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       return allow("rule", "read inside the workspace");
     }
     case "write": {
+      if (policy.readOnly) return deny("hard-deny", "a review session changes nothing; put what you found in your verdict");
       const where = locate(policy, ask.path);
       if (!where) return deny("hard-deny", "writing outside the workspace is never allowed");
       if (where.area === "scratch") return allow("rule", "write in temp space");
@@ -131,6 +147,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       return allow("rule", "write inside the workspace");
     }
     case "url":
+      if (policy.readOnly) return deny("hard-deny", "a review session fetches nothing; judge the change from the repository and the task");
       // The egress gateway decides what is reachable; this decides whether to try.
       return byTier(policy, `fetching ${ask.url.slice(0, 120)}`);
     case "mcp":
@@ -140,6 +157,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (ask.readOnly) return allow("rule", `read-only tool of the MCP server ${ask.server}`);
       return byTier(policy, `MCP tool ${ask.server}-${ask.tool.slice(0, 60)}`);
     case "other":
+      if (policy.readOnly) return deny("hard-deny", `a review session only reads the repository (${ask.what.slice(0, 60)})`);
       return byTier(policy, ask.what);
   }
 }

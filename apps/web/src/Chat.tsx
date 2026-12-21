@@ -1,3 +1,4 @@
+import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FactoryInfo } from "./api.ts";
 import { ModelSelect } from "./Model.tsx";
@@ -21,7 +22,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -41,8 +42,10 @@ export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
       items.push({ kind: "agent", key: `m${event.seq}`, text: event.text, at: event.at });
     } else if (event.type === "factory.started") {
       flush();
-      session += 1;
-      items.push({ kind: "divider", key: `d${event.seq}`, text: session === 1 ? "Session started" : `Follow-up session ${session - 1} started`, at: event.at });
+      // Reviews, and the author's answers to them, are the factory's own sessions: they are not numbered as follow-ups.
+      const { heading, reply } = sessionHeading(event.text, session);
+      if (reply) session += 1;
+      items.push({ kind: "divider", key: `d${event.seq}`, text: heading, at: event.at });
     } else if (OUTCOMES.test(event.type)) {
       flush();
       items.push({ kind: "outcome", key: `o${event.seq}`, event });
@@ -64,6 +67,9 @@ const OUTCOME_TITLE: Record<string, string> = {
   "factory.stopped": "Stopped",
   "factory.merged": "Pull request merged",
   "factory.abandoned": "Pull request abandoned",
+  "review.passed": "AI review passed",
+  "review.held": "AI review held for you",
+  "review.changes_requested": "AI review asks for changes",
 };
 
 function label(event: SessionEvent): { tag: string; tone: "ok" | "bad" | "muted" } {
@@ -161,7 +167,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
   const outputs = useMemo(() => toolOutputs(events), [events]);
   const working = goal.status === "running" || goal.status === "queued";
-  const used = Math.max(0, (goal.sessions ?? 1) - 1);
+  const used = followUpsUsed(goal);
   const atLimit = used >= maxFollowUps;
   const canReply = REPLYABLE.includes(goal.status) && !atLimit;
   const [draft, setDraft] = useState("");
@@ -246,7 +252,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               );
             case "outcome":
               return (
-                <div key={item.key} className={`outcome ${item.event.type.replace("factory.", "")}`}>
+                <div key={item.key} className={`outcome ${item.event.type.replace("factory.", "").replace("review.", "review-")}`}>
                   <strong>{OUTCOME_TITLE[item.event.type] ?? item.event.type}</strong>
                   {/* The session's own closing report, which it writes in Markdown like its messages. */}
                   {item.event.text && (

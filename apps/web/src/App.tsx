@@ -1,3 +1,5 @@
+import { ReviewChip, ReviewPanel } from "./Review.tsx";
+import { boardColumn } from "./review.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FINAL_STATUSES, type Budget, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
 import { Chat } from "./Chat.tsx";
@@ -40,7 +42,7 @@ const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "design", title: "Design", hint: "Specs and design" },
   { id: "build", title: "Build", hint: "Tasks and code" },
   { id: "test", title: "Test", hint: "Verify" },
-  { id: "review", title: "Review", hint: "Pull request" },
+  { id: "review", title: "Review", hint: "The AI review, then the pull request waiting for you" },
   { id: "closed", title: "Closed", hint: "The last 7 days: merged, abandoned, stopped, failed or no changes" },
 ];
 
@@ -86,7 +88,7 @@ function Meter({ value, max, label, tone, title }: { value?: number; max?: numbe
 }
 
 const isClosed = (goal: Goal) => FINAL_STATUSES.includes(goal.status);
-const column = (goal: Goal) => (isClosed(goal) ? "closed" : goal.stage);
+const column = boardColumn;
 
 
 
@@ -326,6 +328,7 @@ export function App() {
                       <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span>
                       <span className="muted"> · {age(goal.updatedAt, now)}</span>
                     </span>
+                    <ReviewChip goal={goal} />
                     <span className="chips">
                       <span className="chip">{goal.repoId}</span>
                       <span className="chip">{goal.tier}</span>
@@ -550,6 +553,7 @@ function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onRemove,
           )}
         </dl>
       </details>
+      <ReviewPanel goal={goal} />
       <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} models={models} onReply={onReply} />
     </aside>
   );

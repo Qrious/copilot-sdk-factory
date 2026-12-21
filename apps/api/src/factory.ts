@@ -1,8 +1,8 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, branchName, branchPatternProblem, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
-  type BranchSource, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, REVIEW_RULE, branchName, branchPatternProblem, findRepo, htmlToText, judge, log, offeredModels, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -41,6 +41,39 @@ export function conversation(events: SessionEvent[]): ChatTurn[] {
   // The newest reply is the follow-up message itself, given separately.
   if (turns.at(-1)?.role === "person") turns.pop();
   return turns.slice(-HISTORY_TURNS).map((turn) => ({ ...turn, text: turn.text.slice(0, HISTORY_CHARS) }));
+}
+
+/** The version of the review rule: a change to its text is a change to the review, and every review records which text it used. */
+export function ruleVersion(text = REVIEW_RULE): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+/** Whether the goal's next (or running) session is the reviewer. */
+const isReview = (goal: Goal) => goal.stage === "review" && (goal.review?.state === "queued" || goal.review?.state === "running");
+/** Whether the goal's next (or running) session is the author answering a review, not a person's reply. */
+const isFix = (goal: Goal) => goal.stage === "build" && goal.review?.state === "changes_requested" && !goal.followUp;
+/** Sessions a person caused: the first one and the replies. Reviews and answers to them are the factory's own. */
+const ownSessions = (goal: Goal) => Math.max(0, (goal.sessions ?? 0) - (goal.autoSessions ?? 0));
+
+const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
+/** A review session's report, cut to size. It comes from inside a pod: its shape is checked again before it is judged. */
+function cleanReport(input: unknown): ReviewReport {
+  const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+  const facts = (typeof body.facts === "object" && body.facts !== null ? body.facts : {}) as Record<string, unknown>;
+  const pairs = (value: unknown) => (Array.isArray(value) ? value : []).slice(0, 50)
+    .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+    .map((item) => ({ class: text(item.class, 40), text: text(item.text, 500) }));
+  const files = (Array.isArray(facts.files) ? facts.files : []).slice(0, 2000)
+    .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+    .map((item) => ({ path: text(item.path, 400), status: text(item.status, 2), test: item.test === true }));
+  const hold = text(facts.hold, 300);
+  const problem = text(body.problem, 500);
+  return {
+    facts: { head: text(facts.head, 64), files, lines: Number.isFinite(facts.lines) ? Number(facts.lines) : 0, guards: pairs(facts.guards), ...(hold ? { hold } : {}) },
+    verdicts: (Array.isArray(body.verdicts) ? body.verdicts : []).slice(0, 2) as Verdict[],
+    checks: pairs(body.checks),
+    ...(problem ? { problem } : {}),
+  };
 }
 
 /** How often one pull request is looked up. */
@@ -122,7 +155,7 @@ export class Factory {
       else if (queued.every((g) => g.prId === undefined) && openPullRequests >= maxOpenPullRequests) held = `${openPullRequests} draft pull request${openPullRequests === 1 ? " is" : "s are"} waiting for review (the limit is ${maxOpenPullRequests})`;
       else if (running >= maxConcurrent) held = `${running} session${running === 1 ? " is" : "s are"} running (the limit is ${maxConcurrent})`;
     }
-    const followUps = goals.reduce((sum, g) => sum + Math.max(0, (g.sessions ?? 0) - 1), 0);
+    const followUps = goals.reduce((sum, g) => sum + Math.max(0, ownSessions(g) - 1), 0);
     return { ...state, running, maxConcurrent, openPullRequests, maxOpenPullRequests, held, followUps, maxFollowUps: this.config.sessions.maxFollowUps, ...(this.budget ? { budget: this.budget } : {}) };
   }
 
@@ -320,9 +353,13 @@ export class Factory {
       id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId,
       workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}),
     };
-    if (!goal.followUp) return base;
+    const reviewed = reviewOn(this.config, findRepo(this.config, goal.repoId));
+    // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
+    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
+    if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
+    if (!goal.followUp) return { ...base, reviewed };
     const events = await this.store.listEvents(goalId);
-    return { ...base, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
+    return { ...base, reviewed, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
   }
 
   /**
@@ -342,7 +379,7 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     const max = this.config.sessions.maxFollowUps;
-    const used = Math.max(0, (goal.sessions ?? 1) - 1);
+    const used = Math.max(0, ownSessions({ ...goal, sessions: goal.sessions ?? 1 }) - 1);
     if (used >= max) {
       throw new HttpError(409, max === 0
         ? "Replies are turned off (sessions.maxFollowUps is 0). Save what was missing as an instruction, or start a new task."
@@ -392,11 +429,72 @@ export class Factory {
     else if (body.outcome === "no_changes" && goal.prId !== undefined) patch = { status: "pr_open", stage: "review", summary };
     else if (body.outcome === "no_changes") patch = { status: "no_changes", summary };
     else patch = { status: "failed", summary: summary || "The session failed without saying why" };
-    const updated = (await this.update(goalId, { ...patch, followUp: undefined })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: `factory.${updated.status}`, text: updated.summary ?? updated.status }]);
-    await this.countOutcome(updated.status === "failed");
+    const ended = patch.status!;
+    const next = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
+    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: undefined })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(next?.events ?? [])]);
+    await this.countOutcome(ended === "failed");
     void this.tick();
     return updated;
+  }
+
+  /**
+   * What follows a session that left the goal with a pull request, when
+   * review is on: a review session, unless nothing changed and nothing is
+   * disputed. A person's own reply starts the rounds again.
+   */
+  private afterAuthor(goal: Goal, body: Record<string, unknown>, patch: Partial<Goal>): { patch: Partial<Goal>; events: NewSessionEvent[] } | undefined {
+    if (!reviewOn(this.config, findRepo(this.config, goal.repoId))) return undefined;
+    const at = new Date().toISOString();
+    const answering = isFix(goal);
+    let findings = goal.review?.findings ?? [];
+    const round = goal.followUp ? 0 : goal.review?.round ?? 0;
+    if (answering) {
+      const given = new Map((Array.isArray(body.answers) ? body.answers : [])
+        .filter((a): a is Record<string, unknown> => typeof a === "object" && a !== null && typeof (a as Record<string, unknown>).id === "string")
+        .map((a) => [a.id as string, { round, kind: a.kind === "disagree" ? "disagree" : "fixed", reason: text(a.reason, 500) } satisfies FindingAnswer]));
+      findings = findings.map((f) => ({ ...f, answers: [...f.answers, given.get(f.id) ?? { round, kind: "fixed", reason: "" }] }));
+    }
+    const disputes = answering && findings.some((f) => f.answers.at(-1)?.kind === "disagree");
+    if (body.outcome !== "pushed" && !disputes) {
+      // A person's reply that only got an answer changes nothing about the review.
+      if (!answering) return undefined;
+      const reason = "the author pushed no change and disputed no finding";
+      return { patch: { review: { ...goal.review!, state: "held", reason, findings } }, events: [{ at, type: "review.held", text: `Review held for you: ${reason}` }] };
+    }
+    const review: Review = { ...goal.review, state: "queued", round, findings };
+    return { patch: { status: "queued", stage: "review", review, summary: patch.summary }, events: [{ at, type: "review.queued", text: `Waiting for a review session (round ${round + 1})` }] };
+  }
+
+  /**
+   * A review session's report, relayed by the broker. The verdicts are checked
+   * and judged here, on the control side. The answer is the comment for the
+   * pull request, which the broker posts.
+   */
+  async finishReview(goalId: string, input: unknown): Promise<{ goal: Goal; comment: string }> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "running" || !isReview(goal)) throw new HttpError(409, `Goal is ${goal.status}${goal.stage === "review" ? "" : `, in ${goal.stage}`}; no review is running for it`);
+    const report = cleanReport(input);
+    const prior = goal.review?.findings ?? [];
+    const round = (goal.review?.round ?? 0) + 1;
+    const unusable = report.verdicts.flatMap((v) => verdictProblems(v, report.facts.files.map((f) => f.path), prior.map((f) => f.id)));
+    if (unusable.length > 0) {
+      report.problem ??= `the reviewer's answer could not be used (${unusable[0]})`;
+      report.verdicts = [];
+    }
+    const judged = judge(report, prior, round, this.config.review);
+    const review: Review = {
+      state: judged.state, round, head: report.facts.head, ruleVersion: ruleVersion(), reviewers: report.verdicts.length,
+      reason: judged.reason, findings: judged.findings, ...(report.verdicts[0]?.summary ? { summary: report.verdicts[0].summary.slice(0, 1000) } : {}),
+    };
+    const back = judged.state === "changes_requested";
+    const updated = (await this.update(goalId, back ? { status: "queued", stage: "build", review } : { status: "pr_open", stage: "review", review })) ?? goal;
+    const list = judged.findings.map((f) => `- ${f.id} (${f.class.split("_").join(" ")}): ${f.text}`).join("\n");
+    const line = judged.state === "passed" ? `Review passed: ${judged.reason}` : judged.state === "held" ? `Review held for you: ${judged.reason}` : `Review round ${round} asks for changes; the findings go back to the author`;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: `review.${judged.state}`, text: list ? `${line}\n\n${list}` : line, data: { round, reviewers: report.verdicts.length, findings: judged.findings.length } }]);
+    void this.tick();
+    return { goal: updated, comment: reviewComment(review) };
   }
 
   /**
@@ -463,18 +561,22 @@ export class Factory {
       if (open >= this.config.sessions.maxOpenPullRequests && queued.prId === undefined) continue;
       // Tasks of one item run one after another: they tend to touch the same code.
       if (goals.some((g) => g.status === "running" && sameItem(g, queued))) continue;
-      const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1 })) ?? queued;
+      // A review, or the author answering one, is the factory's own session and not a follow-up.
+      const reviewing = isReview(queued);
+      const auto = reviewing || isFix(queued);
+      const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
-      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp }, this.signingKey);
+      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, exp, ...(reviewing ? { review: true } : {}) }, this.signingKey);
       try {
         const repo = findRepo(this.config, goal.repoId);
-        await this.launcher.launch(goal, token, { ...repo?.session, docker: repo?.run?.docker === true });
+        // A reviewer only reads: it starts no product and needs no Docker engine.
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && repo?.run?.docker === true });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      await this.update(goal.id, { status: "running" });
-      await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.started", text: "Session pod started" }]);
+      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}) });
+      await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.started", text: reviewing ? "Review session pod started" : isFix(goal) ? "Session pod started, answering the review" : "Session pod started" }]);
       running += 1;
     }
     await this.publishStatus();
@@ -505,6 +607,15 @@ export class Factory {
   }
 
   private async failGoal(goalId: string, summary: string): Promise<void> {
+    const goal = await this.store.getGoal(goalId);
+    if (goal && isReview(goal) && goal.prId !== undefined) {
+      // The change and its pull request are as they were; only the review did not happen. A person decides.
+      const reason = summary.replace("The session pod", "the review session's pod").replace("Could not start the session pod", "the review session's pod could not start");
+      await this.update(goalId, { status: "pr_open", review: { ...goal.review!, state: "held", reason } });
+      await this.record(goalId, [{ at: new Date().toISOString(), type: "review.held", text: `Review held for you: ${reason}` }]);
+      await this.countOutcome(true);
+      return;
+    }
     await this.update(goalId, { status: "failed", summary });
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.failed", text: summary }]);
     await this.countOutcome(true);
