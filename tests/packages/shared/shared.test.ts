@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, findRepo, offeredModels, parseConfig } from "../../../packages/shared/src/config.ts";
+import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -106,4 +106,24 @@ test("html to text: blocks become lines, lists bullets, links keep their address
     "As a user I want\n\n- One\n- Two & three\n\nSee the spec (https://x.example/spec).",
   );
   assert.equal(htmlToText(""), "");
+});
+
+test("config: a repository alongside comes from Azure DevOps or from a local clone, not both", () => {
+  const withAlongside = (entry: string) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  repos:
+    - id: orders-api
+      project: Source
+      repository: orders-api
+      alongside: [${entry}]
+`).azureDevOps.repos[0]!.alongside;
+  assert.deepEqual(withAlongside("{ project: Platform, repository: orders-aspire, path: Orders.Aspire }"), [{ project: "Platform", repository: "orders-aspire", branch: "main", path: "Orders.Aspire" }]);
+  assert.deepEqual(withAlongside("{ local: orders-aspire, branch: my-fixes, path: Orders.Aspire }"), [{ local: "orders-aspire", branch: "my-fixes", path: "Orders.Aspire" }]);
+  assert.equal(alongsideName(withAlongside("{ local: orders-aspire, path: A }")[0]!), "local-repos/orders-aspire");
+  assert.equal(alongsideName(withAlongside("{ project: Platform, repository: orders-aspire, path: A }")[0]!), "Platform/orders-aspire");
+  assert.throws(() => withAlongside("{ local: orders-aspire, project: Platform, path: A }"), /alongside\[0\] has both local and project/);
+  assert.throws(() => withAlongside("{ local: ../orders-aspire, path: A }"), /alongside\[0\]\.local must be one folder name/);
+  assert.throws(() => withAlongside("{ local: /home/you/src/orders-aspire, path: A }"), /alongside\[0\]\.local must be one folder name/);
+  assert.throws(() => withAlongside("{ path: A }"), /alongside\[0\]\.project/);
 });

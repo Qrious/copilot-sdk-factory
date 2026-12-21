@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, bearer, findRepo, log, offeredModels, readJson, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, alongsideName, bearer, findRepo, log, offeredModels, readJson, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
 } from "@cf/shared";
 import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
+import { localRepoDir, serveLocalGit } from "./localGit.ts";
 import { mcpTarget, proxyMcp, sessionCatalog, type CatalogForRepo } from "./mcpProxy.ts";
 
 export interface BrokerOptions {
@@ -23,6 +24,8 @@ export interface BrokerOptions {
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
   /** Where the private instructions are mounted (instructions/ in the repo). */
   instructionsDir?: string;
+  /** Where the clones for `alongside: [{ local }]` are mounted (local-repos/ on the factory's machine). */
+  localReposDir?: string;
 }
 
 /**
@@ -124,7 +127,11 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!target) throw new HttpError(404, "No such repository alongside");
       const upstreamPath = gitUpstreamPath(req.method ?? "", along[3]!, url.searchParams, true);
       if (!upstreamPath) throw new HttpError(403, "Repositories alongside are read only: only git fetch is forwarded");
-      return proxyGit(req, res, config.azureDevOps.organization, target, adoPat, upstreamPath);
+      if (target.local === undefined) return proxyGit(req, res, config.azureDevOps.organization, target, adoPat, upstreamPath);
+      // A clone on this machine: served by git itself, with no credential involved.
+      const dir = localRepoDir(options.localReposDir ?? "/var/lib/factory/local-repos", target.local);
+      if (!dir) throw new HttpError(404, `No git repository "${target.local}" in the local-repos folder. Put a clone there and run bootstrap/deploy.sh (see local-repos/README.md).`);
+      return serveLocalGit(req, res, dir, upstreamPath);
     }
 
     const git = /^\/git\/([a-z0-9-]+)\/(.+)$/.exec(url.pathname);
@@ -156,7 +163,7 @@ export function brokerServer(options: BrokerOptions): Server {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
         repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
-        alongside: repo.alongside.map((a, i) => ({ name: `${a.project}/${a.repository}`, gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
+        alongside: repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
         ...(repo.run ? { run: repo.run } : {}),
         commands: repo.commands, model: sessionModel(config, goal.model), timeoutMinutes: config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,

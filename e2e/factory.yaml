@@ -20,6 +20,8 @@ azureDevOps:
       path: Orders
       alongside:
         - { project: Platform, repository: orders-aspire, branch: main, path: Orders.Aspire }
+        # A clone on the cluster's own machine (e2e/run.sh makes it), on a branch that is nowhere else.
+        - { local: orders-notes, branch: local-only, path: Orders.Notes }
       run:
         command: bash Orders.Aspire/run.sh
         cwd: "."

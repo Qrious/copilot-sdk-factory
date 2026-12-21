@@ -138,11 +138,12 @@ step("The fence, seen from inside the session pod");
 const events = (await goal(a.id)).events;
 const probes = events.filter((e) => e.type.startsWith("probe."));
 assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch probe ran");
-for (const name of ["alongside-cloned", "alongside-push", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
+for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 23, "every probe reported");
+assert.ok(probes.length >= 26, "every probe reported");
+assert.ok(events.some((e) => e.type === "runner.clone" && e.text.includes("local-repos/orders-notes")), "the local repository was cloned alongside");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
 

@@ -16,3 +16,7 @@ dist/
 # Extra certificate authorities, such as a company's TLS-inspecting proxy (see certificates/README.md).
 /certificates/*
 !/certificates/README.md
+
+# Clones on this machine that sessions get alongside their repository (see local-repos/README.md).
+/local-repos/*
+!/local-repos/README.md

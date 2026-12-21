@@ -30,11 +30,19 @@ export interface RepoConfig {
   session: { memory?: string; cpu?: string };
 }
 
-export interface AlongsideRepo {
-  project: string;
-  repository: string;
-  branch: string;
-  path: string;
+/**
+ * A repository alongside comes from Azure DevOps (`project` and `repository`)
+ * or from a clone on the factory's own machine (`local`, a folder name in the
+ * broker's local-repos folder), for changes that cannot be pushed anywhere.
+ */
+export type AlongsideRepo = { branch: string; path: string } & (
+  | { project: string; repository: string; local?: undefined }
+  | { local: string; project?: undefined; repository?: undefined }
+);
+
+/** What a person calls a repository alongside: `Platform/orders-aspire`, or `local-repos/orders-aspire`. */
+export function alongsideName(repo: AlongsideRepo): string {
+  return repo.local !== undefined ? `local-repos/${repo.local}` : `${repo.project}/${repo.repository}`;
 }
 
 export interface RunConfig {
@@ -257,7 +265,12 @@ function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<R
     if (!FOLDER.test(folder)) throw new ConfigError(`${at}.path must be one folder name (letters, digits, dot, dash, underscore)`);
     if (folders.has(folder)) throw new ConfigError(`${at}.path "${folder}" is already used in this workspace`);
     folders.add(folder);
-    return { project: str(item.project, `${at}.project`), repository: str(item.repository, `${at}.repository`), branch: optStr(item.branch, `${at}.branch`) ?? "main", path: folder };
+    const branch = optStr(item.branch, `${at}.branch`) ?? "main";
+    const local = optStr(item.local, `${at}.local`);
+    if (local === undefined) return { project: str(item.project, `${at}.project`), repository: str(item.repository, `${at}.repository`), branch, path: folder };
+    if (item.project !== undefined || item.repository !== undefined) throw new ConfigError(`${at} has both local and project/repository: use local for a clone in the local-repos folder, or project and repository for one in Azure DevOps`);
+    if (!FOLDER.test(local)) throw new ConfigError(`${at}.local must be one folder name in the local-repos folder (letters, digits, dot, dash, underscore)`);
+    return { local, branch, path: folder };
   });
 
   let run: RunConfig | undefined;

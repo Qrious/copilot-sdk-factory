@@ -27,6 +27,8 @@ azureDevOps:
       # path: Orders                      # this repo's folder in the session (default: repo)
       # alongside:                        # cloned next to it, read only
       #   - { project: Platform, repository: orders-aspire, branch: main, path: Orders.Aspire }
+      #   # or from a clone on this machine, for changes you cannot push (see local-repos/README.md):
+      #   - { local: orders-aspire, branch: my-fixes, path: Orders.Aspire }
       # run:                              # what `factory-app start` runs in the session
       #   command: dotnet run --project Orders.Aspire/src/AppHost --launch-profile http
       #   cwd: "."                        # the work folder that holds both

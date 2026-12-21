@@ -83,7 +83,26 @@ if $new_credentials || ! exists cf-credentials; then
   unset ado_pat copilot_token
 fi
 
-kubectl apply -k deploy
+# Clones on this machine that sessions get alongside their repository
+# (local-repos/, git-ignored; LOCAL_REPOS names another folder). The broker
+# mounts the folder read only. A volume's folder cannot be changed in place,
+# so when it moved the volume is made again; the folder itself is never touched.
+local_repos="$(cd "${LOCAL_REPOS:-local-repos}" 2>/dev/null && pwd -P)" || { echo "error: LOCAL_REPOS=${LOCAL_REPOS:-local-repos} is not a folder" >&2; exit 1; }
+case "$local_repos" in *[!A-Za-z0-9/._-]*) echo "error: the local-repos folder's path ($local_repos) may only have letters, digits, / . _ and -" >&2; exit 1 ;; esac
+mounted="$(kubectl get pv cf-local-repos -o jsonpath='{.spec.hostPath.path}' 2>/dev/null || true)"
+if [ -n "$mounted" ] && [ "$mounted" != "$local_repos" ]; then
+  kubectl -n cf-control scale deploy/cf-broker --replicas=0 >/dev/null
+  kubectl -n cf-control delete pvc cf-local-repos --ignore-not-found --timeout=120s
+  kubectl delete pv cf-local-repos --ignore-not-found --timeout=120s
+fi
+local_count=0
+for repo in "$local_repos"/*/; do
+  [ -e "${repo}.git" ] || [ -f "${repo}HEAD" ] || continue
+  local_count=$((local_count + 1))
+done
+echo "Local repositories in $local_repos: $local_count"
+
+kubectl kustomize deploy | sed "s#/var/lib/copilot-factory/local-repos#$local_repos#" | kubectl apply -f -
 # Pick up a changed factory.yaml, allowlist or credential.
 kubectl -n cf-control rollout restart deploy/cf-api deploy/cf-broker
 kubectl -n cf-egress rollout restart deploy/cf-egress

@@ -56,7 +56,7 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 | Path | What lives there |
 |---|---|
 | `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause, goals from tickets), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `catalog.ts` and `catalogRoutes.ts` (skills and MCP servers: validation, storage in their own tables, routes, the OAuth callback), `mcpOAuth.ts` (OAuth sign-in for remote MCP servers: discovery, registration, PKCE, token renewal), `dev.ts` (the simulated session) |
-| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `localGit.ts` (repositories alongside from a local clone), `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
 | `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, repositories alongside, base branch, follow-ups, getting commits onto the goal's branch), `app.ts` (factory-app settings, the Docker check), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `catalog.ts` (skills to SKILL.md files, MCP servers to SDK config), `scripted.ts` and `scriptedCatalog.ts` (the e2e stand-in agent and its probes), `trust.ts` |
 | `apps/runner/bin` | `factory-session` (the pod's entrypoint: Docker first when asked, then the runner as `node`) and `factory-app` (start, check and stop the product) |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
@@ -66,6 +66,7 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 | `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
 | `instructions/` | The owner's private instructions for the agent. Git-ignored apart from `README.md` and `*.example.md`; never commit a real one |
 | `certificates/` | Extra certificate authorities (a company's TLS-inspecting proxy), git-ignored apart from `README.md`; never commit one |
+| `local-repos/` | Clones on this machine that sessions get alongside their repository (`alongside: [{ local }]`), git-ignored apart from `README.md`; never commit one |
 | `e2e/` | `run.sh`, `check.ts`, `overlay/`, `fake-ado/server.ts`, `factory.yaml` |
 | `tests/` | Unit tests, mirroring the source path: `tests/apps/broker/feedProxy.test.ts` tests `apps/broker/src/feedProxy.ts` |
 
@@ -108,7 +109,7 @@ These are the reason the project exists. A change that weakens one needs a
 design discussion first, not a pull request.
 
 1. **No Azure DevOps credential in a session pod.** The PAT lives only in the broker (`cf-credentials`). Sessions authenticate to the broker with a session token (`packages/shared/src/token.ts`).
-2. **A session reaches only its own repository**, and only git fetch and push (`gitUpstreamPath`); the repositories configured `alongside` it are fetch only.
+2. **A session reaches only its own repository**, and only git fetch and push (`gitUpstreamPath`); the repositories configured `alongside` it are fetch only, whether they come from Azure DevOps or from a clone in `local-repos/` (`localGit.ts`), which the broker mounts read only and serves with none of its own environment.
 3. **The feed proxy forwards only GET and HEAD for feeds listed in `factory.yaml`**, and passes redirects back instead of following them, so the PAT never goes to another host.
 4. **Session pods talk only to the broker and the egress gateway** (`deploy/networkpolicies.yaml`), run under Sysbox with `hostUsers: false` (`deploy/fence.yaml`), and use the gateway as their only name server (`launcher.ts`).
 5. **The gateway refuses names that resolve to private addresses**, and a host is added to `apps/egress/allowlist.txt` only with a comment saying why it is needed.
@@ -132,7 +133,7 @@ design discussion first, not a pull request.
 | Change the board's look | `apps/web/src/styles.css`: the tokens in `:root` (one accent, `light-dark()` pairs), one rule per line. Fonts are bundled (`@fontsource-variable/*`), never loaded from another host | Look at it in light and dark mode |
 | Add a chart | `apps/web/src/Metrics.tsx`: one axis per chart, the `--series-*` colours in order, a hover tooltip, a legend for two or more series, a table view | Look at it in light and dark mode |
 | `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause, goals from tickets), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `catalog.ts` and `catalogRoutes.ts` (skills and MCP servers: validation, storage in their own tables, routes), `dev.ts` (the simulated session) |
-| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `localGit.ts` (repositories alongside from a local clone), `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
 | `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, repositories alongside, base branch, follow-ups, getting commits onto the goal's branch), `app.ts` (factory-app settings, the Docker check), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `catalog.ts` (skills to SKILL.md files, MCP servers to SDK config), `scripted.ts` and `scriptedCatalog.ts` (the e2e stand-in agent and its probes), `trust.ts` |
 | `apps/runner/bin` | `factory-session` (the pod's entrypoint: Docker first when asked, then the runner as `node`) and `factory-app` (start, check and stop the product) |
 | Change what trusts the extra certificates | `packages/shared/src/certificates.ts` (Node processes), `apps/runner/src/trust.ts` (session tools), `apps/runner/bin/factory-session` (system store for Docker), `bootstrap/deploy.sh` | `tests/packages/shared/certificates.test.ts`, the `extra-ca-trusted` probe |
@@ -141,6 +142,7 @@ design discussion first, not a pull request.
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |
+| Change how local repositories are served | `apps/broker/src/localGit.ts`, the volume in `deploy/broker.yaml`, the folder handling in `bootstrap/deploy.sh` | `tests/apps/broker/localGit.test.ts`, the `alongside-local` probe, `local-repos/README.md` |
 | Let sessions reach a new host | `apps/egress/allowlist.txt`, with a comment | Run `npm run e2e` |
 | Add a broker endpoint for sessions | `apps/broker/src/server.ts` | `apps/runner/src/broker.ts`, `tests/apps/broker/broker.test.ts` |
 | Change the session pod | `sessionJob` in `apps/api/src/launcher.ts` | The "session job is fenced" test, `npm run e2e` |

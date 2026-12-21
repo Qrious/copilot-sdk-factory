@@ -93,6 +93,19 @@ kubectl -n cf-control create configmap factory-instructions --from-file=e2e/inst
 kubectl -n cf-control create configmap factory-config --from-file=factory.yaml=e2e/factory.yaml >/dev/null
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt >/dev/null
 
+say "A local repository for sessions to clone alongside"
+# What local-repos/ is in a real setup: a clone on the cluster's machine, with a
+# commit on a branch that exists nowhere else, and a file that is not committed.
+git init -q -b main "$WORK/orders-notes"
+git -C "$WORK/orders-notes" -c user.name=e2e -c user.email=e2e@copilot-factory.invalid commit -q --allow-empty -m "Start"
+git -C "$WORK/orders-notes" checkout -q -b local-only
+echo "Only on this machine." > "$WORK/orders-notes/NOTES.md"
+git -C "$WORK/orders-notes" add NOTES.md
+git -C "$WORK/orders-notes" -c user.name=e2e -c user.email=e2e@copilot-factory.invalid commit -q -m "A local change"
+echo "Not committed." > "$WORK/orders-notes/SCRATCH.md"
+docker exec "$NAME" mkdir -p /var/lib/copilot-factory/local-repos
+docker cp -q "$WORK/orders-notes" "$NAME:/var/lib/copilot-factory/local-repos/orders-notes"
+
 say "The factory"
 kubectl apply -k e2e/overlay >/dev/null
 kubectl -n cf-fake-ado rollout status deploy/fake-ado --timeout=180s

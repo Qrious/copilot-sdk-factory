@@ -14,6 +14,35 @@ spec:
     # The feed proxy. Only the egress gateway reaches it (network policy).
     - { name: feeds, port: 8443, targetPort: 8443 }
 ---
+# Clones on this machine that sessions get alongside their repository
+# (alongside: [{ local: <folder> }] in factory.yaml; see local-repos/README.md).
+# A volume, not a hostPath in the pod: the namespace's pod security level
+# refuses those. bootstrap/deploy.sh puts the real folder in place of this
+# path. Retain: nothing in the cluster ever deletes the folder.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: cf-local-repos
+spec:
+  capacity: { storage: 1Gi }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: cf-local-repos
+  claimRef: { namespace: cf-control, name: cf-local-repos }
+  hostPath: { path: /var/lib/copilot-factory/local-repos, type: DirectoryOrCreate }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cf-local-repos
+  namespace: cf-control
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: cf-local-repos
+  volumeName: cf-local-repos
+  resources:
+    requests: { storage: 1Gi }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +77,7 @@ spec:
             - { name: FEED_PROXY_TLS_DIR, value: /etc/feed-proxy-tls }
             - { name: INSTRUCTIONS_DIR, value: /etc/factory-instructions }
             - { name: EXTRA_CA_DIR, value: /etc/extra-ca }
+            - { name: LOCAL_REPOS_DIR, value: /var/lib/factory/local-repos }
           ports:
             - { containerPort: 8080 }
             - { containerPort: 8443 }
@@ -63,6 +93,7 @@ spec:
             - { name: feed-proxy-tls, mountPath: /etc/feed-proxy-tls, readOnly: true }
             - { name: instructions, mountPath: /etc/factory-instructions, readOnly: true }
             - { name: extra-ca, mountPath: /etc/extra-ca, readOnly: true }
+            - { name: local-repos, mountPath: /var/lib/factory/local-repos, readOnly: true }
       volumes:
         - name: config
           configMap: { name: factory-config }
@@ -75,3 +106,6 @@ spec:
         # Extra certificate authorities, such as a company's TLS-inspecting proxy (certificates/, git-ignored).
         - name: extra-ca
           configMap: { name: cf-extra-ca, optional: true }
+        # Clones on this machine for repositories alongside (local-repos/, git-ignored).
+        - name: local-repos
+          persistentVolumeClaim: { claimName: cf-local-repos, readOnly: true }

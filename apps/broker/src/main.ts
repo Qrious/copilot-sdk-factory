@@ -17,6 +17,7 @@ brokerServer({
   adoPat,
   copilotToken: requireEnv("COPILOT_GITHUB_TOKEN"),
   instructionsDir: process.env.INSTRUCTIONS_DIR ?? "/etc/factory-instructions",
+  localReposDir: process.env.LOCAL_REPOS_DIR ?? "/var/lib/factory/local-repos",
 }).listen(port, () => log("broker listening", { port }));
 
 // The feed proxy needs the certificate deploy.sh makes; without it, sessions

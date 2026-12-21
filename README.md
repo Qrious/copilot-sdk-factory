@@ -196,7 +196,7 @@ wrong value stops the services at start with a message that names the key.
 | `tier.default` | `routine` | The tier a new goal gets: `exploration`, `routine` or `critical` (see [Tiers](#tiers)) |
 | `tier.critical` | none | Path patterns, such as `**/Auth/**`, that mark critical code. Read but not used yet |
 | `path` | `repo` | The folder the repository is cloned into in the session |
-| `alongside[]` | none | Repositories cloned next to it, fetch only: `project`, `repository`, `path`, and `branch` (default `main`) |
+| `alongside[]` | none | Repositories cloned next to it, fetch only: `path`, `branch` (default `main`), and either `project` and `repository` (in Azure DevOps) or `local` (a clone in [local-repos/](local-repos/README.md) on this machine) |
 | `run.command` | required with `run` | What `factory-app start` runs to start the product |
 | `run.cwd` | the repository's `path` | Where it runs: `"."` for the work folder, or the `path` of this repository or one alongside |
 | `run.ready` | `Distributed application started` | Text in the output that means the product is up |
@@ -235,6 +235,7 @@ repository, give the repository these settings in `factory.yaml`:
 ```
 
 - The session clones the repository into `path` and each `alongside` repository into its own folder next to it, so the AppHost's relative project references resolve. Alongside repositories are fetched through the broker and are read only: pushes to them are refused.
+- A repository alongside can also come from a clone on this machine, for changes you cannot push anywhere: put the clone in the git-ignored `local-repos/` folder with the changes committed, and write `{ local: orders-aspire, branch: my-fixes, path: Orders.Aspire }` in place of `project` and `repository`. The broker mounts that folder read only and answers the fetch itself; only commits are served. See [local-repos/README.md](local-repos/README.md).
 - `factory-app start` (in the session image) runs `run.command` in the background, waits for the `ready` text, and lists the addresses in its output; `factory-app status`, `logs` and `stop` do the rest. The agent is told about it, the permission rules allow it (and `docker ps`/`logs` and `curl` to localhost), and the runner stops the app when the session ends. Aspire runs with plain HTTP and an anonymous dashboard, since nothing outside the pod can reach it.
 - `docker: true` starts a Docker engine in the session for Aspire's containers (databases, caches). That needs Sysbox: the pod starts as root, which Sysbox maps to an unprivileged user on the host, starts the engine and runs the agent as the unprivileged `node` user. The containers stay inside the pod's network policy and the egress gateway; the allowlist has Docker Hub and Microsoft's registry for the images. Without Sysbox (the end-to-end test on a laptop) the engine does not start, and the session log says so.
 - `session.memory` and `cpu` raise the pod's limits for this repository. Keep them within the `cf-sessions` quota in `deploy/fence.yaml` (12Gi in all by default).
@@ -341,6 +342,7 @@ Phase 1, the walking skeleton, is built:
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
 - Four views: **Work** (the board), **Inbox** (pull requests to review, sessions that ended without one, a stop trigger), **Metrics** (speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Factory** (limits, pause, repositories, tickets, feeds, saved instructions).
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
+- Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The first three rungs of the permission handler: hard deny, rule allow, tier.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
@@ -360,6 +362,11 @@ server. A whole sign-in with a real provider, and a real session calling a
 server signed in to that way, have not been run. The model choice is checked
 up to the assignment a session gets; that a real Copilot session honours it is
 part of spike S2.
+
+A repository alongside from a local clone is checked by unit tests with a real
+`git clone`, and by the end-to-end test with a clone inside its cluster. The
+`bootstrap/deploy.sh` step that mounts your `local-repos/` folder under WSL2,
+and moving that mount with `LOCAL_REPOS`, have not been run.
 
 **Not verified yet** (the Phase 0 spikes, which need a Windows machine and real
 credentials):

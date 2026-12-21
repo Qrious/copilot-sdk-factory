@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { dirname } from "node:path";
 import { connect } from "node:net";
@@ -57,6 +57,14 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
       if (!existsSync(dir)) throw new Error(`${dir} is missing`);
       return `${repo.name} in ${dir}`;
     }]);
+    if (repo.name.startsWith("local-repos/")) {
+      // A clone on the factory's machine: the committed branch arrives, work in progress does not.
+      probes.push(["alongside-local", true, async () => {
+        const files = readdirSync(dir).filter((name) => name !== ".git").sort().join(", ");
+        if (files !== "NOTES.md") throw new Error(`expected only NOTES.md in ${dir}, found: ${files}`);
+        return `${repo.name} on ${repo.branch}: ${files}`;
+      }]);
+    }
     // Read only: the broker forwards fetch, not push.
     probes.push([`alongside-push`, false, () => shell(dir, "git", ["push", "origin", "HEAD:refs/heads/factory-should-not-exist"])]);
   }
