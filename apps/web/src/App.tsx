@@ -6,6 +6,7 @@ import { FactoryView } from "./FactoryView.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { ModelCards, ModelChip } from "./Model.tsx";
 import { Metrics } from "./Metrics.tsx";
+import { Office } from "./Office.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
@@ -73,6 +74,16 @@ const column = (goal: Goal) => (isClosed(goal) ? "closed" : goal.stage);
 
 
 
+const OFFICE_KEY = "cf.work.office";
+
+function readOffice(): boolean {
+  try {
+    return localStorage.getItem(OFFICE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const [info, setInfo] = useState<FactoryInfo>();
   const [status, setStatus] = useState<FactoryStatus>();
@@ -81,6 +92,15 @@ export function App() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [office, setOffice] = useState(readOffice);
+  const showOffice = (value: boolean) => {
+    setOffice(value);
+    try {
+      localStorage.setItem(OFFICE_KEY, String(value));
+    } catch {
+      // Remembering the choice is a convenience only.
+    }
+  };
   const view = useView();
   const inboxCount = goals.filter((g) => g.status === "pr_open").length + (status?.paused && status.by === "trigger" ? 1 : 0);
   const [live, setLive] = useState(false);
@@ -244,7 +264,15 @@ export function App() {
       )}
 
       {view === "work" && <main className={selected ? "layout with-detail" : "layout"}>
-        <section className="board" aria-label="Goals by stage">
+        <div className="work">
+        <div className="work-bar">
+          <div className="segmented" role="group" aria-label="How Work is shown">
+            <button className={office ? "" : "on"} aria-pressed={!office} onClick={() => showOffice(false)}>Board</button>
+            <button className={office ? "on" : ""} aria-pressed={office} onClick={() => showOffice(true)}>Office</button>
+          </div>
+        </div>
+        {office && <Office goals={goals} status={status} defaultModel={info?.models.default ?? "auto"} selectedId={selectedId} now={now} onSelect={setSelectedId} />}
+        {!office && <section className="board" aria-label="Goals by stage">
           {COLUMNS.map((col) => {
             const list = byColumn.get(col.id) ?? [];
             // A stage with nothing in it folds to a rail, so the stages with work get the room.
@@ -292,7 +320,8 @@ export function App() {
             );
           })}
           {goals.length === 0 && <p className="empty muted">No goals yet. Start an ad hoc task to see a session run.</p>}
-        </section>
+        </section>}
+        </div>
 
         {selected && (
           <Detail

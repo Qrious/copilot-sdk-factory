@@ -405,3 +405,32 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .steps strong { display: block; color: var(--text); font-weight: 500; }
 .advanced summary { cursor: pointer; color: var(--muted); font-size: 0.92rem; }
 .advanced .field-hint { display: block; margin-top: 0.5rem; }
+
+/* Work as an office: a pixel-art room on a canvas, with ordinary labels over it. The art keeps its own fixed palette in both modes. */
+.work { min-width: 0; display: flex; flex-direction: column; }
+.work-bar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; padding: 1.1rem 1.5rem 0; }
+.work-bar .segmented button { padding: 0.3rem 0.8rem; }
+.office { padding: 0.9rem 1.5rem 1.5rem; display: flex; flex-direction: column; gap: 0.8rem; min-width: 0; }
+.office-empty { padding: 1.4rem 1.5rem; }
+.office-summary { font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.office-card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.office-stage { display: flex; justify-content: center; overflow-x: auto; }
+.office-room { position: relative; flex: none; }
+.office-room canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; border-radius: 4px; }
+.office-spot { position: absolute; }
+.office-who { position: absolute; padding: 0; border: 0; border-radius: 6px; background: transparent; --tone: var(--muted); }
+.office-who:hover:not(:disabled) { background: transparent; }
+.office-who.running { --tone: var(--run); }
+.office-who.pr_open { --tone: var(--ok); }
+.office-who.failed { --tone: var(--bad); }
+.office-who.no_changes { --tone: var(--warn); }
+.office-tag { position: absolute; text-align: left; white-space: nowrap; padding: 0.2rem 0.45rem; border-radius: 6px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--text); box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); line-height: 1.25; }
+.office-tag.below { left: 50%; transform: translateX(-50%); }
+.office-tag-title { display: flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; font-weight: 600; }
+.office-tag-title::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); flex: none; }
+.office-tag-title span { overflow: hidden; text-overflow: ellipsis; }
+.office-tag-meta { display: block; font-family: var(--mono); font-size: 0.68rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.office-room.small .office-tag-meta { display: none; }
+.office-who:hover .office-tag { border-color: var(--line-strong); }
+.office-who.selected .office-tag { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+.office-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; font-size: 0.85rem; color: var(--muted); }

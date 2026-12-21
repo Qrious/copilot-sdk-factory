@@ -283,7 +283,7 @@ person per merged pull request.
 
 | View | Shows |
 |---|---|
-| Work | The board: your backlog in Plan (Tasks grouped under their item), goals in stage columns (Plan, Design, Build, Test, Review), each goal's sessions as a conversation, the PBI's details |
+| Work | The board: your backlog in Plan (Tasks grouped under their item), goals in stage columns (Plan, Design, Build, Test, Review), each goal's sessions as a conversation, the PBI's details. A switch shows the same goals as an office instead: one desk per session that may run, one review spot per pull request that may wait, the fence drawn as the room |
 | Inbox | Everything waiting on you: gates to approve, pull requests to review, parked permission requests, readiness problems on incoming PBIs (Phase 3) |
 | Metrics | Speed (ready to merged, time per stage, time waiting on a person against time waiting on the agent), quality (pull requests abandoned or reverted), autonomy (follow-ups, refusals and person touches per merged pull request), cost (tokens per goal), all as weekly trends and per repository; later the skills table (section 7) |
 | Factory | Session pods, queue, limits, pause, egress denials, PAT expiry, instructions, component health |
