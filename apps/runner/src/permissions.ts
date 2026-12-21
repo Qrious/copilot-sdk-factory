@@ -17,6 +17,7 @@ export type Ask =
   | { kind: "read"; path: string }
   | { kind: "write"; path: string }
   | { kind: "url"; url: string }
+  | { kind: "mcp"; server: string; tool: string; readOnly: boolean }
   | { kind: "other"; what: string };
 
 export interface Policy {
@@ -27,6 +28,8 @@ export interface Policy {
   scratch: string[];
   /** False when the runner pushes at the end instead (a repository with a base branch). */
   pushAllowed?: boolean;
+  /** The MCP servers the session was configured with (from the board). */
+  mcpServers?: string[];
 }
 
 export interface Decision {
@@ -128,6 +131,12 @@ export function decide(ask: Ask, policy: Policy): Decision {
     case "url":
       // The egress gateway decides what is reachable; this decides whether to try.
       return byTier(policy, `fetching ${ask.url.slice(0, 120)}`);
+    case "mcp":
+      // Only servers the factory configured (on the board) are used at all.
+      if (!(policy.mcpServers ?? []).includes(ask.server)) return deny("hard-deny", `the MCP server "${ask.server.slice(0, 60)}" is not one the factory configured`);
+      // A tool that says it only reads is allowed; one that changes something depends on the tier.
+      if (ask.readOnly) return allow("rule", `read-only tool of the MCP server ${ask.server}`);
+      return byTier(policy, `MCP tool ${ask.server}-${ask.tool.slice(0, 60)}`);
     case "other":
       return byTier(policy, ask.what);
   }

@@ -71,6 +71,8 @@ export interface Assignment {
   commands: RepoCommands;
   model: string;
   timeoutMinutes: number;
+  /** Skills and MCP servers managed on the board, for this session's repository. */
+  catalog?: SessionCatalog;
   commitName: string;
   commitEmail: string;
   /** Private instructions from the factory's owner (instructions/), added to the agent's system instructions. */
@@ -200,3 +202,62 @@ export interface TicketList {
   /** Why the last fetch failed, if it did. The list is then the previous one. */
   error?: string;
 }
+
+/** Which repositories a skill or MCP server applies to. */
+export type RepoScope = "all" | string[];
+
+/** A skill managed on the board: a SKILL.md the agent can load when it fits the task. */
+export interface Skill {
+  id: string;
+  /** Lowercase letters, digits and dashes; the skill's name in the session. */
+  name: string;
+  /** When to use it. The agent sees this to decide whether to load the skill. */
+  description: string;
+  /** The instructions (Markdown), without frontmatter. */
+  body: string;
+  enabled: boolean;
+  repos: RepoScope;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * An MCP server managed on the board. A remote one is reached through the
+ * broker, which adds its headers (which may hold secrets) on the way; a local
+ * one runs as a command inside the session pod and gets no secrets.
+ */
+export interface McpServer {
+  id: string;
+  /** Lowercase letters, digits and dashes; its tools appear as <name>-<tool>. */
+  name: string;
+  transport: "http" | "stdio";
+  /** http: the server's address. */
+  url?: string;
+  /** http: headers the broker adds, such as Authorization. Kept on the control side; never sent to the board or a session. */
+  headers?: Record<string, string>;
+  /** stdio: the command and its arguments, run in the session pod. */
+  command?: string;
+  args?: string[];
+  /** stdio: environment for the command. Visible to the agent, so never a secret. */
+  env?: Record<string, string>;
+  /** The tools sessions may use; empty or absent means all. */
+  tools?: string[];
+  enabled: boolean;
+  repos: RepoScope;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** An MCP server as the board sees it: header names, never their values. */
+export type McpServerView = Omit<McpServer, "headers"> & { headerNames: string[] };
+
+/** What a session gets from the board's catalog. */
+export interface SessionCatalog {
+  skills: Array<Pick<Skill, "name" | "description" | "body">>;
+  mcpServers: SessionMcpServer[];
+}
+
+/** An MCP server as a session gets it. A remote one is a path on the broker, not the server's own address. */
+export type SessionMcpServer =
+  | { name: string; transport: "http"; brokerPath: string; tools?: string[] }
+  | { name: string; transport: "stdio"; command: string; args: string[]; env: Record<string, string>; tools?: string[] };

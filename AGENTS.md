@@ -55,11 +55,11 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 
 | Path | What lives there |
 |---|---|
-| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `dev.ts` (the simulated session) |
-| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `ado.ts` (Azure DevOps REST calls) |
-| `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, base branch, follow-ups, getting commits onto the goal's branch), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
+| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres: goals, events, factory state, saved instructions), `tickets.ts` (the cached ticket list), `catalog.ts` and `catalogRoutes.ts` (skills and MCP servers: validation, storage in their own tables, routes), `dev.ts` (the simulated session) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
+| `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, base branch, follow-ups, getting commits onto the goal's branch), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `catalog.ts` (skills to SKILL.md files, MCP servers to SDK config), `scripted.ts` and `scriptedCatalog.ts` (the e2e stand-in agent and its probes), `trust.ts` |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
-| `apps/web/src` | `App.tsx` (the views and the Work board), `Inbox.tsx`, `Metrics.tsx` (SVG charts), `FactoryView.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `groups.ts` (tasks under their item), `format.ts`, `api.ts`, `styles.css` |
+| `apps/web/src` | `App.tsx` (the views and the Work board), `Inbox.tsx`, `Metrics.tsx` (SVG charts), `FactoryView.tsx`, `Chat.tsx` (a goal's sessions as a conversation, replies), `TicketModal.tsx` (a work item's details), `Catalog.tsx` (skills and MCP servers in the Factory view), `groups.ts` (tasks under their item), `format.ts`, `api.ts`, `styles.css` |
 | `packages/shared/src` | Types shared by everything (`types.ts`), the `factory.yaml` parser (`config.ts`), the metrics (`metrics.ts`, a pure function of goals and events), session tokens, HTTP helpers |
 | `deploy/` | Kustomize manifests: namespaces, fence (runtime class, admission policy, quota, RBAC), network policies, the services |
 | `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
@@ -116,6 +116,8 @@ design discussion first, not a pull request.
 9. **The session token never reaches the UI.** The runner scrubs it from error messages.
 10. **With a base branch, only the agent's commits reach the pull request.** The runner rebases them onto the default branch at the end and refuses to open a pull request rather than include the base branch's own commits.
 11. **Work item HTML is cleaned before it is shown** (`TicketModal.tsx`, DOMPurify). Never render text from Azure DevOps or from an agent as raw HTML.
+12. **MCP secrets stay on the control side.** A remote MCP server's headers are stored by the API, given only to the broker, and added by the broker to the requests it forwards (`mcpProxy.ts`). They are never returned to the board (`McpServerView` has header names only), never put in an Assignment, and never reach a pod. A session reaches a remote server only through `/mcp/<id>` on the broker, for servers switched on for its repository.
+13. **Command (stdio) MCP servers get no secrets.** Their command, arguments and environment are visible to the agent; the board says so. A server that needs a key is configured as a remote server.
 
 ## Where to make common changes
 
@@ -126,6 +128,7 @@ design discussion first, not a pull request.
 | Change how follow-ups work | `reply()` and `conversation()` in `apps/api/src/factory.ts`, `prepare()` in `workspace.ts` | `tests/apps/api/api.test.ts`, `tests/apps/runner/workspace.test.ts` |
 | Add or change a metric | `computeMetrics` in `packages/shared/src/metrics.ts` (from goals and events only; store nothing extra) | `tests/packages/shared/metrics.test.ts`, `apps/web/src/Metrics.tsx` |
 | Add a chart | `apps/web/src/Metrics.tsx`: one axis per chart, the `--series-*` colours in order, a hover tooltip, a legend for two or more series, a table view | Look at it in light and dark mode |
+| Change what sessions get from skills or MCP servers | `apps/api/src/catalog.ts` (validation), `apps/broker/src/mcpProxy.ts` (what a session is given, the proxy), `apps/runner/src/catalog.ts` (SDK options) | `tests/apps/api/catalog.test.ts`, `tests/apps/broker/mcpProxy.test.ts`, `tests/apps/runner/catalog.test.ts`, the probes in `scriptedCatalog.ts` |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |

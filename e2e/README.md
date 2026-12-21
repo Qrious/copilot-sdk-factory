@@ -27,6 +27,9 @@ most of it building the images (the runner carries the .NET SDK).
 8. Completing the first PR in the fake Azure DevOps marks the goal merged, and the second task then runs to its own PR.
 9. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
 10. Metrics: two merged, one follow-up (0.5 per merged pull request, half merged without one), the stopped goal, and the sessions are counted from the run.
+11. Skills and MCP servers: created through the board's API at the start (a skill, a remote server with a secret header, a command server). The board never gets the header value back. The session writes the skill's `SKILL.md`, builds the MCP configuration (the remote server as a broker path), and calls the remote server through the broker; the fake server (`/_e2e/mcp`) sees only its own header, never the session token, and the secret is not in the session's assignment or environment.
+
+The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
 ## Options
 

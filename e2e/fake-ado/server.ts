@@ -253,11 +253,24 @@ function gitBackend(req: IncomingMessage, res: ServerResponse, project: string, 
   cgi.on("close", () => res.end());
 }
 
+/** Calls the fake MCP server received, for e2e/check.ts. */
+const mcpCalls: Array<{ method: string; authorization: string; body: string }> = [];
+
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "https://fake-ado");
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
 
   if (parts[0] === "_e2e") {
+    // A remote MCP server for the broker's MCP proxy: it wants a secret header
+    // and answers initialize with an event stream, as streamable HTTP servers do.
+    if (parts[1] === "mcp" && !parts[2]) {
+      const body = await readBody(req);
+      mcpCalls.push({ method: req.method ?? "", authorization: req.headers.authorization ?? "", body: body.slice(0, 500) });
+      if (req.headers.authorization !== "Bearer e2e-mcp-secret") return json(res, 401, { message: "MCP: missing or wrong token" });
+      res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": "e2e-session" });
+      return void res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-mcp", version: "1" } } })}\n\n`);
+    }
+    if (parts[1] === "mcp-calls" && req.method === "GET") return json(res, 200, mcpCalls);
     if (parts[1] === "prs" && req.method === "GET") return json(res, 200, pullRequests);
     if (parts[1] === "wiql" && req.method === "GET") return json(res, 200, { query: lastWiql });
     // /_e2e/tree/<project>/<repo>/<branch...>: the branch's files, and its commits since main.

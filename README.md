@@ -172,7 +172,7 @@ See [instructions/README.md](instructions/README.md).
 - **Work**: your tickets (Tasks grouped under their PBI or Bug) and the goals moving through the stages. Closed goals stay for a week.
 - **Inbox**: what is waiting on you. In a dark factory this is the main screen, and it should get shorter.
 - **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
-- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, and the instructions saved from replies.
+- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the skills and MCP servers sessions get, and the instructions saved from replies.
 
 In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up history, so Metrics has something to show; `DEV_HISTORY=0` starts empty.
 
@@ -205,6 +205,17 @@ the rest. Phase 3 adds asking a person.
 **Egress** is set in [apps/egress/allowlist.txt](apps/egress/allowlist.txt):
 the Copilot hosts, npm, nuget.org, and Azure Artifacts' download storage.
 
+### Skills and MCP servers
+
+Managed in the Factory view, no deploy needed. Each applies to all
+repositories or to the ones you pick, and can be switched off without
+deleting it; sessions started after a change get it.
+
+- **Skills**: a name, when to use it (the agent decides from this), and the instructions in Markdown. A session gets them as `SKILL.md` files in a folder outside the repository, so they never end up in a commit. The chat shows when the agent loads one.
+- **Remote MCP servers** (streamable HTTP, `https` only): sessions reach them through the broker. You can give headers, such as `Authorization: Bearer ...`; the factory keeps their values, the broker adds them to each request, and they are never shown again or given to a session. A remote server needs no place on the egress allowlist, because the broker makes the connection. Legacy SSE-only servers are not supported.
+- **Command MCP servers** (stdio, such as `npx -y <package>`): they run inside the session pod, so their environment is visible to the agent (never put a secret in it) and they reach only allowlisted hosts.
+- A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, tools that declare themselves read-only by rule, everything else by the goal's tier.
+
 ## Security model
 
 The pod, its network policies and the egress gateway are the boundary. The
@@ -215,6 +226,7 @@ but a shell command can be written in more ways than its rules can read.
 - The gateway is the pods' only name server. It answers allowlisted names with its own address and forwards TLS by the name in the handshake. Names that resolve to private addresses are refused.
 - No Azure DevOps credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push.
 - Private feeds go through the broker's feed proxy, without changing a repository's `nuget.config`. The gateway hands `pkgs.dev.azure.com` connections to the broker, which presents a certificate from the factory's own authority (name-constrained to the Azure Artifacts hosts, key deleted after signing), allows only reads of listed feeds, and adds the PAT.
+- Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository.
 - Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
 - The web app has no login. It is bound to 127.0.0.1 and refuses cross-site requests and unknown host names. Do not expose it another way.
 

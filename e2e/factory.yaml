@@ -1,0 +1,27 @@
+# factory.yaml for the end-to-end test: the fake Azure DevOps in cf-fake-ado.
+azureDevOps:
+  organization: https://fake-ado.cf-fake-ado.svc.cluster.local/e2e
+  # Sessions still ask for pkgs.dev.azure.com; the broker forwards to the fake.
+  packagesUrl: https://fake-ado.cf-fake-ado.svc.cluster.local/pkgs/e2e
+  tickets:
+    project: Tickets
+  feeds:
+    - { project: Source, name: internal }   # the fake also has Source/secret, which is not listed
+  repos:
+    - id: orders-api
+      project: Source
+      repository: orders-api
+      defaultBranch: main
+      # Sessions start from linux (it adds LINUX_ONLY.md); only their own commits go to main.
+      baseBranch: linux
+      tier:
+        default: routine
+
+sessions:
+  # One at a time, and a review queue of one, so the test can watch both limits hold.
+  maxConcurrent: 1
+  maxOpenPullRequests: 1
+  pauseAfterFailures: 3
+  timeoutMinutes: 10
+  commitName: Copilot Factory e2e
+  commitEmail: e2e@copilot-factory.invalid
