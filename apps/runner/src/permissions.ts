@@ -46,13 +46,16 @@ const NEVER: Array<[RegExp, string]> = [
   [/^(dotnet\s+nuget\s+push|nuget\s+push|twine\s+upload)\b/, "publishing packages is never allowed in a session"],
 ];
 
-const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[)\b/;
-const RESTORE = /^(dotnet\s+restore|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
+const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[|dotnet\s+(--info|--version|--list-sdks|--list-runtimes|(nuget\s+)?list\s+package|package\s+list|sln\s+list|workload\s+list)(\s|$))/;
+const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
 const PROTECTED_WRITES: Array<[RegExp, string]> = [
   [/^\.git(\/|$)/, "git's own files are changed with git commands, not written directly"],
   [/^(azure-pipelines[^/]*\.ya?ml|\.azuredevops\/|\.pipelines\/|\.github\/workflows\/)/, "pipeline definitions are protected"],
   [/^openspec\/specs\//, "the main specs change only when a change is archived"],
+  // A session does not rewrite the instructions it is working under; a person
+  // (or a separate step a person approves) changes them.
+  [/^(AGENTS\.md|CLAUDE\.md|\.github\/copilot-instructions\.md|\.github\/instructions\/|\.github\/skills\/|\.github\/prompts\/|openspec\/config\.ya?ml)/i, "the agent's own instructions are changed by a person, not by the session that follows them"],
 ];
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;

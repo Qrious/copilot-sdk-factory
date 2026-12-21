@@ -21,8 +21,9 @@ spec:
       ports:
         - { protocol: TCP, port: 8080 }
 ---
-# The gateway takes only sessions, and sends only to public addresses on 443
-# and to the cluster's DNS (to look up the names it lets through).
+# The gateway takes only sessions, and sends only to public addresses on 443,
+# to the cluster's DNS (to look up the names it lets through), and to the
+# broker's feed proxy (Azure Artifacts connections).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -44,6 +45,11 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-control } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: cf-broker } }
+      ports:
+        - { protocol: TCP, port: 8443 }
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -92,6 +98,17 @@ spec:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-sessions } }
       ports:
         - { protocol: TCP, port: 8080 }
+    # The API, to look up pull requests (with the internal key).
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: cf-api } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # The egress gateway, handing over sessions' Azure Artifacts connections.
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cf-egress } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: cf-egress } }
+      ports:
+        - { protocol: TCP, port: 8443 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

@@ -1,15 +1,47 @@
 # The session image: the runner, the Copilot runtime (inside the SDK's platform
-# package) and git. It has no toolchain for your repositories: build your own
-# image FROM this one with the SDKs they need (dotnet, a newer Node, ...).
+# package), git and the .NET SDK. For other toolchains (a newer Node, Java,
+# ...) build your own image FROM this one and set it as RUNNER_IMAGE in
+# deploy/api.yaml.
+#
+# DOTNET_CHANNELS lists the SDK channels to install, side by side; a repo's
+# global.json picks among them. Add an older one if a repository still needs
+# it, for example: --build-arg DOTNET_CHANNELS="8.0 10.0". Empty leaves .NET out.
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
+ARG DOTNET_CHANNELS="10.0"
+# git for the work; curl only to fetch the .NET installer below; the rest are
+# what the .NET runtime loads (ICU for globalization, OpenSSL, zlib, time zones).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates curl libicu72 libssl3 zlib1g libstdc++6 libgcc-s1 tzdata \
  && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "${DOTNET_CHANNELS}" ]; then \
+      curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+   && for channel in ${DOTNET_CHANNELS}; do bash /tmp/dotnet-install.sh --channel "$channel" --install-dir /usr/share/dotnet --no-path; done \
+   && ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet \
+   && rm /tmp/dotnet-install.sh \
+   # Record the workload state now. Without it every build, run as the
+   # unprivileged user, warns "An issue was encountered verifying workloads".
+   && dotnet workload update \
+   && chown -R node:node /usr/share/dotnet/metadata \
+   && dotnet --list-sdks; \
+    fi
 ENV NODE_ENV=production \
     COPILOT_TELEMETRY_DISABLED=true \
     OPENSPEC_TELEMETRY=0 \
-    OPENSPEC_NO_UPDATE_CHECK=1
+    OPENSPEC_NO_UPDATE_CHECK=1 \
+    DOTNET_ROOT=/usr/share/dotnet \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_GENERATE_ASPNET_CERTIFICATE=false \
+    DOTNET_CLI_UI_LANGUAGE=en \
+    DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1 \
+    # Build processes end with the build, instead of lingering in the pod.
+    MSBUILDDISABLENODEREUSE=1 \
+    # Certificate revocation lists and OCSP are plain HTTP on hosts the gateway
+    # does not pass; checking them online would only add timeouts to restore.
+    NUGET_CERT_REVOCATION_MODE=offline \
+    NUGET_XMLDOC_MODE=skip
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/

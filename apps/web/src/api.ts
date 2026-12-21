@@ -1,12 +1,20 @@
-import type { Goal, SessionEvent, Tier } from "@cf/shared/types";
+import type { FactoryStatus, Goal, SessionEvent, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
   organization: string;
-  maxConcurrent: number;
   repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier }>;
+  status: FactoryStatus;
 }
 
-export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: SessionEvent };
+export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: SessionEvent } | { kind: "factory"; status: FactoryStatus };
+
+const post = <T,>(path: string, body: unknown = {}) =>
+  call<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+/** The kill switch. With `stopRunning`, running sessions are stopped too. */
+export const pauseFactory = async (stopRunning: boolean) => (await post<{ status: FactoryStatus }>("/api/factory/pause", { stopRunning })).status;
+export const resumeFactory = async () => (await post<{ status: FactoryStatus }>("/api/factory/resume")).status;
+export const stopGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/stop`)).goal;
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);

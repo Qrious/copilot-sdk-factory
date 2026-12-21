@@ -1,4 +1,4 @@
-import type { RepoConfig } from "@cf/shared";
+import type { PullRequestState, RepoConfig } from "@cf/shared";
 
 function basic(pat: string): string {
   return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
@@ -15,9 +15,20 @@ export interface PullRequestInput {
   description: string;
 }
 
-/** Opens a draft pull request and returns its web address. */
-export async function createDraftPullRequest(organization: string, repo: RepoConfig, pat: string, input: PullRequestInput): Promise<string> {
-  const url = `${organization}/${encodeURIComponent(repo.project)}/_apis/git/repositories/${encodeURIComponent(repo.repository)}/pullrequests?api-version=7.1`;
+export interface CreatedPullRequest {
+  id: number;
+  url: string;
+}
+
+function pullRequestsApi(organization: string, repo: RepoConfig): string {
+  return `${organization}/${encodeURIComponent(repo.project)}/_apis/git/repositories/${encodeURIComponent(repo.repository)}/pullrequests`;
+}
+
+const REJECTED = "Azure DevOps rejected the access token (expired, revoked, or missing the Code scope)";
+
+/** Opens a draft pull request and returns its number and web address. */
+export async function createDraftPullRequest(organization: string, repo: RepoConfig, pat: string, input: PullRequestInput): Promise<CreatedPullRequest> {
+  const url = `${pullRequestsApi(organization, repo)}?api-version=7.1`;
   const response = await fetch(url, {
     method: "POST",
     headers: { authorization: basic(pat), "content-type": "application/json", accept: "application/json" },
@@ -32,7 +43,7 @@ export async function createDraftPullRequest(organization: string, repo: RepoCon
     signal: AbortSignal.timeout(30_000),
   });
   const text = await response.text();
-  if (response.status === 203 || response.status === 401) throw new Error("Azure DevOps rejected the access token (expired, revoked, or missing the Code scope)");
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
   if (!response.ok) {
     let detail = text.slice(0, 300);
     try {
@@ -43,7 +54,21 @@ export async function createDraftPullRequest(organization: string, repo: RepoCon
     throw new Error(`Azure DevOps did not create the pull request (${response.status}): ${detail}`);
   }
   const created = JSON.parse(text) as { pullRequestId: number };
-  return `${repoGitUrl(organization, repo)}/pullrequest/${created.pullRequestId}`;
+  return { id: created.pullRequestId, url: `${repoGitUrl(organization, repo)}/pullrequest/${created.pullRequestId}` };
+}
+
+/** Whether a pull request is still open, was merged (`completed`) or was abandoned. */
+export async function getPullRequestState(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PullRequestState> {
+  const response = await fetch(`${pullRequestsApi(organization, repo)}/${id}?api-version=7.1`, {
+    headers: { authorization: basic(pat), accept: "application/json" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Azure DevOps did not return pull request ${id} (${response.status}): ${text.slice(0, 200)}`);
+  const status = (JSON.parse(text) as { status?: string }).status;
+  if (status === "active" || status === "completed" || status === "abandoned") return status;
+  throw new Error(`Pull request ${id} has an unknown status "${status}"`);
 }
 
 export { basic as basicAuthHeader };

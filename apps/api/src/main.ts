@@ -1,7 +1,8 @@
 import { loadConfig, log, requireEnv } from "@cf/shared";
-import { SimulatedLauncher } from "./dev.ts";
-import { Factory } from "./factory.ts";
+import { SimulatedLauncher, SimulatedPullRequests } from "./dev.ts";
+import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
+import { BrokerPullRequests } from "./pullRequests.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
@@ -26,13 +27,18 @@ if (dev) {
     timeoutMinutes: config.sessions.timeoutMinutes,
     memory: process.env.SESSION_MEMORY ?? "4Gi",
     cpu: process.env.SESSION_CPU ?? "2",
+    agent: process.env.SESSION_AGENT || undefined,
   });
 }
 await store.init();
 
 const signingKey = dev ? "dev-signing-key" : requireEnv("SESSION_SIGNING_KEY");
 const internalKey = dev ? "dev-internal-key" : requireEnv("INTERNAL_KEY");
-const factory = new Factory(config, store, launcher, signingKey);
+const pullRequests: PullRequestWatcher = dev ? new SimulatedPullRequests() : new BrokerPullRequests(requireEnv("BROKER_INTERNAL_URL"), internalKey);
+const factory = new Factory(config, store, launcher, signingKey, {
+  pullRequests,
+  prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,
+});
 if (simulated) simulated.factory = factory;
 
 const allowedHosts = (process.env.ALLOWED_HOSTS ?? "localhost,127.0.0.1").split(",").map((host) => host.trim().toLowerCase());

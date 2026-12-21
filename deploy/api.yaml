@@ -45,6 +45,8 @@ spec:
             - { name: SESSION_RUNTIME_CLASS, value: sysbox-runc }
             - { name: EGRESS_IP, value: 10.43.0.53 }
             - { name: BROKER_IP, value: 10.43.0.54 }
+            # Where the API asks what became of a pull request.
+            - { name: BROKER_INTERNAL_URL, value: "http://cf-broker:8080" }
             - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
           ports:
             - { containerPort: 8080 }

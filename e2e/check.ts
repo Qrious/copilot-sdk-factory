@@ -1,0 +1,101 @@
+// The end-to-end checks, run by e2e/run.sh against a deployed factory: two ad
+// hoc tasks go from the API to a session pod, a pushed branch and a draft pull
+// request in the fake Azure DevOps, with the review queue and the kill switch
+// holding on the way.
+import assert from "node:assert/strict";
+import type { FactoryStatus, Goal, SessionEvent } from "../packages/shared/src/types.ts";
+
+const API = process.env.E2E_API ?? "http://localhost:18080";
+const ADO = process.env.E2E_ADO ?? "https://localhost:18443";
+
+async function call<T>(base: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${base}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${path} answered ${response.status}: ${text}`);
+  return JSON.parse(text) as T;
+}
+
+const goal = async (id: string) => call<{ goal: Goal; events: SessionEvent[] }>(API, `/api/goals/${id}`);
+const status = async () => (await call<{ status: FactoryStatus }>(API, "/api/factory")).status;
+
+async function waitFor<T>(what: string, check: () => Promise<T | undefined>, seconds = 300): Promise<T> {
+  const until = Date.now() + seconds * 1000;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() > until) throw new Error(`Timed out after ${seconds} s waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+async function waitForStatus(id: string, wanted: Goal["status"], seconds = 300): Promise<Goal> {
+  return waitFor(`goal ${id} to be ${wanted}`, async () => {
+    const { goal: g } = await goal(id);
+    if (g.status === wanted) return g;
+    if (g.status === "failed" && wanted !== "failed") throw new Error(`goal ${id} failed: ${g.summary}`);
+    return undefined;
+  }, seconds);
+}
+
+const step = (text: string) => console.log(`\n== ${text}`);
+const task = (title: string) => ({ title, description: `End-to-end test task: ${title}.`, repoId: "orders-api", tier: "routine" });
+
+step("Two tasks; one session at a time");
+const a = (await call<{ goal: Goal }>(API, "/api/goals", task("First e2e task"))).goal;
+const b = (await call<{ goal: Goal }>(API, "/api/goals", task("Second e2e task"))).goal;
+await waitForStatus(a.id, "running", 60);
+assert.equal((await goal(b.id)).goal.status, "queued");
+console.log(`A ${a.id} running, B ${b.id} queued`);
+
+step("A ends in a draft pull request");
+const doneA = await waitForStatus(a.id, "pr_open");
+console.log(`A: ${doneA.prUrl}`);
+assert.ok(doneA.prId, "the goal knows its pull request's number");
+const prs = await call<Array<{ pullRequestId: number; sourceRefName: string; isDraft: boolean; status: string }>>(ADO, "/_e2e/prs");
+const prA = prs.find((pr) => pr.pullRequestId === doneA.prId);
+assert.ok(prA, "the fake Azure DevOps has the pull request");
+assert.equal(prA.sourceRefName, `refs/heads/${a.branch}`);
+assert.equal(prA.isDraft, true);
+const branches = await call<string[]>(ADO, "/_e2e/branches/Source/orders-api");
+assert.ok(branches.some((line) => line.startsWith(`refs/heads/${a.branch} First e2e task`)), `the branch was pushed with the agent's commit: ${branches.join(", ")}`);
+
+step("The fence, seen from inside the session pod");
+const events = (await goal(a.id)).events;
+const probes = events.filter((e) => e.type.startsWith("probe."));
+for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
+assert.ok(probes.length >= 11, "every probe reported");
+assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
+assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
+
+step("Backpressure: B waits while A's pull request is in review");
+await new Promise((resolve) => setTimeout(resolve, 8000));
+assert.equal((await goal(b.id)).goal.status, "queued");
+const held = await status();
+assert.equal(held.held, "1 draft pull request is waiting for review (the limit is 1)");
+console.log(`held: ${held.held}`);
+
+step("Merging A's pull request frees the queue, and B runs");
+await call(ADO, `/_e2e/prs/${doneA.prId}/complete`, {});
+await waitForStatus(a.id, "merged", 60);
+const doneB = await waitForStatus(b.id, "pr_open");
+console.log(`B: ${doneB.prUrl}`);
+
+step("Kill switch: a paused factory starts nothing");
+await call(API, "/api/factory/pause", {});
+const c = (await call<{ goal: Goal }>(API, "/api/goals", task("Third e2e task"))).goal;
+// The review queue is full again (B), so complete B to make the pause the only thing holding C.
+await call(ADO, `/_e2e/prs/${doneB.prId}/complete`, {});
+await waitForStatus(b.id, "merged", 60);
+await new Promise((resolve) => setTimeout(resolve, 8000));
+assert.equal((await goal(c.id)).goal.status, "queued");
+assert.equal((await status()).held, "The factory is paused");
+await call(API, `/api/goals/${c.id}/stop`, {});
+assert.equal((await goal(c.id)).goal.status, "stopped");
+await call(API, "/api/factory/resume", {});
+assert.equal((await status()).paused, false);
+
+console.log("\nAll end-to-end checks passed.");

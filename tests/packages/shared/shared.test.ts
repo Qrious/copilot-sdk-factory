@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, findRepo, parseConfig } from "./config.ts";
-import { signSessionToken, verifySessionToken } from "./token.ts";
+import { ConfigError, findRepo, parseConfig } from "../../../packages/shared/src/config.ts";
+import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
 const yaml = `
 azureDevOps:
@@ -39,4 +39,24 @@ test("session token: round trip, tampering, expiry, wrong key", () => {
   assert.equal(verifySessionToken(`${forged}.${signature}`, "key"), undefined);
   assert.equal(verifySessionToken(`${payload}.${signature}`, "key", (exp + 1) * 1000), undefined);
   assert.equal(verifySessionToken("garbage", "key"), undefined);
+});
+
+test("config: organization name, packages URL and feeds", () => {
+  const base = (org: string, extra = "") => parseConfig(`
+azureDevOps:
+  organization: ${org}
+  tickets: { project: T }
+${extra}
+  repos: [{ id: a, project: P, repository: a }]
+`).azureDevOps;
+  const modern = base("https://dev.azure.com/contoso/");
+  assert.equal(modern.organizationName, "contoso");
+  assert.equal(modern.packagesUrl, "https://pkgs.dev.azure.com/contoso");
+  assert.deepEqual(modern.feeds, []);
+  assert.equal(base("https://contoso.visualstudio.com").organizationName, "contoso");
+  const withFeeds = base("https://dev.azure.com/contoso", "  packagesUrl: https://fake.example/pkgs/contoso/\n  feeds: [{ project: P, name: f }, { name: g }]");
+  assert.equal(withFeeds.packagesUrl, "https://fake.example/pkgs/contoso");
+  assert.deepEqual(withFeeds.feeds, [{ project: "P", name: "f" }, { name: "g" }]);
+  assert.throws(() => base("https://dev.azure.com/contoso", "  feeds: [{ project: P }]"), /feeds\[0\]\.name/);
+  assert.throws(() => base("https://dev.azure.com/"), /must name the organization/);
 });

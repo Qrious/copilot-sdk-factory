@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Goal, GoalStatus, SessionEvent, Stage, Tier } from "@cf/shared/types";
-import { createTask, getFactory, getGoal, getGoals, subscribe, type FactoryInfo } from "./api.ts";
+import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Tier } from "@cf/shared/types";
+import { createTask, getFactory, getGoal, getGoals, pauseFactory, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "plan", title: "Plan", hint: "Proposal" },
@@ -8,18 +8,21 @@ const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
   { id: "build", title: "Build", hint: "Tasks and code" },
   { id: "test", title: "Test", hint: "Verify" },
   { id: "review", title: "Review", hint: "Pull request" },
-  { id: "closed", title: "Closed", hint: "Failed or no changes" },
+  { id: "closed", title: "Closed", hint: "Merged, abandoned, stopped, failed or no changes" },
 ];
 
 const STATUS: Record<GoalStatus, string> = {
   queued: "Queued",
   running: "Session running",
   pr_open: "Pull request open",
+  merged: "Merged",
+  abandoned: "Pull request abandoned",
   no_changes: "No changes",
+  stopped: "Stopped",
   failed: "Failed",
 };
 
-const isClosed = (goal: Goal) => goal.status === "failed" || goal.status === "no_changes";
+const isClosed = (goal: Goal) => FINAL_STATUSES.includes(goal.status);
 const column = (goal: Goal) => (isClosed(goal) ? "closed" : goal.stage);
 
 function age(iso: string, now: number): string {
@@ -35,6 +38,7 @@ const safeLink = (url: string | undefined) => (url && /^https:\/\//.test(url) ? 
 
 export function App() {
   const [info, setInfo] = useState<FactoryInfo>();
+  const [status, setStatus] = useState<FactoryStatus>();
   const [goals, setGoals] = useState<Goal[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
@@ -50,12 +54,22 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    getFactory().then(setInfo, (e: Error) => setError(e.message));
+    const loadFactory = () =>
+      getFactory().then(
+        (loaded) => {
+          setInfo(loaded);
+          setStatus(loaded.status);
+        },
+        (e: Error) => setError(e.message),
+      );
+    loadFactory();
     reload();
     const clock = setInterval(() => setNow(Date.now()), 30_000);
     const stop = subscribe(
       (change) => {
-        if (change.kind === "goal") {
+        if (change.kind === "factory") {
+          setStatus(change.status);
+        } else if (change.kind === "goal") {
           setGoals((list) => (list.some((g) => g.id === change.goal.id) ? list.map((g) => (g.id === change.goal.id ? change.goal : g)) : [...list, change.goal]));
         } else if (change.event.goalId === selectedRef.current) {
           setEvents((list) => (list.some((e) => e.seq === change.event.seq) ? list : [...list, change.event]));
@@ -64,7 +78,10 @@ export function App() {
       (up) => {
         setLive(up);
         // Anything that changed while the stream was down is picked up here.
-        if (up) reload();
+        if (up) {
+          reload();
+          loadFactory();
+        }
       },
     );
     return () => {
@@ -87,7 +104,7 @@ export function App() {
   }, [selectedId]);
 
   const selected = goals.find((goal) => goal.id === selectedId);
-  const running = goals.filter((goal) => goal.status === "running").length;
+  const act = (action: () => Promise<unknown>) => action().catch((e: Error) => setError(e.message));
   const byColumn = useMemo(() => {
     const map = new Map<string, Goal[]>();
     for (const goal of goals) map.set(column(goal), [...(map.get(column(goal)) ?? []), goal]);
@@ -103,14 +120,49 @@ export function App() {
         </div>
         <div className="top-right">
           <span className="meter" title="Sessions running, out of the most that run at once">
-            <strong>{running}</strong> of {info?.maxConcurrent ?? "?"} sessions
+            <strong>{status?.running ?? "?"}</strong> of {status?.maxConcurrent ?? "?"} sessions
+          </span>
+          <span className="meter" title="Draft pull requests waiting for review. At the limit, no new session starts.">
+            <strong>{status?.openPullRequests ?? "?"}</strong> of {status?.maxOpenPullRequests ?? "?"} in review
           </span>
           <span className={live ? "dot live" : "dot"} title={live ? "Live updates on" : "Reconnecting"} />
+          {status?.paused ? (
+            <button onClick={() => act(() => resumeFactory().then(setStatus))}>Resume</button>
+          ) : (
+            <button onClick={() => act(() => pauseFactory(false).then(setStatus))} disabled={!status} title="Start no new session; running ones finish">
+              Pause
+            </button>
+          )}
           <button className="primary" onClick={() => setCreating(true)} disabled={!info}>
             New ad hoc task
           </button>
         </div>
       </header>
+
+      {status?.paused && (
+        <div className="banner paused" role="status">
+          <span>
+            <strong>{status.by === "trigger" ? "Paused by a stop trigger." : "Paused."}</strong> {status.reason}
+          </span>
+          {status.running > 0 && (
+            <button
+              className="danger"
+              onClick={() => {
+                if (window.confirm(`Stop the ${status.running} running session${status.running === 1 ? "" : "s"}? Work they have not pushed is lost.`)) {
+                  act(() => pauseFactory(true).then(setStatus));
+                }
+              }}
+            >
+              Stop running sessions
+            </button>
+          )}
+        </div>
+      )}
+      {!status?.paused && status?.held && (
+        <p className="banner held" role="status">
+          Queued tasks are waiting: {status.held}.
+        </p>
+      )}
 
       {error && (
         <p className="banner" role="alert">
@@ -145,7 +197,18 @@ export function App() {
           {goals.length === 0 && <p className="empty muted">No goals yet. Start an ad hoc task to see a session run.</p>}
         </section>
 
-        {selected && <Detail key={selected.id} goal={selected} events={events} onClose={() => setSelectedId(undefined)} />}
+        {selected && (
+          <Detail
+            key={selected.id}
+            goal={selected}
+            events={events}
+            onClose={() => setSelectedId(undefined)}
+            onStop={() => {
+              const what = selected.status === "running" ? "Stop this session? Work it has not pushed is lost." : "Remove this task from the queue?";
+              if (window.confirm(what)) act(() => stopGoal(selected.id));
+            }}
+          />
+        )}
       </main>
 
       {creating && info && (
@@ -163,7 +226,7 @@ export function App() {
   );
 }
 
-function Detail({ goal, events, onClose }: { goal: Goal; events: SessionEvent[]; onClose: () => void }) {
+function Detail({ goal, events, onClose, onStop }: { goal: Goal; events: SessionEvent[]; onClose: () => void; onStop: () => void }) {
   const pr = safeLink(goal.prUrl);
   const shown = events.filter((event) => event.text !== "");
   const end = useRef<HTMLLIElement>(null);
@@ -183,8 +246,13 @@ function Detail({ goal, events, onClose }: { goal: Goal; events: SessionEvent[];
           Close
         </button>
       </div>
-      <p>
+      <p className="detail-status">
         <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span>
+        {(goal.status === "running" || goal.status === "queued") && (
+          <button className="danger" onClick={onStop}>
+            {goal.status === "running" ? "Stop session" : "Remove from queue"}
+          </button>
+        )}
       </p>
       <dl>
         <dt>Repository</dt>

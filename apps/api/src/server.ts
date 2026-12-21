@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { HttpError, bearer, readJson, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
+import { HttpError, bearer, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 
@@ -51,6 +51,9 @@ export function publicServer(options: PublicServerOptions): Server {
     if (path === "/api/goals" && req.method === "GET") return sendJson(res, 200, { goals: await store.listGoals() });
     if (path === "/api/goals" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createAdhocGoal(await readJson(req)) });
 
+    const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
+    if (stopMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.stop(stopMatch[1]!) });
+
     const goalMatch = /^\/api\/goals\/([a-z0-9]+)$/.exec(path);
     if (goalMatch && req.method === "GET") {
       const goal = await store.getGoal(goalMatch[1]!);
@@ -61,10 +64,13 @@ export function publicServer(options: PublicServerOptions): Server {
     if (path === "/api/factory" && req.method === "GET") {
       return sendJson(res, 200, {
         organization: config.azureDevOps.organization,
-        maxConcurrent: config.sessions.maxConcurrent,
         repos: config.azureDevOps.repos.map((repo) => ({ id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default })),
+        status: await factory.status(),
       });
     }
+    // The kill switch, and the way back.
+    if (path === "/api/factory/pause" && req.method === "POST") return sendJson(res, 200, { status: await factory.pause(await readJson(req)) });
+    if (path === "/api/factory/resume" && req.method === "POST") return sendJson(res, 200, { status: await factory.resume() });
 
     if (path === "/api/stream" && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
@@ -106,7 +112,7 @@ function serveStatic(res: ServerResponse, webDir: string | undefined, path: stri
 /** What the broker calls on behalf of session pods. Not reachable from the browser or from session pods. */
 export function internalServer(factory: Factory, internalKey: string): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (bearer(req) !== internalKey) throw new HttpError(401, "Unauthorized");
+    if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
     const url = new URL(req.url ?? "/", "http://localhost");
     const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result)?$/.exec(url.pathname);
     if (!match) throw new HttpError(404, "Not found");

@@ -6,8 +6,15 @@ export type Stage = (typeof STAGES)[number];
 export const TIERS = ["exploration", "routine", "critical"] as const;
 export type Tier = (typeof TIERS)[number];
 
-/** Where a goal stands. `waiting` and gate states arrive with the Phase 2 flow. */
-export type GoalStatus = "queued" | "running" | "pr_open" | "no_changes" | "failed";
+/**
+ * Where a goal stands. `waiting` and gate states arrive with the Phase 2 flow.
+ * `merged` and `abandoned` are what became of the pull request in Azure DevOps;
+ * `stopped` means a person stopped the session.
+ */
+export type GoalStatus = "queued" | "running" | "pr_open" | "merged" | "abandoned" | "no_changes" | "stopped" | "failed";
+
+/** Statuses a goal does not leave. */
+export const FINAL_STATUSES: readonly GoalStatus[] = ["merged", "abandoned", "no_changes", "stopped", "failed"];
 
 export interface Goal {
   id: string;
@@ -22,6 +29,8 @@ export interface Goal {
   status: GoalStatus;
   branch: string;
   prUrl?: string;
+  /** The pull request's number in its repository, to follow what becomes of it. */
+  prId?: number;
   /** Why the goal failed, or what the session reported when it ended. */
   summary?: string;
   createdAt: string;
@@ -72,3 +81,31 @@ export interface SessionResult {
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
 export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch">;
+
+/**
+ * Whether the factory starts sessions. A person can pause it (the kill
+ * switch), and it pauses itself when a stop trigger fires.
+ */
+export interface FactoryState {
+  paused: boolean;
+  /** Why it is paused, in words for the board. */
+  reason?: string;
+  /** `person` for the pause button, `trigger` for a stop trigger. */
+  by?: "person" | "trigger";
+  since?: string;
+  /** Sessions that failed in a row, for the stop trigger. Reset by a good run and by resuming. */
+  failuresInRow?: number;
+}
+
+/** What the board shows about the factory as a whole. */
+export interface FactoryStatus extends FactoryState {
+  running: number;
+  maxConcurrent: number;
+  openPullRequests: number;
+  maxOpenPullRequests: number;
+  /** Why queued goals are not starting, when they are not. */
+  held?: string;
+}
+
+/** What the API asks the broker about a pull request. */
+export type PullRequestState = "active" | "completed" | "abandoned";

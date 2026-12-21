@@ -36,3 +36,11 @@ export function verifySessionToken(token: string, key: string, now = Date.now())
     return undefined;
   }
 }
+
+/** Compares two secrets without leaking, through timing, how much of them matched. */
+export function sameSecret(given: string | undefined, expected: string): boolean {
+  if (given === undefined) return false;
+  const a = createHmac("sha256", "compare").update(given).digest();
+  const b = createHmac("sha256", "compare").update(expected).digest();
+  return timingSafeEqual(a, b);
+}

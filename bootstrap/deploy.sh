@@ -6,7 +6,14 @@ cd "$(dirname "$0")/.."
 
 [ -f factory.yaml ] || { echo "error: no factory.yaml. Copy factory.example.yaml and fill it in." >&2; exit 1; }
 new_credentials=false
-[ "${1:-}" = "--credentials" ] && new_credentials=true
+rotate_feed_cert=false
+for arg in "$@"; do
+  case "$arg" in
+    --credentials) new_credentials=true ;;
+    --rotate-feed-cert) rotate_feed_cert=true ;;
+    *) echo "usage: $0 [--credentials] [--rotate-feed-cert]" >&2; exit 2 ;;
+  esac
+done
 
 kubectl apply -f deploy/namespaces.yaml
 
@@ -19,6 +26,15 @@ random() { head -c 32 /dev/urandom | base64 | tr -d '=+/\n'; }
 exists cf-keys || kubectl -n cf-control create secret generic cf-keys \
   --from-literal=session-signing-key="$(random)" --from-literal=internal-key="$(random)"
 exists cf-postgres || kubectl -n cf-control create secret generic cf-postgres --from-literal=password="$(random)"
+
+# The feed proxy's certificate, and the authority session pods trust for it.
+if $rotate_feed_cert || ! exists cf-feed-proxy-tls || ! kubectl -n cf-sessions get configmap cf-session-trust >/dev/null 2>&1; then
+  certs="$(mktemp -d)"
+  bootstrap/feed-proxy-cert.sh "$certs"
+  kubectl -n cf-control create secret tls cf-feed-proxy-tls --cert="$certs/tls.crt" --key="$certs/tls.key" --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n cf-sessions create configmap cf-session-trust --from-file=ca.crt="$certs/ca.crt" --dry-run=client -o yaml | kubectl apply -f -
+  rm -rf "$certs"
+fi
 
 if $new_credentials || ! exists cf-credentials; then
   echo "The two credentials are typed here and stored only as a Kubernetes Secret in cf-control."

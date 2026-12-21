@@ -3,8 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { parseConfig, signSessionToken } from "@cf/shared";
-import { gitUpstreamPath } from "./gitProxy.ts";
-import { brokerServer } from "./server.ts";
+import { gitUpstreamPath } from "../../../apps/broker/src/gitProxy.ts";
+import { brokerServer } from "../../../apps/broker/src/server.ts";
 
 test("only git's own three requests are forwarded", () => {
   const q = (s: string) => new URLSearchParams(s);
@@ -51,8 +51,9 @@ before(async () => {
     apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
     openPullRequest: async (_org, repo, _pat, input) => {
       if (failPullRequest) throw new Error("TF401398: the source branch does not exist");
-      return `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}`;
+      return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
+    pullRequestState: async (_org, repo, _pat, id) => (repo.id === "orders-api" && id === 7 ? "completed" : "active"),
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
@@ -92,6 +93,7 @@ test("a pushed result opens a draft pull request; a failed one is reported as fa
   const ok = (await (await post({ outcome: "pushed", summary: "Added the export." })).json()) as { prUrl: string };
   assert.match(ok.prUrl, /pullrequest\/7\?from=factory\/g1-add-csv-export$/);
   assert.equal((results.at(-1) as { outcome: string }).outcome, "pushed");
+  assert.equal((results.at(-1) as { prId: number }).prId, 7);
 
   failPullRequest = true;
   await post({ outcome: "pushed", summary: "Added the export." });
@@ -99,4 +101,15 @@ test("a pushed result opens a draft pull request; a failed one is reported as fa
   assert.equal(failed.outcome, "failed");
   assert.match(failed.summary, /was pushed, but no pull request was opened: TF401398/);
   assert.equal(failed.prUrl, undefined);
+});
+
+test("only the API, with the internal key, can ask what became of a pull request", async () => {
+  const url = `${base}/internal/pull-requests/orders-api/7`;
+  assert.equal((await fetch(url)).status, 401);
+  // A session's own token is not the internal key.
+  assert.equal((await fetch(url, { headers: auth() })).status, 401);
+  const reply = await fetch(url, { headers: { authorization: "Bearer internal" } });
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), { state: "completed" });
+  assert.equal((await fetch(`${base}/internal/pull-requests/nope/7`, { headers: { authorization: "Bearer internal" } })).status, 404);
 });

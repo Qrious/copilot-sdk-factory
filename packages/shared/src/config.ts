@@ -11,15 +11,37 @@ export interface RepoConfig {
   tier: { default: Tier; critical: string[] };
 }
 
+/** An Azure Artifacts feed sessions may restore from. No project means an organization-scoped feed. */
+export interface FeedConfig {
+  project?: string;
+  name: string;
+}
+
 export interface FactoryConfig {
   azureDevOps: {
     /** For example https://dev.azure.com/contoso, without a trailing slash. */
     organization: string;
+    /** The organization's name, as it appears in Azure DevOps URLs. */
+    organizationName: string;
+    /**
+     * Where the broker sends feed requests: https://pkgs.dev.azure.com/<org>
+     * unless set (the end-to-end test points it at its fake).
+     */
+    packagesUrl: string;
     tickets: { project: string };
     repos: RepoConfig[];
+    feeds: FeedConfig[];
   };
   sessions: {
     maxConcurrent: number;
+    /**
+     * Backpressure: no new session starts while this many draft pull requests
+     * wait for a person. Review is the slow end of the loop; a full queue of
+     * pull requests is the signal to stop producing more.
+     */
+    maxOpenPullRequests: number;
+    /** Stop trigger: the factory pauses itself after this many failed sessions in a row. */
+    pauseAfterFailures: number;
     model: string;
     timeoutMinutes: number;
     /** Who the session's commits are from. */
@@ -49,6 +71,16 @@ export function parseConfig(text: string): FactoryConfig {
   const ado = obj(root.azureDevOps, "azureDevOps");
   const organization = str(ado.organization, "azureDevOps.organization").replace(/\/+$/, "");
   if (!/^https:\/\//.test(organization)) throw new ConfigError("azureDevOps.organization must be an https URL");
+  const organizationName = orgName(organization);
+  const packagesUrl = (optStr(ado.packagesUrl, "azureDevOps.packagesUrl") ?? `https://pkgs.dev.azure.com/${organizationName}`).replace(/\/+$/, "");
+  if (!/^https:\/\//.test(packagesUrl)) throw new ConfigError("azureDevOps.packagesUrl must be an https URL");
+  const feeds = (ado.feeds === undefined || ado.feeds === null ? [] : ado.feeds) as unknown;
+  if (!Array.isArray(feeds)) throw new ConfigError("azureDevOps.feeds must be a list");
+  const feedList = feeds.map((entry, i): FeedConfig => {
+    const feed = obj(entry, `azureDevOps.feeds[${i}]`);
+    const project = optStr(feed.project, `azureDevOps.feeds[${i}].project`);
+    return { ...(project ? { project } : {}), name: str(feed.name, `azureDevOps.feeds[${i}].name`) };
+  });
   const tickets = obj(ado.tickets, "azureDevOps.tickets");
   if (!Array.isArray(ado.repos) || ado.repos.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
 
@@ -82,18 +114,36 @@ export function parseConfig(text: string): FactoryConfig {
   const maxConcurrent = Number(sessions.maxConcurrent ?? 2);
   const timeoutMinutes = Number(sessions.timeoutMinutes ?? 45);
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) throw new ConfigError("sessions.maxConcurrent must be a whole number of at least 1");
+  const maxOpenPullRequests = Number(sessions.maxOpenPullRequests ?? 5);
+  const pauseAfterFailures = Number(sessions.pauseAfterFailures ?? 3);
+  if (!Number.isInteger(maxOpenPullRequests) || maxOpenPullRequests < 1) throw new ConfigError("sessions.maxOpenPullRequests must be a whole number of at least 1");
+  if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
 
   return {
-    azureDevOps: { organization, tickets: { project: str(tickets.project, "azureDevOps.tickets.project") }, repos },
+    azureDevOps: {
+      organization, organizationName, packagesUrl,
+      tickets: { project: str(tickets.project, "azureDevOps.tickets.project") }, repos, feeds: feedList,
+    },
     sessions: {
       maxConcurrent,
+      maxOpenPullRequests,
+      pauseAfterFailures,
       timeoutMinutes,
       model: optStr(sessions.model, "sessions.model") ?? "auto",
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",
       commitEmail: optStr(sessions.commitEmail, "sessions.commitEmail") ?? "copilot-factory@localhost",
     },
   };
+}
+
+/** The organization's name from https://dev.azure.com/<org> or https://<org>.visualstudio.com. */
+function orgName(organization: string): string {
+  const url = new URL(organization);
+  const legacy = /^([a-z0-9][a-z0-9-]*)\.visualstudio\.com$/i.exec(url.hostname);
+  const name = legacy ? legacy[1] : url.pathname.split("/").filter(Boolean)[0];
+  if (!name) throw new ConfigError("azureDevOps.organization must name the organization, as in https://dev.azure.com/<org>");
+  return decodeURIComponent(name);
 }
 
 export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/factory.yaml"): FactoryConfig {

@@ -8,6 +8,8 @@ export type SessionState = "active" | "succeeded" | "failed" | "missing";
 export interface Launcher {
   launch(goal: Goal, sessionToken: string): Promise<void>;
   state(goalId: string): Promise<SessionState>;
+  /** Ends the session now: the pod is killed and its work is not pushed. */
+  stop(goalId: string): Promise<void>;
 }
 
 export interface SessionPodSettings {
@@ -21,6 +23,8 @@ export interface SessionPodSettings {
   timeoutMinutes: number;
   memory: string;
   cpu: string;
+  /** `scripted` runs the e2e test's stand-in agent instead of Copilot. Unset in a real deployment. */
+  agent?: string;
 }
 
 export function jobName(goalId: string): string {
@@ -52,6 +56,7 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
           dnsPolicy: "None",
           dnsConfig: { nameservers: [settings.egressIp] },
           hostAliases: [{ ip: settings.brokerIp, hostnames: [settings.brokerHost] }],
+          volumes: [{ name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } }],
           containers: [
             {
               name: "runner",
@@ -60,7 +65,12 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
               env: [
                 { name: "BROKER_URL", value: `http://${settings.brokerHost}:8080` },
                 { name: "SESSION_TOKEN", value: sessionToken },
+                ...(settings.agent ? [{ name: "FACTORY_AGENT", value: settings.agent }] : []),
+                { name: "FACTORY_TRUST_FILE", value: "/etc/factory-trust/ca.crt" },
               ],
+              // The factory's certificate authority (public part only), which the
+              // broker's feed proxy uses for the Azure Artifacts host names.
+              volumeMounts: [{ name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true }],
               resources: {
                 requests: { memory: settings.memory, cpu: "250m" },
                 limits: { memory: settings.memory, cpu: settings.cpu },
@@ -99,6 +109,14 @@ export class KubernetesLauncher implements Launcher {
     if ((status.succeeded ?? 0) > 0) return "succeeded";
     if ((status.failed ?? 0) > 0) return "failed";
     return "active";
+  }
+
+  async stop(goalId: string): Promise<void> {
+    // Background propagation removes the Job's pod along with it.
+    const response = await this.call("DELETE", `/apis/batch/v1/namespaces/${this.settings.namespace}/jobs/${jobName(goalId)}?propagationPolicy=Background`);
+    if (response.status !== 200 && response.status !== 202 && response.status !== 404) {
+      throw new Error(`Kubernetes did not delete the session job (${response.status}): ${message(response.body)}`);
+    }
   }
 
   private call(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {

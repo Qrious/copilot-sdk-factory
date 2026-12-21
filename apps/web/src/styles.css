@@ -42,6 +42,10 @@ button:disabled { opacity: 0.55; cursor: default; }
 
 .banner { margin: 0.75rem 1.25rem 0; padding: 0.6rem 0.8rem; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .dialog .banner { margin: 0; }
+.banner.paused { border-color: var(--warn); color: inherit; }
+.banner.held { border-color: var(--line, var(--muted)); color: var(--muted); }
+button.danger { border-color: var(--bad); color: var(--bad); }
+.detail-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 
 .layout { flex: 1; display: grid; grid-template-columns: 1fr; min-height: 0; }
 .layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(22rem, 32rem); }
@@ -64,6 +68,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 .status.pr_open { color: var(--ok); }
 .status.no_changes { color: var(--warn); }
 .status.failed { color: var(--bad); }
+.status.merged { color: var(--ok); }
+.status.abandoned, .status.stopped { color: var(--muted); }
 
 .detail { border-left: 1px solid var(--line); background: var(--surface); padding: 1.25rem; overflow-y: auto; max-height: calc(100vh - 4.2rem); }
 .detail-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; margin-bottom: 0.6rem; }
