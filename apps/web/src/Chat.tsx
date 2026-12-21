@@ -208,7 +208,14 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               return (
                 <div key={item.key} className={`outcome ${item.event.type.replace("factory.", "")}`}>
                   <strong>{OUTCOME_TITLE[item.event.type] ?? item.event.type}</strong>
-                  {item.event.text && <p className="pre">{item.event.text}</p>}
+                  {/* The session's own closing report, which it writes in Markdown like its messages. */}
+                  {item.event.text && (
+                    <div className="markdown">
+                      <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }}>
+                        {item.event.text}
+                      </Markdown>
+                    </div>
+                  )}
                 </div>
               );
           }

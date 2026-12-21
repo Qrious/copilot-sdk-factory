@@ -172,6 +172,47 @@ query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product 
 A ticket counts as in the current sprint when today falls between its
 iteration's start and finish dates, whichever project and team it belongs to.
 
+### Every setting
+
+All of `factory.yaml`, with what each setting is when you leave it out. A
+wrong value stops the services at start with a message that names the key.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `azureDevOps.organization` | required | The organization's address, `https://dev.azure.com/your-org` |
+| `azureDevOps.tickets.query` | assigned to you and not finished | The WHERE clause of the WIQL query behind the Plan column |
+| `azureDevOps.tickets.timeZone` | `UTC` | Whose "today" decides the current sprint, for example `Europe/London` |
+| `azureDevOps.tickets.startTasks` | `false` | `true` lets a single task be started as a goal, not only a PBI or Bug |
+| `azureDevOps.tickets.taskTypes` | `["Task"]` | Which work item types count as tasks |
+| `azureDevOps.tickets.project` | none | Where new tickets will go (Phase 2); not used yet |
+| `azureDevOps.feeds[]` | none | Azure Artifacts feeds sessions may restore from, read only: `name`, and `project` unless the feed belongs to the organization |
+| `azureDevOps.packagesUrl` | `https://pkgs.dev.azure.com/<org>` | Where feed requests go. Only the end-to-end test sets it |
+| `azureDevOps.repos[]` | at least one | The repositories sessions work in; the rows below are per repository |
+| `id` | required | The factory's own short name: lowercase letters, digits, dashes |
+| `project`, `repository` | required | Where the repository is in Azure DevOps |
+| `defaultBranch` | `main` | Where pull requests go |
+| `baseBranch` | none | Where sessions start instead (see [Base branch](#configuration)); only the agent's commits reach the pull request |
+| `commands.build`, `commands.test`, `commands.lint` | none | The repository's own commands: the agent is told them, and every tier allows them |
+| `tier.default` | `routine` | The tier a new goal gets: `exploration`, `routine` or `critical` (see [Tiers](#tiers)) |
+| `tier.critical` | none | Path patterns, such as `**/Auth/**`, that mark critical code. Read but not used yet |
+| `path` | `repo` | The folder the repository is cloned into in the session |
+| `alongside[]` | none | Repositories cloned next to it, fetch only: `project`, `repository`, `path`, and `branch` (default `main`) |
+| `run.command` | required with `run` | What `factory-app start` runs to start the product |
+| `run.cwd` | the repository's `path` | Where it runs: `"."` for the work folder, or the `path` of this repository or one alongside |
+| `run.ready` | `Distributed application started` | Text in the output that means the product is up |
+| `run.readyTimeout` | `300` | Seconds to wait for that text |
+| `run.docker` | `false` | Start a Docker engine in the session for the product's containers (needs Sysbox) |
+| `session.memory`, `session.cpu` | `4Gi`, `2` | The pod's limits for this repository, as Kubernetes quantities (`8Gi`, `"4"`) |
+| `sessions.maxConcurrent` | `2` | Sessions running at once |
+| `sessions.maxOpenPullRequests` | `5` | No new session starts while this many draft pull requests wait for review |
+| `sessions.pauseAfterFailures` | `3` | The factory pauses itself after this many failed sessions in a row |
+| `sessions.maxFollowUps` | `2` | Replies per goal; `0` turns replies off |
+| `sessions.timeoutMinutes` | `45` | How long one session may run |
+| `sessions.model` | `auto` | The model a session runs with unless its task picks another |
+| `sessions.models` | none | More model ids the board's picker offers |
+| `sessions.commitName` | `Copilot Factory` | Who the session's commits are from |
+| `sessions.commitEmail` | `copilot-factory@localhost` | The address on those commits |
+
 ### Running the product (Aspire)
 
 When the product only runs properly through an Aspire AppHost in another
@@ -336,7 +377,7 @@ credentials):
 - There is no inbox yet, so in the routine and critical tiers a command outside the rules is denied, not asked.
 - Goals start from tickets by hand on the board; there is no automatic intake (`factory:ready` tags, claiming) and no write-back of state or comments to Azure DevOps yet.
 - A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
-- For an older .NET SDK next to 10, build the runner with `--build-arg DOTNET_CHANNELS="8.0 10.0"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
+- The session image has the newest .NET 10 SDK and the newest 10.0.1xx one, for repositories whose `global.json` pins `10.0.100` with `latestPatch`. For another release or feature band, build the runner with, for example, `--build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
 
 ## Repository layout
 

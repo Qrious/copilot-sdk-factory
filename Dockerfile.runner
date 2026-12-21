@@ -5,11 +5,16 @@
 # RUNNER_IMAGE in deploy/api.yaml.
 #
 # DOTNET_CHANNELS lists the SDK channels to install, side by side; a repo's
-# global.json picks among them. Add an older one if a repository still needs
-# it, for example: --build-arg DOTNET_CHANNELS="8.0 10.0". Empty leaves .NET out.
+# global.json picks among them. A channel is a release (10.0: its newest SDK)
+# or one feature band of it (10.0.1xx: the newest 10.0.1 patch). The band is
+# there because a global.json that pins 10.0.100 with rollForward latestPatch,
+# which is what `dotnet new globaljson` writes, accepts only 10.0.1xx SDKs and
+# fails on a newer band with "compatible .NET SDK was not found". Add an older
+# release if a repository still needs it, for example:
+# --build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx". Empty leaves .NET out.
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
-ARG DOTNET_CHANNELS="10.0"
+ARG DOTNET_CHANNELS="10.0 10.0.1xx"
 # The Docker engine runs only in sessions of a repository with run.docker: true
 # (see apps/runner/bin/factory-session). false leaves it out of the image.
 ARG INSTALL_DOCKER=true
@@ -23,9 +28,15 @@ RUN if [ -n "${DOTNET_CHANNELS}" ]; then \
    && for channel in ${DOTNET_CHANNELS}; do bash /tmp/dotnet-install.sh --channel "$channel" --install-dir /usr/share/dotnet --no-path; done \
    && ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet \
    && rm /tmp/dotnet-install.sh \
-   # Record the workload state now. Without it every build, run as the
-   # unprivileged user, warns "An issue was encountered verifying workloads".
-   && dotnet workload update \
+   # Record the workload state now, for each SDK band (a global.json decides
+   # which SDK answers). Without it every build, run as the unprivileged
+   # user, warns "An issue was encountered verifying workloads".
+   && for sdk in $(dotnet --list-sdks | cut -d' ' -f1); do \
+        dir=$(mktemp -d) \
+     && printf '{"sdk":{"version":"%s","rollForward":"disable"}}' "$sdk" > "$dir/global.json" \
+     && (cd "$dir" && dotnet workload update) \
+     && rm -rf "$dir" || exit 1; \
+      done \
    && chown -R node:node /usr/share/dotnet/metadata \
    && dotnet --list-sdks; \
     fi

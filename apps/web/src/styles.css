@@ -198,7 +198,8 @@ button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .divider { display: flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: 0.75rem; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .outcome { border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.8rem; font-size: 0.88rem; }
-.outcome p { margin: 0.3rem 0 0; }
+.outcome .markdown { margin-top: 0.4rem; overflow-wrap: anywhere; }
+.markdown :not(pre) > code { padding: 0.05rem 0.3rem; border-radius: 4px; background: var(--raised); }
 .outcome.pr_open, .outcome.merged { border-color: var(--ok); }
 .outcome.pr_open strong, .outcome.merged strong { color: var(--ok); }
 .outcome.failed { border-color: var(--bad); }
