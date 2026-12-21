@@ -4,7 +4,9 @@
 #   Everything else in the fence (network policies, egress gateway, broker,
 #   hostUsers: false) stays as it is.
 # - the scripted agent instead of Copilot (apps/runner/src/scripted.ts).
-# - the fake Azure DevOps, whose certificate the broker is told to trust.
+# - the fake Azure DevOps. Its certificate authority is loaded as an extra
+#   authority (cf-extra-ca, by e2e/run.sh), the way a company's TLS-inspecting
+#   proxy would be, so the broker trusts it through the real mechanism.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -35,21 +37,3 @@ patches:
                   - { name: SESSION_MEMORY, value: 1536Mi }
                   - { name: SESSION_CPU, value: "1" }
                   - { name: PR_CHECK_SECONDS, value: "3" }
-  - patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: cf-broker
-        namespace: cf-control
-      spec:
-        template:
-          spec:
-            containers:
-              - name: broker
-                env:
-                  - { name: NODE_EXTRA_CA_CERTS, value: /etc/fake-ado-ca/ca.crt }
-                volumeMounts:
-                  - { name: fake-ado-ca, mountPath: /etc/fake-ado-ca, readOnly: true }
-            volumes:
-              - name: fake-ado-ca
-                secret: { secretName: fake-ado-ca }

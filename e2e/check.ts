@@ -142,7 +142,7 @@ for (const name of ["alongside-cloned", "alongside-push", "app-start", "app-reac
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
 for (const probe of probes) console.log(`${probe.data?.pass ? "ok  " : "FAIL"} ${probe.type}: ${probe.text}`);
-assert.ok(probes.length >= 22, "every probe reported");
+assert.ok(probes.length >= 23, "every probe reported");
 assert.deepEqual(probes.filter((p) => !p.data?.pass).map((p) => p.type), [], "every probe got the expected answer");
 assert.ok(events.some((e) => e.type === "permission.deny" && e.text.includes("az account show")), "the handler refused az");
 

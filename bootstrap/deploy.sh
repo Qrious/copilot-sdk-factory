@@ -28,6 +28,30 @@ done
 kubectl -n cf-control create configmap factory-instructions "${instruction_args[@]}" --dry-run=client -o yaml | kubectl apply -f -
 echo "Instructions loaded: ${#instruction_args[@]} file(s)"
 
+# Extra certificate authorities (certificates/*.crt|cer|pem, git-ignored), such
+# as a company's TLS-inspecting proxy. PEM or DER; each must be a certificate.
+certs_dir="$(mktemp -d)"
+cert_count=0
+for file in certificates/*.crt certificates/*.cer certificates/*.pem; do
+  [ -f "$file" ] || continue
+  name="$(basename "${file%.*}").crt"
+  if openssl x509 -in "$file" -noout 2>/dev/null; then
+    openssl x509 -in "$file" -out "$certs_dir/$name"
+  elif openssl x509 -inform der -in "$file" -noout 2>/dev/null; then
+    openssl x509 -inform der -in "$file" -out "$certs_dir/$name"
+  else
+    echo "error: $file is not a certificate (PEM or DER)" >&2
+    exit 1
+  fi
+  echo "Trusting $(openssl x509 -in "$certs_dir/$name" -noout -subject)"
+  cert_count=$((cert_count + 1))
+done
+for ns in cf-control cf-sessions; do
+  kubectl -n "$ns" create configmap cf-extra-ca --from-file="$certs_dir" --dry-run=client -o yaml | kubectl apply -f -
+done
+rm -rf "$certs_dir"
+echo "Extra certificate authorities: $cert_count"
+
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt --dry-run=client -o yaml | kubectl apply -f -
 
 exists() { kubectl -n cf-control get secret "$1" >/dev/null 2>&1; }

@@ -34,7 +34,7 @@ async function run(): Promise<SessionResult> {
     if (assignment.run.docker) broker.event(...await dockerState());
   }
   if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
-  if (trustFactoryAuthority()) broker.event("runner.trust", "Azure Artifacts feeds are reached through the broker's feed proxy");
+  if (trustFactoryAuthority()) broker.event("runner.trust", "Trusting the factory's own certificate authority (feed proxy) and any extra ones from certificates/");
 
   // The scripted agent is the end-to-end test's stand-in for Copilot; see scripted.ts.
   const outcome = process.env.FACTORY_AGENT === "scripted"

@@ -12,3 +12,7 @@ dist/
 
 # Worktrees of parallel sessions
 /.claude/worktrees/
+
+# Extra certificate authorities, such as a company's TLS-inspecting proxy (see certificates/README.md).
+/certificates/*
+!/certificates/README.md

@@ -68,7 +68,10 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
           dnsPolicy: "None",
           dnsConfig: { nameservers: [settings.egressIp] },
           hostAliases: [{ ip: settings.brokerIp, hostnames: [settings.brokerHost] }],
-          volumes: [{ name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } }],
+          volumes: [
+            { name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } },
+            { name: "extra-ca", configMap: { name: "cf-extra-ca", optional: true } },
+          ],
           containers: [
             {
               name: "runner",
@@ -83,7 +86,11 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
               ],
               // The factory's certificate authority (public part only), which the
               // broker's feed proxy uses for the Azure Artifacts host names.
-              volumeMounts: [{ name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true }],
+              volumeMounts: [
+                { name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true },
+                // Extra authorities, such as a company's TLS-inspecting proxy (certificates/).
+                { name: "extra-ca", mountPath: "/etc/factory-extra-ca", readOnly: true },
+              ],
               resources: {
                 requests: { memory, cpu: "250m" },
                 limits: { memory, cpu },

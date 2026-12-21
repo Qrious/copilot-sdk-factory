@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
-import { loadConfig, log, requireEnv } from "@cf/shared";
+import { loadConfig, log, requireEnv, trustCertificates } from "@cf/shared";
 import { feedProxyServer } from "./feedProxy.ts";
 import { brokerServer } from "./server.ts";
 
+// A company's TLS-inspecting proxy, for example: the broker's calls to Azure DevOps go through it too.
+const extra = trustCertificates(process.env.EXTRA_CA_DIR ?? "/etc/extra-ca");
+if (extra > 0) log("trusting extra certificate authorities", { count: extra });
 const config = loadConfig();
 const adoPat = requireEnv("ADO_PAT");
 const port = Number(process.env.PORT ?? 8080);

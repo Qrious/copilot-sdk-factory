@@ -47,6 +47,7 @@ spec:
             - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
             - { name: FEED_PROXY_TLS_DIR, value: /etc/feed-proxy-tls }
             - { name: INSTRUCTIONS_DIR, value: /etc/factory-instructions }
+            - { name: EXTRA_CA_DIR, value: /etc/extra-ca }
           ports:
             - { containerPort: 8080 }
             - { containerPort: 8443 }
@@ -61,6 +62,7 @@ spec:
             - { name: config, mountPath: /etc/factory, readOnly: true }
             - { name: feed-proxy-tls, mountPath: /etc/feed-proxy-tls, readOnly: true }
             - { name: instructions, mountPath: /etc/factory-instructions, readOnly: true }
+            - { name: extra-ca, mountPath: /etc/extra-ca, readOnly: true }
       volumes:
         - name: config
           configMap: { name: factory-config }
@@ -70,3 +72,6 @@ spec:
         # The private instructions (instructions/, git-ignored), made by deploy.sh.
         - name: instructions
           configMap: { name: factory-instructions, optional: true }
+        # Extra certificate authorities, such as a company's TLS-inspecting proxy (certificates/, git-ignored).
+        - name: extra-ca
+          configMap: { name: cf-extra-ca, optional: true }

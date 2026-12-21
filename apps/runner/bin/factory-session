@@ -6,6 +6,17 @@
 # runner as the unprivileged node user, which can use Docker through the
 # docker group.
 set -u
+# Extra certificate authorities (a company's TLS-inspecting proxy) into the
+# system store, so the Docker engine's image pulls trust them too. Only as
+# root; the runner adds them for the session's own tools either way.
+extra_ca="${FACTORY_EXTRA_CA_DIR:-/etc/factory-extra-ca}"
+if [ "$(id -u)" = "0" ] && [ -d "$extra_ca" ] && command -v update-ca-certificates >/dev/null; then
+  for cert in "$extra_ca"/*.crt "$extra_ca"/*.pem; do
+    [ -f "$cert" ] && cp "$cert" "/usr/local/share/ca-certificates/factory-$(basename "${cert%.*}").crt"
+  done
+  update-ca-certificates >/dev/null 2>&1 || true
+fi
+
 if [ "${FACTORY_DOCKER:-}" = "1" ]; then
   if [ "$(id -u)" = "0" ] && command -v dockerd >/dev/null; then
     dockerd --group docker > /tmp/dockerd.log 2>&1 &

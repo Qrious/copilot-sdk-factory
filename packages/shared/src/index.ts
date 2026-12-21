@@ -4,3 +4,4 @@ export * from "./token.ts";
 export * from "./http.ts";
 export * from "./metrics.ts";
 export * from "./html.ts";
+export * from "./certificates.ts";

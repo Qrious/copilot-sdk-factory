@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
@@ -65,6 +66,15 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     probes.push(["app-stop", true, () => shell(workRoot, "factory-app", ["stop"])]);
     probes.push(["app-stopped", false, () => httpStatus("http://localhost:18888/")]);
   }
+  // An extra authority (certificates/, in the e2e test the fake's own) is in the bundle the session's tools use.
+  probes.push(["extra-ca-trusted", true, async () => {
+    const bundle = process.env.SSL_CERT_FILE ?? "";
+    const pems = existsSync(bundle) ? (readFileSync(bundle, "utf8").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? []) : [];
+    const subjects = pems.map((pem) => new X509Certificate(pem).subject);
+    const found = subjects.find((subject) => subject.includes("copilot-factory e2e CA"));
+    if (!found) throw new Error(`not in ${bundle || "SSL_CERT_FILE"} (${pems.length} certificates)`);
+    return `${found.replace(/\n/g, ", ")} among ${pems.length}`;
+  }]);
   if (assignment.baseBranch) {
     // The base branch's own file is there to build with, and must not reach the pull request (checked by e2e/check.ts).
     probes.push(["base-branch", true, async () => {

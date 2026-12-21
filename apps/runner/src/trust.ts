@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readCertificates, trustCertificates } from "@cf/shared";
 
 const SYSTEM_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 
@@ -11,16 +12,28 @@ const SYSTEM_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
  * inherit: SSL_CERT_FILE for .NET and other OpenSSL users, NODE_EXTRA_CA_CERTS
  * for Node and npm.
  *
- * Returns the bundle's path, or undefined when the factory has no authority
- * (no feeds configured).
+ * It adds the factory's own authority (for the feed proxy) and any extra
+ * ones from the certificates/ folder, such as a company's TLS-inspecting
+ * proxy. Returns the bundle's path, or undefined when there are neither.
  */
-export function trustFactoryAuthority(caFile = process.env.FACTORY_TRUST_FILE, bundle = "/tmp/factory-ca-bundle.pem"): string | undefined {
-  if (!caFile || !existsSync(caFile)) return undefined;
-  const ca = readFileSync(caFile, "utf8").trim();
-  if (!ca.includes("BEGIN CERTIFICATE")) return undefined;
+export function trustFactoryAuthority(
+  caFile = process.env.FACTORY_TRUST_FILE,
+  bundle = "/tmp/factory-ca-bundle.pem",
+  extraDir = process.env.FACTORY_EXTRA_CA_DIR ?? "/etc/factory-extra-ca",
+  nodeFile = "/tmp/factory-extra-ca.pem",
+): string | undefined {
+  const own = caFile && existsSync(caFile) ? readFileSync(caFile, "utf8").trim() : "";
+  // A company's TLS-inspecting proxy, from the git-ignored certificates/ folder.
+  const extra = readCertificates(extraDir);
+  const added = [own.includes("BEGIN CERTIFICATE") ? own : "", ...extra].filter(Boolean);
+  if (added.length === 0) return undefined;
   const system = existsSync(SYSTEM_BUNDLE) ? readFileSync(SYSTEM_BUNDLE, "utf8").trim() : "";
-  writeFileSync(bundle, `${system}\n${ca}\n`, { mode: 0o644 });
-  process.env.SSL_CERT_FILE = bundle;
-  process.env.NODE_EXTRA_CA_CERTS = caFile;
+  writeFileSync(bundle, `${[system, ...added].filter(Boolean).join("\n")}\n`, { mode: 0o644 });
+  writeFileSync(nodeFile, `${added.join("\n")}\n`, { mode: 0o644 });
+  process.env.SSL_CERT_FILE = bundle; // .NET and other OpenSSL users
+  process.env.NODE_EXTRA_CA_CERTS = nodeFile; // Node, npm, the Copilot runtime
+  process.env.CURL_CA_BUNDLE = bundle;
+  process.env.REQUESTS_CA_BUNDLE = bundle;
+  if (extra.length > 0) trustCertificates(extraDir); // the runner's own connections
   return bundle;
 }

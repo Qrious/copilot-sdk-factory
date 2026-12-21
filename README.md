@@ -95,7 +95,7 @@ npm run e2e
 
 Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 
-1. Clone this repository inside WSL2 (for example in `~/copilot-sdk-factory`), not on the Windows drive: the scripts need Linux line endings and file modes. Then `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds. Optionally add private instructions in `instructions/` (see [below](#private-instructions)).
+1. Clone this repository inside WSL2 (for example in `~/copilot-sdk-factory`), not on the Windows drive: the scripts need Linux line endings and file modes. Then `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds. Optionally add private instructions in `instructions/` (see [below](#private-instructions)), and behind a company network that inspects TLS, its root certificate in `certificates/` (see [certificates/README.md](certificates/README.md)).
 2. `bootstrap/wsl-setup.sh` installs k3s and Sysbox and runs a Sysbox test pod.
 3. `bootstrap/build-images.sh` builds the two images and loads them into k3s.
 4. `bootstrap/deploy.sh` asks for the two credentials and applies the factory.
@@ -197,6 +197,14 @@ repository, give the repository these settings in `factory.yaml`:
 - `factory-app start` (in the session image) runs `run.command` in the background, waits for the `ready` text, and lists the addresses in its output; `factory-app status`, `logs` and `stop` do the rest. The agent is told about it, the permission rules allow it (and `docker ps`/`logs` and `curl` to localhost), and the runner stops the app when the session ends. Aspire runs with plain HTTP and an anonymous dashboard, since nothing outside the pod can reach it.
 - `docker: true` starts a Docker engine in the session for Aspire's containers (databases, caches). That needs Sysbox: the pod starts as root, which Sysbox maps to an unprivileged user on the host, starts the engine and runs the agent as the unprivileged `node` user. The containers stay inside the pod's network policy and the egress gateway; the allowlist has Docker Hub and Microsoft's registry for the images. Without Sysbox (the end-to-end test on a laptop) the engine does not start, and the session log says so.
 - `session.memory` and `cpu` raise the pod's limits for this repository. Keep them within the `cf-sessions` quota in `deploy/fence.yaml` (12Gi in all by default).
+
+### Company certificates
+
+Behind a network that inspects TLS, put the company's root certificate in the
+git-ignored `certificates/` folder (`.crt`, `.cer` or `.pem`, PEM or DER) and
+run `bootstrap/deploy.sh`. The session pods (.NET, Node and npm, the Copilot
+runtime, curl, and a session's Docker engine) and the broker then trust it.
+Details in [certificates/README.md](certificates/README.md).
 
 ### Private instructions
 
@@ -300,7 +308,7 @@ credentials):
 | S1 | Does Sysbox run under k3s on the WSL2 kernel, and does a Docker engine start inside a session pod for Aspire? (The end-to-end test runs without Sysbox, so it checks the alongside clone and `factory-app`, not Docker.) |
 | S2 | Does a real Copilot session run headless in a pod? Which hosts does it need, and does the organization's policy let a program approve tool calls? |
 | S3 | Git, pull requests and feeds against real Azure DevOps, including the host package downloads redirect to. |
-| S4 | Does it work behind a corporate proxy or TLS inspection? The gateway connects straight out today. |
+| S4 | Does it work behind the company network? TLS inspection is handled by `certificates/`; an explicit proxy that must be used for outbound traffic is not, as the gateway connects straight out today. |
 
 **Known limits of Phase 1:**
 
@@ -321,6 +329,7 @@ credentials):
 | `apps/web` | The board (React) |
 | `packages/shared` | Types, the `factory.yaml` loader, session tokens |
 | `instructions/` | Your private instructions for the agent (git-ignored, apart from the README and examples) |
+| `certificates/` | Extra certificate authorities, such as a company's TLS-inspecting proxy (git-ignored, apart from the README) |
 | `deploy/` | Kubernetes manifests (kustomize) |
 | `bootstrap/` | WSL2 setup, image build, deploy, port-forward, certificates |
 | `e2e/` | The end-to-end test |

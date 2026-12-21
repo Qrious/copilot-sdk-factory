@@ -80,7 +80,9 @@ kubectl -n cf-control create secret generic cf-keys --from-literal=session-signi
 kubectl -n cf-control create secret generic cf-postgres --from-literal=password="$(random)" >/dev/null
 # The scripted agent never asks for the Copilot token; the broker still needs a value.
 kubectl -n cf-control create secret generic cf-credentials --from-literal=ado-pat="$pat" --from-literal=copilot-github-token=unused-in-e2e >/dev/null
-kubectl -n cf-control create secret generic fake-ado-ca --from-file=ca.crt="$WORK/ca.crt" >/dev/null
+# The fake's authority goes in as an extra authority, like a company's TLS-inspecting proxy.
+kubectl -n cf-control create configmap cf-extra-ca --from-file=e2e-ca.crt="$WORK/ca.crt" >/dev/null
+kubectl -n cf-sessions create configmap cf-extra-ca --from-file=e2e-ca.crt="$WORK/ca.crt" >/dev/null
 kubectl -n cf-fake-ado create secret generic fake-ado --from-literal=pat="$pat" >/dev/null
 kubectl -n cf-fake-ado create secret tls fake-ado-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
 kubectl -n cf-fake-ado create configmap fake-ado-server --from-file=server.ts=e2e/fake-ado/server.ts >/dev/null

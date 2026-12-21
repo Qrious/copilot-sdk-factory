@@ -65,6 +65,7 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 | `deploy/` | Kustomize manifests: namespaces, fence (runtime class, admission policy, quota, RBAC), network policies, the services |
 | `bootstrap/` | Scripts for the real setup on WSL2, and `feed-proxy-cert.sh` |
 | `instructions/` | The owner's private instructions for the agent. Git-ignored apart from `README.md` and `*.example.md`; never commit a real one |
+| `certificates/` | Extra certificate authorities (a company's TLS-inspecting proxy), git-ignored apart from `README.md`; never commit one |
 | `e2e/` | `run.sh`, `check.ts`, `overlay/`, `fake-ado/server.ts`, `factory.yaml` |
 | `tests/` | Unit tests, mirroring the source path: `tests/apps/broker/feedProxy.test.ts` tests `apps/broker/src/feedProxy.ts` |
 
@@ -133,6 +134,7 @@ design discussion first, not a pull request.
 | `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query, current sprint, one item's details), `instructions.ts` (private and saved instructions), `mcpProxy.ts` (remote MCP servers, with their stored headers, and the session's catalog), `ado.ts` (Azure DevOps REST calls) |
 | `apps/runner/src` | `main.ts` (the session from start to report), `workspace.ts` (clone, repositories alongside, base branch, follow-ups, getting commits onto the goal's branch), `app.ts` (factory-app settings, the Docker check), `session.ts` (Copilot SDK, prompt, system instructions, permission handler hookup), `permissions.ts` (the rules), `catalog.ts` (skills to SKILL.md files, MCP servers to SDK config), `scripted.ts` and `scriptedCatalog.ts` (the e2e stand-in agent and its probes), `trust.ts` |
 | `apps/runner/bin` | `factory-session` (the pod's entrypoint: Docker first when asked, then the runner as `node`) and `factory-app` (start, check and stop the product) |
+| Change what trusts the extra certificates | `packages/shared/src/certificates.ts` (Node processes), `apps/runner/src/trust.ts` (session tools), `apps/runner/bin/factory-session` (system store for Docker), `bootstrap/deploy.sh` | `tests/packages/shared/certificates.test.ts`, the `extra-ca-trusted` probe |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |
