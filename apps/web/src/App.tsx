@@ -3,6 +3,7 @@ import { FINAL_STATUSES, type Budget, type FactoryStatus, type Goal, type GoalSt
 import { Chat } from "./Chat.tsx";
 import { STATUS, age, budgetText, safeLink } from "./format.ts";
 import { FactoryView } from "./FactoryView.tsx";
+import { RepoSelect } from "./RepoSelect.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { ModelCards, ModelChip } from "./Model.tsx";
 import { Metrics } from "./Metrics.tsx";
@@ -593,13 +594,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
         <div className="field-row">
           <label>
             Repository
-            <select className="mono" value={repoId} onChange={(e) => setRepoId(e.target.value)}>
-              {info.repos.map((repo) => (
-                <option key={repo.id} value={repo.id}>
-                  {repo.id} ({repo.project})
-                </option>
-              ))}
-            </select>
+            <RepoSelect repos={info.repos} value={repoId} onChange={setRepoId} />
           </label>
           <label>
             Title

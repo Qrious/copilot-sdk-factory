@@ -397,3 +397,28 @@ test("usage: a goal adds up what its model calls used, and the status carries th
   await factory.record(goal.id, [{ at, type: "session.quota", text: "", data: { remainingPercent: "all of it" } }]);
   assert.equal((await factory.status()).budget?.remainingPercent, 72);
 });
+
+test("branch names: from factory.yaml's pattern, then from the one set on the board; goals that exist keep theirs", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(roomy, store, new FakeLauncher(), "key", { pullRequests: new FakePullRequests(), prCheckMs: 0 });
+  const first = await factory.createAdhocGoal(task);
+  assert.equal(first.branch, `factory/${first.id}-add-csv-export`);
+  assert.deepEqual(await factory.branchPattern(), { pattern: "factory/<goal-id>-<work-item-id>-<work-slug>", default: "factory/<goal-id>-<work-item-id>-<work-slug>" });
+
+  await assert.rejects(factory.setBranchPattern({ branchName: "feature/<ticket>" }), /<ticket> is not a placeholder/);
+  await assert.rejects(factory.setBranchPattern({ branchName: "feature/<pbi-id>" }), /same branch/);
+  assert.equal((await factory.setBranchPattern({ branchName: " feature/<pbi-id>-<work-slug> " })).pattern, "feature/<pbi-id>-<work-slug>");
+  const second = await factory.createAdhocGoal(task);
+  assert.equal(second.branch, "feature/add-csv-export");
+  assert.equal((await store.getGoal(first.id))?.branch, first.branch);
+
+  // The same title again: the name is taken, so the next goal gets a number.
+  assert.equal((await factory.createAdhocGoal(task)).branch, "feature/add-csv-export-2");
+  assert.equal((await factory.createAdhocGoal(task)).branch, "feature/add-csv-export-3");
+
+  // A pause and a resume rewrite the factory's state; the pattern is not part of it.
+  await factory.pause({});
+  await factory.resume();
+  assert.equal((await factory.branchPattern()).pattern, "feature/<pbi-id>-<work-slug>");
+  assert.equal((await factory.setBranchPattern({ branchName: "" })).pattern, "factory/<goal-id>-<work-item-id>-<work-slug>");
+});

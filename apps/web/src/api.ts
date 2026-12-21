@@ -8,6 +8,8 @@ export interface FactoryInfo {
   feeds: Array<{ project?: string; name: string }>;
   /** What sessions run with unless a task picks another, and what the picker offers (sessions.model and sessions.models). */
   models: { default: string; offered: string[] };
+  /** How goals' branches are named: the pattern in use, factory.yaml's, and the placeholders a pattern may hold. */
+  branchName: { pattern: string; default: string; placeholders: Array<{ name: string; meaning: string }> };
   tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[] };
   status: FactoryStatus;
 }
@@ -20,6 +22,7 @@ const post = <T,>(path: string, body: unknown = {}) =>
 /** The kill switch. With `stopRunning`, running sessions are stopped too. */
 export const pauseFactory = async (stopRunning: boolean) => (await post<{ status: FactoryStatus }>("/api/factory/pause", { stopRunning })).status;
 export const resumeFactory = async () => (await post<{ status: FactoryStatus }>("/api/factory/resume")).status;
+export const setBranchName = async (branchName: string) => (await post<{ branchName: FactoryInfo["branchName"] }>("/api/factory/branch-name", { branchName })).branchName;
 export const removeGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/remove`)).goal;
 export const stopGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/stop`)).goal;
 

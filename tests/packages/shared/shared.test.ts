@@ -34,6 +34,13 @@ test("config: the model picker offers the default, auto and the listed models", 
   assert.throws(() => parseConfig(yaml + "sessions: { model: 'two words' }\n"), /sessions.model must be a model id/);
 });
 
+test("config: sessions.branchName has a default and must be a usable pattern", () => {
+  assert.equal(parseConfig(yaml).sessions.branchName, "factory/<goal-id>-<work-item-id>-<work-slug>");
+  assert.equal(parseConfig(yaml + "sessions: { branchName: 'feature/<pbi-id>-<work-slug>' }\n").sessions.branchName, "feature/<pbi-id>-<work-slug>");
+  assert.throws(() => parseConfig(yaml + "sessions: { branchName: 'feature/<nope>' }\n"), /sessions\.branchName: <nope> is not a placeholder/);
+  assert.throws(() => parseConfig(yaml + "sessions: { branchName: 'fixed-name' }\n"), /sessions\.branchName: Use <work-slug> or <goal-id>/);
+});
+
 test("config: rejects a duplicate repo id and a bad organization", () => {
   assert.throws(() => parseConfig(yaml + "    - { id: orders-api, project: P, repository: r }\n"), ConfigError);
   assert.throws(() => parseConfig(yaml.replace("https://", "http://")), ConfigError);

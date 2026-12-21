@@ -1,3 +1,4 @@
+import { RepoSelect } from "./RepoSelect.tsx";
 import DOMPurify from "dompurify";
 import { useEffect, useRef, useState } from "react";
 import type { Goal, Ticket, TicketDetail, Tier } from "@cf/shared/types";
@@ -93,11 +94,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
       >
         <label>
           Repository
-          <select value={repoId} onChange={(e) => setRepoId(e.target.value)}>
-            {info.repos.map((repo) => (
-              <option key={repo.id} value={repo.id}>{repo.id} ({repo.project})</option>
-            ))}
-          </select>
+          <RepoSelect repos={info.repos} value={repoId} onChange={setRepoId} />
         </label>
         <label>
           Tier

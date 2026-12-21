@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { FactoryState, Goal, NewSessionEvent, SavedInstruction, SessionEvent } from "@cf/shared";
+import type { FactoryState, Goal, NewSessionEvent, SavedInstruction, SessionEvent, Settings } from "@cf/shared";
 
 export interface Store {
   init(): Promise<void>;
@@ -14,6 +14,9 @@ export interface Store {
   listEventsSince(since: string): Promise<SessionEvent[]>;
   getState(): Promise<FactoryState>;
   setState(state: FactoryState): Promise<void>;
+  /** What a person set on the board. Kept apart from the state, which a pause and a resume rewrite. */
+  getSettings(): Promise<Settings>;
+  setSettings(settings: Settings): Promise<void>;
   addInstruction(instruction: SavedInstruction): Promise<void>;
   /** All saved instructions, or one repository's, oldest first. */
   listInstructions(repoId?: string): Promise<SavedInstruction[]>;
@@ -47,6 +50,16 @@ export class MemoryStore implements Store {
 
   async setState(state: FactoryState): Promise<void> {
     this.state = { ...state };
+  }
+
+  private settings: Settings = {};
+
+  async getSettings(): Promise<Settings> {
+    return { ...this.settings };
+  }
+
+  async setSettings(settings: Settings): Promise<void> {
+    this.settings = { ...settings };
   }
 
   async init(): Promise<void> {}
@@ -123,6 +136,10 @@ export class PgStore implements Store {
         id integer primary key check (id = 1),
         data jsonb not null
       );
+      create table if not exists factory_settings (
+        id integer primary key check (id = 1),
+        data jsonb not null
+      );
     `);
   }
 
@@ -149,6 +166,16 @@ export class PgStore implements Store {
 
   async setState(state: FactoryState): Promise<void> {
     await this.pool.query("insert into factory_state (id, data) values (1, $1) on conflict (id) do update set data = excluded.data", [state]);
+  }
+
+  /** In a table of its own: the state's row is rewritten by a pause and a resume. */
+  async getSettings(): Promise<Settings> {
+    const result = await this.pool.query<{ data: Settings }>("select data from factory_settings where id = 1");
+    return result.rows[0]?.data ?? {};
+  }
+
+  async setSettings(settings: Settings): Promise<void> {
+    await this.pool.query("insert into factory_settings (id, data) values (1, $1) on conflict (id) do update set data = excluded.data", [settings]);
   }
 
   async createGoal(goal: Goal): Promise<void> {

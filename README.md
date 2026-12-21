@@ -137,10 +137,33 @@ sessions:
 container that do not belong in `main`. Put them on a branch and set it as
 `baseBranch`: sessions then start from that branch, and when a session ends
 the runner moves only the agent's own commits onto `defaultBranch`
-(`git rebase --onto`), so the pull request holds just those. If the agent's
-changes only apply on top of the base branch, no pull request is opened and
-the work goes to a side branch, `<branch>-on-<baseBranch>`, with the reason in
-the session log.
+(`git rebase --onto`), so the pull request holds just those. Where a commit
+does not apply to `defaultBranch` (it changed a file the base branch also
+changed), the move stops and the agent, still in the same session, is asked
+to resolve the conflict: it is told why the conflict is there, which files the
+base branch changed, and to bring nothing of the base branch along. The
+runner takes every step of the move itself and checks the result: it must
+start from `defaultBranch` and hold none of the base branch's commits or
+files. The pull request's summary then names the files that were resolved,
+because nothing in a session can build them against `defaultBranch`; review
+those. If the conflict is not resolved, or the check fails, no pull request
+is opened and the work goes to a side branch, `<branch>-on-<baseBranch>`,
+with the reason in the session log. The stepwise move and its checks are
+unit-tested; the agent's own part has not been watched with a real Copilot
+session yet.
+
+**Branch names.** A goal's branch is named from a pattern:
+`sessions.branchName` in `factory.yaml`, or the one set on the board (Factory,
+Branch names), which takes its place until it is cleared. The placeholders are
+`<goal-id>`, `<work-slug>` (the title as a short, branch-safe name), `<pbi-id>`
+(a task's parent item, or the item itself), `<work-item-id>` and `<type>`
+(`bug`, `task` or `feature`). One with nothing to say falls away, so
+`feature/<pbi-id>-<work-slug>` gives `feature/4821-add-the-download-button`
+for a task and `feature/tidy-the-invoice-export` for an ad hoc one. A pattern
+needs `<work-slug>` or `<goal-id>`. Goals that exist keep their branch; when
+two goals would get the same name the later one gets a number after it, and a
+goal's first session refuses to start on a branch that is already in the
+repository.
 
 **Tickets.** The Plan column lists the work items that `tickets.query` finds,
 across every project in the organization. By default that is everything
@@ -208,6 +231,7 @@ wrong value stops the services at start with a message that names the key.
 | `sessions.pauseAfterFailures` | `3` | The factory pauses itself after this many failed sessions in a row |
 | `sessions.maxFollowUps` | `2` | Replies per goal; `0` turns replies off |
 | `sessions.timeoutMinutes` | `45` | How long one session may run |
+| `sessions.branchName` | `factory/<goal-id>-<work-item-id>-<work-slug>` | How a goal's branch is named (see Branch names); the board can set another |
 | `sessions.model` | `auto` | The model a session runs with unless its task picks another |
 | `sessions.models` | none | More model ids the board's picker offers |
 | `sessions.commitName` | `Copilot Factory` | Who the session's commits are from |

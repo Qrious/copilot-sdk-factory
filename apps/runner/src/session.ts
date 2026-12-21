@@ -178,7 +178,15 @@ function catalogOptions(assignment: Assignment, broker: Broker): { skills?: { di
   return { ...(skillsDir ? { skills: { directories: [skillsDir] } } : {}), ...(servers ? { mcp: { servers } } : {}) };
 }
 
-export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker): Promise<SessionOutcome> {
+/** The longest a turn after the task itself may take (resolving conflicts on the way to the default branch). */
+const EXTRA_TURN_MINUTES = 15;
+
+/**
+ * `next` is asked each time the agent has finished a turn: it returns what to
+ * ask next in the same session, with everything the agent knows still there,
+ * or nothing when the session is over.
+ */
+export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: () => Promise<string | undefined>): Promise<SessionOutcome> {
   const policy: Policy = { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
@@ -200,24 +208,37 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       // Skills and MCP servers managed on the board (catalog.ts).
       ...catalogOptions(assignment, broker),
     });
-    const idle = new Promise<"idle">((resolve) => {
-      session.on((event) => {
-        forward(event, broker, output);
-        if (event.type === "assistant.message" && event.data.content?.trim()) lastMessage = event.data.content.trim();
-        if (event.type === "session.error") error = JSON.stringify(event.data).slice(0, 1000);
-        if (event.type === "session.idle") resolve("idle");
-      });
+    let onIdle = () => {};
+    session.on((event) => {
+      forward(event, broker, output);
+      if (event.type === "assistant.message" && event.data.content?.trim()) lastMessage = event.data.content.trim();
+      if (event.type === "session.error") error = JSON.stringify(event.data).slice(0, 1000);
+      if (event.type === "session.idle") onIdle();
     });
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), assignment.timeoutMinutes * 60_000);
-    });
-    await session.send({ prompt: prompt(assignment) });
-    const ended = await Promise.race([idle, timeout]);
-    clearTimeout(timer);
-    if (ended === "timeout") await session.abort().catch(() => {});
+    /** One turn: what is asked, and whether the agent finished it in time. */
+    const turn = async (text: string, minutes: number): Promise<"idle" | "timeout"> => {
+      let timer: NodeJS.Timeout | undefined;
+      const idle = new Promise<"idle">((resolve) => { onIdle = () => resolve("idle"); });
+      const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), minutes * 60_000); });
+      await session.send({ prompt: text });
+      const ended = await Promise.race([idle, timeout]);
+      clearTimeout(timer);
+      if (ended === "timeout") await session.abort().catch(() => {});
+      return ended;
+    };
+    const ended = await turn(prompt(assignment), assignment.timeoutMinutes);
+    // The task's own summary is the goal's; what a later turn says is added under it.
+    const summary = lastMessage;
+    const notes: string[] = [];
+    let more = ended === "idle" ? await next?.() : undefined;
+    while (more !== undefined) {
+      lastMessage = "";
+      const again = await turn(more, Math.min(EXTRA_TURN_MINUTES, assignment.timeoutMinutes));
+      if (lastMessage) notes.push(lastMessage);
+      more = again === "idle" ? await next?.() : undefined;
+    }
     await session.disconnect().catch(() => {});
-    return { summary: lastMessage, timedOut: ended === "timeout", error };
+    return { summary: [summary, ...notes].filter(Boolean).join("\n\n"), timedOut: ended === "timeout", error };
   } finally {
     clearInterval(outputTimer);
     await client.stop().catch(() => {});

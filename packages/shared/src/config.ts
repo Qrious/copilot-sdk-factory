@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import { DEFAULT_BRANCH_NAME, branchPatternProblem } from "./branchName.ts";
 import { TIERS, type RepoCommands, type Tier } from "./types.ts";
 
 export interface RepoConfig {
@@ -119,6 +120,8 @@ export interface FactoryConfig {
     /** The models a person can pick for a task, besides the default and `auto`. */
     models: string[];
     timeoutMinutes: number;
+    /** How a goal's branch is named, with placeholders (branchName.ts). The board can set another; this is what it starts from. */
+    branchName: string;
     /** Who the session's commits are from. */
     commitName: string;
     commitEmail: string;
@@ -223,6 +226,9 @@ export function parseConfig(text: string): FactoryConfig {
 
   const model = optStr(sessions.model, "sessions.model") ?? "auto";
   if (!MODEL.test(model)) throw new ConfigError("sessions.model must be a model id such as gpt-5, or auto");
+  const branchPattern = optStr(sessions.branchName, "sessions.branchName") ?? DEFAULT_BRANCH_NAME;
+  const patternProblem = branchPatternProblem(branchPattern);
+  if (patternProblem) throw new ConfigError(`sessions.branchName: ${patternProblem}`);
   const listed = sessions.models ?? [];
   if (!Array.isArray(listed) || listed.some((m) => typeof m !== "string" || !MODEL.test(m))) {
     throw new ConfigError("sessions.models must be a list of model ids, such as [gpt-5, claude-sonnet-4.5]");
@@ -239,6 +245,7 @@ export function parseConfig(text: string): FactoryConfig {
       pauseAfterFailures,
       maxFollowUps,
       timeoutMinutes,
+      branchName: branchPattern,
       model,
       models: [...new Set(listed as string[])],
       commitName: optStr(sessions.commitName, "sessions.commitName") ?? "Copilot Factory",

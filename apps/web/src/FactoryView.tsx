@@ -1,3 +1,4 @@
+import { BranchNames } from "./BranchNames.tsx";
 import { useCallback, useEffect, useState } from "react";
 import type { FactoryStatus, SavedInstruction, TicketList } from "@cf/shared/types";
 import { deleteInstruction, getInstructions, pauseFactory, resumeFactory, type FactoryInfo } from "./api.ts";
@@ -107,6 +108,8 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
           </li>
         ))}
       </ul>
+
+      <BranchNames naming={info.branchName} />
 
       <SkillsSection repos={info.repos} />
       <McpSection repos={info.repos} />

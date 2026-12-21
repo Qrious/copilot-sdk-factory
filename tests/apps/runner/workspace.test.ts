@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Assignment } from "@cf/shared";
-import { commitLeftovers, deliver, prepare } from "../../../apps/runner/src/workspace.ts";
+import { commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt } from "../../../apps/runner/src/workspace.ts";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" }).toString().trim();
 
@@ -96,4 +96,145 @@ test("workspace: work that only applies on top of the base branch goes to a side
   assert.match(result.problem ?? "", /conflict with main.*factory\/g1-task-on-linux/s);
   assert.deepEqual(log(srv.url, "linux..factory/g1-task-on-linux"), ["Change the linux file"]);
   assert.throws(() => log(srv.url, "main..factory/g1-task"), "the goal's branch was not pushed");
+});
+
+/** A server whose linux branch also changed a file main has: packages.txt, as a shared package list would be. */
+function shared(): { root: string; url: string } {
+  const srv = server();
+  const seed = join(srv.root, "seed"), bare = srv.url.replace("file://", "");
+  sh(seed, "checkout", "main");
+  writeFileSync(join(seed, "packages.txt"), "alpha 1.0\nbeta 1.0\ngamma 1.0\n");
+  sh(seed, "add", "-A");
+  sh(seed, "commit", "-m", "Packages");
+  sh(seed, "push", bare, "main");
+  sh(seed, "checkout", "linux");
+  sh(seed, "merge", "main", "-m", "Merge main");
+  writeFileSync(join(seed, "packages.txt"), "alpha 1.0\nbeta 2.0-linux\ngamma 1.0\n");
+  sh(seed, "commit", "-am", "Linux needs beta 2");
+  sh(seed, "push", bare, "linux");
+  return srv;
+}
+const show = (url: string, ref: string, file: string) => execFileSync("git", ["--git-dir", url.replace("file://", ""), "show", `${ref}:${file}`]).toString();
+
+test("workspace: a commit that does not apply to the default branch stops the move, the conflict is resolved, and only the agent's commits are pushed", async () => {
+  const srv = shared();
+  const a = assignment({ baseBranch: "linux" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  // The agent bumps beta on the base branch, where it is 2.0-linux; on main it is 1.0.
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.1-linux\ngamma 1.0\n");
+  sh(workspace, "commit", "-am", "Bump beta");
+  writeFileSync(join(workspace, "app.txt"), "one\ntwo\nthree\nfour\n");
+  sh(workspace, "commit", "-am", "Add four");
+
+  let state = await replay(a, workspace, prepared);
+  assert.equal(state?.state, "conflict");
+  assert.deepEqual(state?.conflicts, ["packages.txt"]);
+  assert.ok(state?.differs.includes("packages.txt") && state.differs.includes("LINUX_ONLY.md"), "the files the base branch changed are named");
+  const asked = resolvePrompt(a, state!);
+  assert.match(asked, /moving your commits onto "main"/);
+  assert.match(asked, /- packages\.txt/);
+  assert.match(asked, /Bring over nothing that belongs to "linux"/);
+
+  // The agent's turn: the bump, as it fits main.
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.1\ngamma 1.0\n");
+  state = await continueReplay(workspace, state!);
+  assert.equal(state.state, "done");
+  const result = await deliver(a, workspace, prepared, state);
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.resolved, ["packages.txt"]);
+  assert.equal(result.commits, 2);
+  assert.deepEqual(log(srv.url, "main..factory/g1-task"), ["Add four", "Bump beta"]);
+  assert.equal(show(srv.url, "factory/g1-task", "packages.txt"), "alpha 1.0\nbeta 2.1\ngamma 1.0\n");
+  assert.ok(!files(srv.url, "factory/g1-task").includes("LINUX_ONLY.md"), "nothing of the base branch came along");
+});
+
+test("workspace: conflicts left in a file end the move, and the work goes to the side branch as it was", async () => {
+  const srv = shared();
+  const a = assignment({ baseBranch: "linux" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.1-linux\ngamma 1.0\n");
+  sh(workspace, "commit", "-am", "Bump beta");
+  let state = await replay(a, workspace, prepared);
+  // The agent's turn changed nothing: the markers are still there.
+  state = await continueReplay(workspace, state!);
+  assert.equal(state.state, "failed");
+  assert.match(state.detail ?? "", /left in packages\.txt/);
+  const result = await deliver(a, workspace, prepared, state);
+  assert.equal(result.pushed, false);
+  assert.match(result.problem ?? "", /factory\/g1-task-on-linux.*left in packages\.txt/s);
+  assert.deepEqual(log(srv.url, "linux..factory/g1-task-on-linux"), ["Bump beta"]);
+  assert.equal(show(srv.url, "factory/g1-task-on-linux", "packages.txt"), "alpha 1.0\nbeta 2.1-linux\ngamma 1.0\n");
+  assert.throws(() => log(srv.url, "main..factory/g1-task"), "the goal's branch was not pushed");
+});
+
+test("workspace: a move the session ended by itself, or one that still holds the base branch's commits, is not pushed", async () => {
+  const srv = shared();
+  const a = assignment({ baseBranch: "linux" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.1-linux\ngamma 1.0\n");
+  sh(workspace, "commit", "-am", "Bump beta");
+  const state = await replay(a, workspace, prepared);
+  // The agent abandons the move: the branch is back on the base branch, with its commits.
+  sh(workspace, "rebase", "--abort");
+  const after = await continueReplay(workspace, state!);
+  assert.equal(after.state, "failed");
+  // Even told that it is done, deliver checks for itself.
+  const result = await deliver(a, workspace, prepared, { ...state!, state: "done", conflicts: [] });
+  assert.equal(result.pushed, false);
+  assert.match(result.problem ?? "", /holds commits of linux|does not start from main/);
+  assert.throws(() => log(srv.url, "main..factory/g1-task"), "the goal's branch was not pushed");
+});
+
+test("workspace: a commit that the resolution leaves empty is dropped, and a second stop is asked about again", async () => {
+  const srv = shared();
+  const a = assignment({ baseBranch: "linux" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.1-linux\ngamma 1.0\n");
+  sh(workspace, "commit", "-am", "Bump beta");
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.2-linux\ngamma 1.0\n");
+  sh(workspace, "commit", "-am", "Bump beta again");
+  let state = await replay(a, workspace, prepared);
+  // First stop: the agent decides main keeps its own beta, so this commit has nothing left in it.
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 1.0\ngamma 1.0\n");
+  state = await continueReplay(workspace, state!);
+  assert.equal(state.state, "conflict", "the second commit stops as well");
+  writeFileSync(join(workspace, "packages.txt"), "alpha 1.0\nbeta 2.2\ngamma 1.0\n");
+  state = await continueReplay(workspace, state);
+  assert.equal(state.state, "done");
+  const result = await deliver(a, workspace, prepared, state);
+  assert.equal(result.pushed, true);
+  assert.deepEqual(log(srv.url, "main..factory/g1-task"), ["Bump beta again"]);
+});
+
+test("workspace: a change to a file only the base branch has does not bring that file to the default branch", async () => {
+  const srv = shared();
+  const a = assignment({ baseBranch: "linux" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  writeFileSync(join(workspace, "LINUX_ONLY.md"), "linux, changed\n");
+  sh(workspace, "commit", "-am", "Change the linux file");
+  writeFileSync(join(workspace, "app.txt"), "one\ntwo\nthree\nfour\n");
+  sh(workspace, "commit", "-am", "Add four");
+  let state = await replay(a, workspace, prepared);
+  assert.deepEqual(state?.conflicts, ["LINUX_ONLY.md"]);
+  // The agent leaves the file where the conflict put it, so it would arrive on main as a new file.
+  state = await continueReplay(workspace, state!);
+  assert.equal(state.state, "done");
+  const result = await deliver(a, workspace, prepared, state);
+  assert.equal(result.pushed, false);
+  assert.match(result.problem ?? "", /adds LINUX_ONLY\.md, which only linux has/);
+  assert.deepEqual(log(srv.url, "linux..factory/g1-task-on-linux"), ["Add four", "Change the linux file"]);
+});
+
+test("workspace: a goal's first session refuses a branch that is already on the server", async () => {
+  const srv = server();
+  const seed = join(srv.root, "seed");
+  sh(seed, "push", srv.url.replace("file://", ""), "main:refs/heads/feature/7-export");
+  const a = assignment({ branch: "feature/7-export" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  await assert.rejects(prepare(a, srv.url, workRoot, workspace), /feature\/7-export already exists.*did not make it/s);
 });

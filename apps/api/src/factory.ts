@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
-  type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, branchName, branchPatternProblem, findRepo, htmlToText, log, offeredModels, signSessionToken, TIERS,
+  type BranchSource, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -78,6 +78,33 @@ export class Factory {
     this.signingKey = signingKey;
     this.pullRequests = options.pullRequests;
     this.prCheckMs = options.prCheckMs ?? PR_CHECK_MS;
+  }
+
+  /** How branches are named now: what a person set on the board, or factory.yaml's pattern. */
+  async branchPattern(): Promise<{ pattern: string; default: string }> {
+    const set = (await this.store.getSettings()).branchName;
+    return { pattern: set && !branchPatternProblem(set) ? set : this.config.sessions.branchName, default: this.config.sessions.branchName };
+  }
+
+  /** Sets the pattern from the board. Empty goes back to factory.yaml's. Goals that exist keep their branch. */
+  async setBranchPattern(input: unknown): Promise<{ pattern: string; default: string }> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const pattern = typeof body.branchName === "string" ? body.branchName.trim() : "";
+    const problem = pattern === "" ? undefined : branchPatternProblem(pattern);
+    if (problem) throw new HttpError(400, problem);
+    const { branchName: _old, ...rest } = await this.store.getSettings();
+    await this.store.setSettings(pattern === "" ? rest : { ...rest, branchName: pattern });
+    return this.branchPattern();
+  }
+
+  /** A goal's branch from the pattern, with a number added when another goal already has that name. */
+  private async branchFor(source: BranchSource): Promise<string> {
+    const name = branchName((await this.branchPattern()).pattern, source);
+    const taken = new Set((await this.store.listGoals()).map((goal) => goal.branch));
+    for (let n = 2; ; n++) {
+      const candidate = n === 2 && !taken.has(name) ? name : `${name}-${n}`;
+      if (!taken.has(candidate)) return candidate;
+    }
   }
 
   /** The subscription's budget as a session last reported it. Not stored: the next session reports it again. */
@@ -196,7 +223,7 @@ export class Factory {
     const goal: Goal = {
       id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}),
       // An ad hoc task skips Plan and Design until the OpenSpec flow exists (Phase 2).
-      stage: "build", status: "queued", branch: `factory/${id}-${slug(title)}`, createdAt: now, updatedAt: now,
+      stage: "build", status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
@@ -255,7 +282,7 @@ export class Factory {
       id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
-      stage: "build", status: "queued", branch: `factory/${id}-${ticket.id}-${slug(ticket.title)}`, createdAt: now, updatedAt: now,
+      stage: "build", status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });

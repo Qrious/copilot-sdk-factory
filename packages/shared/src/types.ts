@@ -184,6 +184,12 @@ export interface FactoryStatus extends FactoryState {
   budget?: Budget;
 }
 
+/** What a person set on the board (the Factory view) in place of factory.yaml's value. */
+export interface Settings {
+  /** How a goal's branch is named; absent: sessions.branchName from factory.yaml. */
+  branchName?: string;
+}
+
 /** An instruction a person saved from the board; every later session in the repository gets it. */
 export interface SavedInstruction {
   id: string;
