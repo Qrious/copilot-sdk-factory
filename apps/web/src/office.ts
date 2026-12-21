@@ -22,8 +22,6 @@ export interface OfficeLayout {
   reviewX: number;
   /** Where the corridor starts, in front of the rooms. */
   corridorY: number;
-  /** The line people walk along in the corridor. */
-  lane: number;
   /** The gap in the glass, on the room's front edge: from this x, two tiles wide. The egress hatch is in the back wall above it. */
   doorX: number;
   /** A desk covers two tiles to the right of its point and one towards the viewer; its owner sits behind it. */
@@ -62,7 +60,6 @@ export function officeLayout(desks: number, reviewSpots: number): OfficeLayout {
     room: { x: LOBBY, y: 0, width: roomWidth, depth },
     reviewX,
     corridorY: depth,
-    lane: depth + 1,
     doorX,
     desks: Array.from({ length: desks }, (_, i) => ({ x: LOBBY + 0.6 + (i % columns) * 2.9, y: firstRow + Math.floor(i / columns) * 3.5 })),
     coffee: { x: nookX, spots: COFFEE.filter((spot) => spot.y <= depth - 1).map((spot) => ({ x: nookX + spot.x, y: spot.y })) },
@@ -81,19 +78,108 @@ export function zoneOf(layout: OfficeLayout, p: Point): Zone {
   return p.x < layout.room.x ? "lobby" : p.x < layout.reviewX ? "room" : "review";
 }
 
+export interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** What stands on the floor and has to be walked round: desks with their chairs, review desks, the sofa, the coffee counter, the plants. */
+export function officeObstacles(layout: OfficeLayout): Box[] {
+  const plant = (x: number, y: number): Box => ({ x0: x - 0.3, y0: y - 0.3, x1: x + 0.3, y1: y + 0.3 });
+  return [
+    ...layout.desks.map((d) => ({ x0: d.x, y0: d.y - 0.7, x1: d.x + 2, y1: d.y + 1 })),
+    ...layout.review.map((r) => ({ x0: r.x - 0.8, y0: r.y - 1.5, x1: r.x + 0.8, y1: r.y - 0.4 })),
+    { x0: 0.2, y0: 3.3, x1: 1.3, y1: 6.7 },
+    { x0: layout.coffee.x, y0: 0, x1: layout.coffee.x + 2, y1: 1.1 },
+    plant(3.4, 0.6), plant(layout.width - 0.6, layout.corridorY - 0.6), plant(0.6, layout.depth - 0.6),
+  ];
+}
+
+/**
+ * How near a point is to the glass: the room's left and right sides, and its front apart from the gap.
+ * A walker is as wide as a tile, so one that only just misses the glass is still drawn through it.
+ */
+export function glassDistance(layout: OfficeLayout, p: Point): number {
+  const { room, reviewX, corridorY, doorX } = layout;
+  const toSegment = (x0: number, y0: number, x1: number, y1: number) => Math.hypot(p.x - Math.max(x0, Math.min(x1, p.x)), p.y - Math.max(y0, Math.min(y1, p.y)));
+  return Math.min(toSegment(room.x, 0, room.x, corridorY), toSegment(reviewX, 0, reviewX, corridorY), toSegment(room.x, corridorY, doorX, corridorY), toSegment(doorX + 2, corridorY, reviewX, corridorY));
+}
+
+/** How far a walker keeps from the glass. */
+export const GLASS_MARGIN = 0.45;
+
+const inside = (box: Box, p: Point, margin: number) => p.x > box.x0 - margin && p.x < box.x1 + margin && p.y > box.y0 - margin && p.y < box.y1 + margin;
+
+/** Whether the straight leg from `a` to `b` is free: through no furniture, and through the glass only at its gap. */
+function clear(layout: OfficeLayout, boxes: Box[], a: Point, b: Point): boolean {
+  const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.1));
+  let before = zoneOf(layout, a);
+  for (let i = 1; i <= steps; i++) {
+    const p = { x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps };
+    if (boxes.some((box) => inside(box, p, 0.2))) return false;
+    if (glassDistance(layout, p) < GLASS_MARGIN) return false;
+    const zone = zoneOf(layout, p);
+    if (zone !== before) {
+      const pair = [before, zone].sort().join(">");
+      if (pair === "lobby>room" || pair === "review>room" || pair === "lobby>review") return false;
+      if (pair === "corridor>room" && (p.x < layout.doorX + GLASS_MARGIN || p.x > layout.doorX + 2 - GLASS_MARGIN)) return false;
+      before = zone;
+    }
+  }
+  return true;
+}
+
 /**
  * The way from one point to another on foot: the points to walk to in turn,
- * ending with `to`. Between two floors it goes along the corridor, and in or
- * out of the fenced room only through the gap in the glass.
+ * ending with `to`. It goes round the furniture, and in or out of the fenced
+ * room only through the gap in the glass. Furniture that `from` or `to` is at
+ * (someone's own desk) does not count.
  */
 export function officeRoute(layout: OfficeLayout, from: Point, to: Point): Point[] {
-  const start = zoneOf(layout, from), end = zoneOf(layout, to);
-  if (start === end) return [to];
-  const { lane } = layout, gap = layout.doorX + 1;
-  // Out to the corridor, and back in from it.
-  const out = (zone: Zone, p: Point): Point[] => (zone === "room" ? [{ x: gap, y: layout.corridorY - 0.6 }, { x: gap, y: lane }] : zone === "corridor" ? [] : [{ x: p.x, y: lane }]);
-  const way = [...out(start, from), ...out(end, to).reverse(), to];
-  return way.filter((p, i) => (i === 0 ? p.x !== from.x || p.y !== from.y : p.x !== way[i - 1]!.x || p.y !== way[i - 1]!.y));
+  const boxes = officeObstacles(layout).filter((box) => !inside(box, from, 0.25) && !inside(box, to, 0.25));
+  const free = (a: Point, b: Point) => clear(layout, boxes, a, b);
+  if (free(from, to)) return [to];
+  // The shortest way over a grid of half tiles, with the two ends tied to the grid points they can reach.
+  const STEP = 0.5, columns = Math.round(layout.width / STEP) - 1, rows = Math.round(layout.depth / STEP) - 1;
+  const point = (n: number): Point => (n === START ? from : n === END ? to : { x: ((n % columns) + 1) * STEP, y: (Math.floor(n / columns) + 1) * STEP });
+  const START = columns * rows, END = START + 1;
+  const near = (p: Point) => Array.from({ length: START }, (_, n) => n).filter((n) => Math.hypot(point(n).x - p.x, point(n).y - p.y) <= 1.2 && free(p, point(n)));
+  const first = new Set(near(from)), last = new Set(near(to));
+  const cost = new Map<number, number>([[START, 0]]), came = new Map<number, number>(), open = new Set([START]);
+  while (open.size > 0) {
+    let n = -1;
+    for (const candidate of open) if (n < 0 || cost.get(candidate)! < cost.get(n)!) n = candidate;
+    open.delete(n);
+    if (n === END) break;
+    const here = point(n);
+    const next: number[] = n === START ? [...first] : last.has(n) ? [END] : [];
+    if (n !== START) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const column = (n % columns) + dx, row = Math.floor(n / columns) + dy;
+      if ((dx || dy) && column >= 0 && column < columns && row >= 0 && row < rows) next.push(row * columns + column);
+    }
+    for (const m of next) {
+      const there = point(m), total = cost.get(n)! + Math.hypot(there.x - here.x, there.y - here.y);
+      if (total >= (cost.get(m) ?? Infinity) || (n !== START && m !== END && !free(here, there))) continue;
+      cost.set(m, total);
+      came.set(m, n);
+      open.add(m);
+    }
+  }
+  if (!came.has(END)) return [to];
+  const path: Point[] = [];
+  for (let n = END; n !== START; n = came.get(n)!) path.unshift(point(n));
+  // Straighten it: from each point, on to the furthest one that can be walked to directly.
+  const way: Point[] = [];
+  for (let at = from, i = 0; i < path.length; ) {
+    let j = path.length - 1;
+    while (j > i && !free(at, path[j]!)) j--;
+    way.push(path[j]!);
+    at = path[j]!;
+    i = j + 1;
+  }
+  return way;
 }
 
 /**

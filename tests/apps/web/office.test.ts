@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Goal, GoalStatus } from "@cf/shared";
-import { headingOf, officeLayout, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
+import { GLASS_MARGIN, glassDistance, headingOf, officeLayout, officeObstacles, officePlan, officeRoute, officeScreen, skinOf, stepTowards, walk, zoneOf } from "../../../apps/web/src/office.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");
 const limits = { maxConcurrent: 2, maxOpenPullRequests: 3 };
@@ -73,7 +73,6 @@ test("office layout: everything stands on its own floor, and nothing shares a sp
     for (const b of layout.bench) assert.ok(b.x < room.x && b.y < layout.corridorY);
     for (const c of layout.corridor) assert.ok(c.y > layout.corridorY && c.y < layout.depth);
     assert.ok(layout.doorX >= room.x && layout.doorX + 2 <= layout.coffee.x, "the gap in the glass is in the room's front");
-    assert.ok(layout.lane > layout.corridorY && layout.lane < layout.depth);
     const all = [...layout.desks, ...layout.coffee.spots, ...layout.bench, ...layout.review, ...layout.corridor].map((p) => `${p.x},${p.y}`);
     assert.equal(new Set(all).size, all.length);
   }
@@ -134,6 +133,44 @@ test("office walk: every walk arrives, never turns back, and keeps to its route"
   assert.deepEqual(walk({ x: 0, y: 0 }, [{ x: 3, y: 0 }, { x: 3, y: 4 }], 4), { at: { x: 3, y: 1 }, way: [{ x: 3, y: 4 }] });
 });
 
+test("office route: nobody walks through a desk, the sofa or the counter, except to their own place", () => {
+  for (const [desks, spots] of [[2, 5], [4, 3], [8, 2]] as const) {
+    const layout = officeLayout(desks, spots);
+    const boxes = officeObstacles(layout);
+    const within = (p: { x: number; y: number }, m: number) => boxes.filter((b) => p.x > b.x0 - m && p.x < b.x1 + m && p.y > b.y0 - m && p.y < b.y1 + m);
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    for (const from of places) for (const to of places) {
+      const own = new Set([...within(from, 0.25), ...within(to, 0.25)]);
+      let at = from;
+      for (const next of officeRoute(layout, from, to)) {
+        for (let i = 0; i <= 30; i++) {
+          const p = { x: at.x + ((next.x - at.x) * i) / 30, y: at.y + ((next.y - at.y) * i) / 30 };
+          assert.ok(within(p, 0).every((box) => own.has(box)), `through furniture at ${p.x.toFixed(1)},${p.y.toFixed(1)}`);
+        }
+        at = next;
+      }
+    }
+  }
+});
+
+test("office route: a walker keeps a body's width from the glass, all the way", () => {
+  for (const [desks, spots] of [[2, 5], [4, 3], [8, 2]] as const) {
+    const layout = officeLayout(desks, spots);
+    const places = [layout.entry, ...layout.bench.slice(0, 2), ...layout.desks, ...layout.coffee.spots, ...layout.review, ...layout.corridor];
+    for (const place of places) assert.ok(glassDistance(layout, place) >= GLASS_MARGIN, "nobody's place is against the glass");
+    for (const from of places) for (const to of places) {
+      let at = from;
+      for (const next of officeRoute(layout, from, to)) {
+        for (let i = 0; i <= 30; i++) {
+          const p = { x: at.x + ((next.x - at.x) * i) / 30, y: at.y + ((next.y - at.y) * i) / 30 };
+          assert.ok(glassDistance(layout, p) >= GLASS_MARGIN - 0.01, `against the glass at ${p.x.toFixed(2)},${p.y.toFixed(2)} from ${from.x},${from.y} to ${to.x},${to.y}`);
+        }
+        at = next;
+      }
+    }
+  }
+});
+
 test("office heading: a step along a tile axis faces the way it goes on screen", () => {
   const here = { x: 3, y: 3 };
   assert.deepEqual(headingOf(here, { x: 3, y: 4 }), { away: false, right: false });
@@ -145,7 +182,7 @@ test("office heading: a step along a tile axis faces the way it goes on screen",
 test("office route: on one floor the way is straight, and it never starts where you already are", () => {
   const layout = officeLayout(4, 3);
   assert.deepEqual(officeRoute(layout, layout.entry, layout.bench[0]!), [layout.bench[0]]);
-  const lane = { x: layout.doorX + 1, y: layout.lane };
+  const lane = { x: layout.doorX + 1, y: layout.corridorY + 1 };
   assert.notDeepEqual(officeRoute(layout, lane, layout.desks[0]!)[0], lane);
 });
 

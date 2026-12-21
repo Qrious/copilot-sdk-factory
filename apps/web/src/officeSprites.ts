@@ -22,8 +22,9 @@ const FOOT: Partial<Record<SpriteName, [number, number]>> = {
 /**
  * The furniture was drawn a little flatter along the room and steeper across it than the floor's 2:1.
  * Leaning a sprite down to the right by this much per pixel puts its edges on the floor's lines; uprights stay upright.
+ * The sofa stands along the other wall, so it leans the other way, for its long edge.
  */
-const LEAN: Partial<Record<SpriteName, number>> = { desk: 0.1, coffee: 0.1 };
+const LEAN: Partial<Record<SpriteName, number>> = { desk: 0.1, coffee: 0.1, plant: 0.08, sofa: -0.11 };
 const PERSON: [number, number] = [0.5, 0.97];
 /** A desk with someone typing at it: the foot is the middle of the desk's floor. */
 const TYPING: [number, number] = [0.52, 0.86];
