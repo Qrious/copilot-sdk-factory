@@ -130,6 +130,22 @@ sessions:
   timeoutMinutes: 45
 ```
 
+**Tickets.** The Plan column lists the work items that `tickets.query` finds,
+across every project in the organization. By default that is everything
+assigned to you (the owner of the PAT) that is not finished:
+
+```yaml
+azureDevOps:
+  tickets:
+    timeZone: Europe/London      # whose "today" decides the current sprint; default UTC
+    query: "[System.AssignedTo] = @Me AND [System.State] NOT IN ('Done', 'Closed', 'Removed', 'Resolved')"
+```
+
+The query is the WHERE clause of a [WIQL](https://learn.microsoft.com/azure/devops/boards/queries/wiql-syntax)
+query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product Backlog Item', 'Bug')`.
+A ticket counts as in the current sprint when today falls between its
+iteration's start and finish dates, whichever project and team it belongs to.
+
 **Tiers** decide what the agent may do beyond the rules. `exploration` allows
 any command inside the workspace. `routine` and `critical` allow git, package
 restore, read-only commands and the repository's declared commands, and refuse
@@ -157,6 +173,7 @@ The design has five phases ([docs/design.md](docs/design.md#10-phases)).
 Phase 1, the walking skeleton, is built:
 
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
+- The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with a "Current sprint only" switch. Read only; starting work from a ticket is next.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The first three rungs of the permission handler: hard deny, rule allow, tier.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
@@ -183,7 +200,7 @@ credentials):
 
 - The Copilot token is handed to the session as it is, not exchanged for a short-lived one.
 - There is no inbox yet, so in the routine and critical tiers a command outside the rules is denied, not asked.
-- Pull requests are not yet linked to work items, and there is no ticket intake.
+- Tickets are listed but not yet acted on: there is no accepting a ticket, no claiming, and pull requests are not linked to work items.
 - A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
 - For an older .NET SDK next to 10, build the runner with `--build-arg DOTNET_CHANNELS="8.0 10.0"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
 

@@ -100,3 +100,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .layout.with-detail { grid-template-columns: 1fr; }
   .detail { border-left: 0; border-top: 1px solid var(--line); max-height: none; }
 }
+
+.tickets { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px dashed var(--line); }
+.tickets-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
+.switch { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
+.card.ticket { text-decoration: none; color: inherit; border: 1px dashed var(--line); background: var(--surface); border-radius: 6px; }
+.card.ticket:hover { border-color: var(--muted); }
+.card.ticket:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ticket-id { font-variant-numeric: tabular-nums; color: var(--muted); }
+.ticket-error { color: var(--bad); font-size: 0.85rem; margin: 0; }

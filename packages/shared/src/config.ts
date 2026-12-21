@@ -11,6 +11,19 @@ export interface RepoConfig {
   tier: { default: Tier; critical: string[] };
 }
 
+/** Which work items the board lists. */
+export interface TicketsConfig {
+  /** Where tickets are created later (Phase 2 write-back). Not used to filter the list. */
+  project?: string;
+  /** The WHERE clause of a WIQL query, run across every project in the organization. */
+  query: string;
+  /** The time zone whose date decides which sprint is current. */
+  timeZone: string;
+}
+
+/** Every ticket assigned to the PAT's owner that is not finished, in any project. */
+export const DEFAULT_TICKET_QUERY = "[System.AssignedTo] = @Me AND [System.State] NOT IN ('Done', 'Closed', 'Removed', 'Resolved')";
+
 /** An Azure Artifacts feed sessions may restore from. No project means an organization-scoped feed. */
 export interface FeedConfig {
   project?: string;
@@ -28,7 +41,7 @@ export interface FactoryConfig {
      * unless set (the end-to-end test points it at its fake).
      */
     packagesUrl: string;
-    tickets: { project: string };
+    tickets: TicketsConfig;
     repos: RepoConfig[];
     feeds: FeedConfig[];
   };
@@ -81,7 +94,18 @@ export function parseConfig(text: string): FactoryConfig {
     const project = optStr(feed.project, `azureDevOps.feeds[${i}].project`);
     return { ...(project ? { project } : {}), name: str(feed.name, `azureDevOps.feeds[${i}].name`) };
   });
-  const tickets = obj(ado.tickets, "azureDevOps.tickets");
+  const tickets = ado.tickets === undefined || ado.tickets === null ? {} : obj(ado.tickets, "azureDevOps.tickets");
+  const timeZone = optStr(tickets.timeZone, "azureDevOps.tickets.timeZone") ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone });
+  } catch {
+    throw new ConfigError(`azureDevOps.tickets.timeZone "${timeZone}" is not a time zone (use a name such as Europe/London)`);
+  }
+  const query = optStr(tickets.query, "azureDevOps.tickets.query") ?? DEFAULT_TICKET_QUERY;
+  if (/\b(select|from|order\s+by|asof)\b/i.test(query.replace(/'[^']*'/g, "''"))) {
+    throw new ConfigError("azureDevOps.tickets.query is only the WHERE clause, without SELECT, FROM, ORDER BY or ASOF");
+  }
+  const ticketProject = optStr(tickets.project, "azureDevOps.tickets.project");
   if (!Array.isArray(ado.repos) || ado.repos.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
 
   const seen = new Set<string>();
@@ -123,7 +147,7 @@ export function parseConfig(text: string): FactoryConfig {
   return {
     azureDevOps: {
       organization, organizationName, packagesUrl,
-      tickets: { project: str(tickets.project, "azureDevOps.tickets.project") }, repos, feeds: feedList,
+      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone }, repos, feeds: feedList,
     },
     sessions: {
       maxConcurrent,

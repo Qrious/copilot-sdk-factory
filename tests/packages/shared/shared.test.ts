@@ -60,3 +60,20 @@ ${extra}
   assert.throws(() => base("https://dev.azure.com/contoso", "  feeds: [{ project: P }]"), /feeds\[0\]\.name/);
   assert.throws(() => base("https://dev.azure.com/"), /must name the organization/);
 });
+
+test("config: tickets default to everything assigned to me, in UTC; the query is a WHERE clause only", () => {
+  const tickets = (extra: string) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+${extra}
+  repos: [{ id: a, project: P, repository: a }]
+`).azureDevOps.tickets;
+  const defaults = tickets("");
+  assert.match(defaults.query, /^\[System\.AssignedTo\] = @Me AND/);
+  assert.equal(defaults.timeZone, "UTC");
+  assert.equal(defaults.project, undefined);
+  assert.equal(tickets("  tickets: { project: T, timeZone: Europe/London }").timeZone, "Europe/London");
+  assert.throws(() => tickets("  tickets: { timeZone: Mars/Base }"), /not a time zone/);
+  assert.throws(() => tickets("  tickets: { query: \"SELECT [System.Id] FROM WorkItems\" }"), /only the WHERE clause/);
+  assert.equal(tickets("  tickets: { query: \"[System.Title] CONTAINS 'select from'\" }").query, "[System.Title] CONTAINS 'select from'", "words inside quotes are fine");
+});

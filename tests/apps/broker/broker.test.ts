@@ -53,6 +53,7 @@ before(async () => {
       if (failPullRequest) throw new Error("TF401398: the source branch does not exist");
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
+    tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x" }],
     pullRequestState: async (_org, repo, _pat, id) => (repo.id === "orders-api" && id === 7 ? "completed" : "active"),
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
@@ -112,4 +113,12 @@ test("only the API, with the internal key, can ask what became of a pull request
   assert.equal(reply.status, 200);
   assert.deepEqual(await reply.json(), { state: "completed" });
   assert.equal((await fetch(`${base}/internal/pull-requests/nope/7`, { headers: { authorization: "Bearer internal" } })).status, 404);
+});
+
+test("only the API, with the internal key, can list tickets", async () => {
+  assert.equal((await fetch(`${base}/internal/tickets`)).status, 401);
+  assert.equal((await fetch(`${base}/internal/tickets`, { headers: auth() })).status, 401);
+  const reply = await fetch(`${base}/internal/tickets`, { headers: { authorization: "Bearer internal" } });
+  assert.equal(reply.status, 200);
+  assert.equal(((await reply.json()) as { tickets: unknown[] }).tickets.length, 1);
 });

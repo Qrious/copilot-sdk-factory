@@ -55,8 +55,8 @@ pods run **the old code**; rebuild after any change to `apps/` or `packages/`.
 
 | Path | What lives there |
 |---|---|
-| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres), `dev.ts` (the simulated session) |
-| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `ado.ts` (Azure DevOps REST calls) |
+| `apps/api/src` | `factory.ts` (goal state machine, scheduling, backpressure, stop trigger, pause), `launcher.ts` (the session Job spec and the Kubernetes calls), `server.ts` (public and internal HTTP), `store.ts` (memory and Postgres), `tickets.ts` (the cached ticket list), `dev.ts` (the simulated session) |
+| `apps/broker/src` | `server.ts` (session endpoints), `gitProxy.ts`, `feedProxy.ts` (Azure Artifacts), `tickets.ts` (work item query and current sprint), `ado.ts` (Azure DevOps REST calls) |
 | `apps/runner/src` | `main.ts` (clone, run, commit, push, report), `session.ts` (Copilot SDK and the permission handler hookup), `permissions.ts` (the rules), `scripted.ts` (the e2e stand-in agent), `trust.ts` |
 | `apps/egress` | `src/` (DNS answers, SNI reading, forwarding) and `allowlist.txt` |
 | `apps/web/src` | The board: `App.tsx`, `api.ts`, `styles.css` |
@@ -118,6 +118,7 @@ design discussion first, not a pull request.
 
 | To... | Change | And also |
 |---|---|---|
+| Change which tickets the board lists | `azureDevOps.tickets.query` in `factory.yaml` (no code), or `apps/broker/src/tickets.ts` | `tests/apps/broker/tickets.test.ts`, the fake's work items in `e2e/fake-ado/server.ts` |
 | Add a setting | `packages/shared/src/config.ts` | `factory.example.yaml`, `tests/packages/shared/shared.test.ts` |
 | Change goal states or scheduling | `apps/api/src/factory.ts`, `GoalStatus` in `types.ts` | The board's `STATUS` labels in `App.tsx`, `tests/apps/api/api.test.ts` |
 | Allow or deny a command for the agent | `apps/runner/src/permissions.ts` | `tests/apps/runner/permissions.test.ts` |

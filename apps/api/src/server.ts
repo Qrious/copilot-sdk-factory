@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { HttpError, bearer, readJson, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
+import type { TicketBoard } from "./tickets.ts";
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -19,6 +20,7 @@ export interface PublicServerOptions {
   config: FactoryConfig;
   store: Store;
   factory: Factory;
+  tickets: TicketBoard;
   webDir?: string;
   /** Host names the browser may use to reach the app, without port. */
   allowedHosts: string[];
@@ -41,12 +43,15 @@ function guard(req: IncomingMessage, allowedHosts: string[]): void {
 }
 
 export function publicServer(options: PublicServerOptions): Server {
-  const { config, store, factory, webDir, allowedHosts } = options;
+  const { config, store, factory, tickets, webDir, allowedHosts } = options;
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     guard(req, allowedHosts);
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
+
+    if (path === "/api/tickets" && req.method === "GET") return sendJson(res, 200, tickets.get());
+    if (path === "/api/tickets/refresh" && req.method === "POST") return sendJson(res, 200, await tickets.refresh());
 
     if (path === "/api/goals" && req.method === "GET") return sendJson(res, 200, { goals: await store.listGoals() });
     if (path === "/api/goals" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createAdhocGoal(await readJson(req)) });

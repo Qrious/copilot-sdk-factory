@@ -4,6 +4,7 @@ import {
   type Assignment, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult,
 } from "@cf/shared";
 import { createDraftPullRequest, getPullRequestState } from "./ado.ts";
+import { listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
 
 export interface BrokerOptions {
@@ -16,6 +17,7 @@ export interface BrokerOptions {
   /** Replaceable in tests. */
   openPullRequest?: typeof createDraftPullRequest;
   pullRequestState?: typeof getPullRequestState;
+  tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
 }
 
 /** The only service a session pod can reach, and the only one that holds credentials. */
@@ -23,6 +25,7 @@ export function brokerServer(options: BrokerOptions): Server {
   const { config, signingKey, internalKey, apiUrl, adoPat, copilotToken } = options;
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
+  const tickets = options.tickets ?? ((cfg: FactoryConfig, pat: string) => listTickets(cfg, pat));
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const response = await fetch(`${apiUrl}${path}`, {
@@ -54,6 +57,17 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = findRepo(config, pr[1]!);
       if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
       return sendJson(res, 200, { state: await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2])) });
+    }
+
+    // The API asks for the tickets the board lists.
+    if (url.pathname === "/internal/tickets") {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      try {
+        return sendJson(res, 200, { tickets: await tickets(config, adoPat) });
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
+      }
     }
 
     const token = bearer(req);

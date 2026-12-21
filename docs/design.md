@@ -243,7 +243,9 @@ starts a session against a guessed repo.
 
 ### Intake, write-back, credentials
 
-- Intake is by polling the ready query (a laptop cannot receive service hooks). The orchestrator claims a PBI by tagging it `factory:claimed`.
+- The board lists your tickets from every project in the organization: one WIQL query (`azureDevOps.tickets.query`, by default everything assigned to the PAT's owner that is not finished), polled every few minutes because a laptop cannot receive service hooks. Tickets can live in any project, not only the tickets project.
+- "Current sprint" is decided by dates, not by a team: Azure DevOps ties `@CurrentIteration` to one team, and the tickets span projects and teams. A ticket is in the current sprint when today, in `tickets.timeZone`, falls between its own iteration's start and finish dates. The board filters on that by default.
+- Listing a ticket does not start work on it. You accept a ticket on the board, which tags it `factory:ready`; only then does the orchestrator claim it (tag `factory:claimed`) and start the Plan stage. (Listing is built; accepting and claiming are next.)
 - The factory writes back: state changes, a comment per stage with a link to the artifact, the branch and PR links, and child Tasks for multi-repo goals.
 - PRs are opened in the source project with the PBI linked, as draft until the review pass has posted.
 - Credentials: Azure DevOps is reached with a personal access token (PAT). One PAT covers the tickets project and the source projects, with scopes Work Items (read, write), Code (read, write), which also covers opening PRs and posting review threads, and Packaging (read) for restoring from Azure Artifacts feeds. It is stored as a Kubernetes Secret in `cf-control`, read only by the broker, and set once through the Settings screen or `kubectl`. It never reaches a session pod or a log.

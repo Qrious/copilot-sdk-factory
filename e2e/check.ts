@@ -3,7 +3,7 @@
 // request in the fake Azure DevOps, with the review queue and the kill switch
 // holding on the way.
 import assert from "node:assert/strict";
-import type { FactoryStatus, Goal, SessionEvent } from "../packages/shared/src/types.ts";
+import type { FactoryStatus, Goal, SessionEvent, TicketList } from "../packages/shared/src/types.ts";
 
 const API = process.env.E2E_API ?? "http://localhost:18080";
 const ADO = process.env.E2E_ADO ?? "https://localhost:18443";
@@ -43,6 +43,22 @@ async function waitForStatus(id: string, wanted: Goal["status"], seconds = 300):
 
 const step = (text: string) => console.log(`\n== ${text}`);
 const task = (title: string) => ({ title, description: `End-to-end test task: ${title}.`, repoId: "orders-api", tier: "routine" });
+
+step("Tickets assigned to me, from every project, with the current sprint marked");
+const ticketList = await waitFor("the first ticket fetch", async () => {
+  const list = await call<TicketList>(API, "/api/tickets");
+  if (list.error) throw new Error(`ticket fetch failed: ${list.error}`);
+  return list.fetchedAt ? list : undefined;
+}, 120);
+const wiqlSent = (await call<{ query: string }>(ADO, "/_e2e/wiql")).query;
+assert.match(wiqlSent, /\[System\.AssignedTo\] = @Me/, "the default query asks for my tickets");
+const byId = new Map(ticketList.tickets.map((t) => [t.id, t]));
+assert.deepEqual([...byId.keys()].sort(), [101, 102, 103], "tickets from both projects");
+assert.equal(byId.get(101)?.sprint?.current, true, "Source\\Sprint 2 is the current sprint");
+assert.equal(byId.get(102)?.sprint?.current, false, "Tickets\\Sprint 9 is over");
+assert.equal(byId.get(103)?.sprint, undefined, "no sprint");
+assert.equal(byId.get(101)?.url, "https://fake-ado.cf-fake-ado.svc.cluster.local/e2e/Source/_workitems/edit/101");
+for (const t of ticketList.tickets) console.log(`#${t.id} ${t.project} ${t.sprint ? `${t.sprint.name}${t.sprint.current ? " (current)" : ""}` : "no sprint"}: ${t.title}`);
 
 step("Two tasks; one session at a time");
 const a = (await call<{ goal: Goal }>(API, "/api/goals", task("First e2e task"))).goal;

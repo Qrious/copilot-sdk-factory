@@ -109,3 +109,29 @@ export interface FactoryStatus extends FactoryState {
 
 /** What the API asks the broker about a pull request. */
 export type PullRequestState = "active" | "completed" | "abandoned";
+
+/** A work item from Azure DevOps, as the board lists it. Read only in this phase. */
+export interface Ticket {
+  id: number;
+  title: string;
+  type: string;
+  state: string;
+  project: string;
+  areaPath: string;
+  iterationPath: string;
+  /** The ticket's iteration, when it has dates. `current` when today falls inside them. */
+  sprint?: { name: string; start: string; finish: string; current: boolean };
+  tags: string[];
+  assignedTo?: string;
+  changedAt: string;
+  /** The work item's page in Azure DevOps. */
+  url: string;
+}
+
+export interface TicketList {
+  tickets: Ticket[];
+  /** When the list was last fetched; undefined before the first fetch. */
+  fetchedAt?: string;
+  /** Why the last fetch failed, if it did. The list is then the previous one. */
+  error?: string;
+}

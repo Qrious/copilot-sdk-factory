@@ -10,8 +10,12 @@
 // holds one package, Factory.E2E.Internal 1.0.0. The seeded repository is a
 // small .NET app that needs that package and one from nuget.org.
 //
-// Test-only endpoints, under /_e2e/: list the pull requests, and complete one
-// as if a person had merged it.
+// Work items: the organization-wide WIQL query, the batch fetch and each
+// project's iteration tree, with three tickets in two projects (one in the
+// current sprint, one in a past sprint, one with no sprint).
+//
+// Test-only endpoints, under /_e2e/: list the pull requests, complete one as
+// if a person had merged it, and show the last WIQL query received.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -132,6 +136,28 @@ interface PullRequest {
 }
 const pullRequests: PullRequest[] = [];
 
+// Sprint dates around today, as Azure DevOps stores them (midnight UTC).
+const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10) + "T00:00:00Z";
+const ITERATIONS: Record<string, unknown> = {
+  source: {
+    name: "Source", path: "\\Source\\Iteration", children: [
+      { name: "Sprint 1", path: "\\Source\\Iteration\\Sprint 1", attributes: { startDate: day(-30), finishDate: day(-17) } },
+      { name: "Sprint 2", path: "\\Source\\Iteration\\Sprint 2", attributes: { startDate: day(-3), finishDate: day(10) } },
+    ],
+  },
+  tickets: {
+    name: "Tickets", path: "\\Tickets\\Iteration", children: [
+      { name: "Sprint 9", path: "\\Tickets\\Iteration\\Sprint 9", attributes: { startDate: day(-20), finishDate: day(-7) } },
+    ],
+  },
+};
+const WORK_ITEMS: Record<number, Record<string, unknown>> = {
+  101: { "System.Title": "Export orders as CSV", "System.WorkItemType": "Product Backlog Item", "System.State": "Committed", "System.TeamProject": "Source", "System.AreaPath": "Source", "System.IterationPath": "Source\\Sprint 2", "System.Tags": "factory:ready", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(0) },
+  102: { "System.Title": "Old bug from the last sprint", "System.WorkItemType": "Bug", "System.State": "Approved", "System.TeamProject": "Tickets", "System.AreaPath": "Tickets", "System.IterationPath": "Tickets\\Sprint 9", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(-1) },
+  103: { "System.Title": "Idea with no sprint yet", "System.WorkItemType": "Product Backlog Item", "System.State": "New", "System.TeamProject": "Tickets", "System.AreaPath": "Tickets", "System.IterationPath": "Tickets", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(-2) },
+};
+let lastWiql = "";
+
 const gitDir = (project: string, repository: string) => `${ROOT}/${project}/${repository}.git`;
 const run = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
 
@@ -223,6 +249,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   if (parts[0] === "_e2e") {
     if (parts[1] === "prs" && req.method === "GET") return json(res, 200, pullRequests);
+    if (parts[1] === "wiql" && req.method === "GET") return json(res, 200, { query: lastWiql });
     const pr = pullRequests.find((p) => p.pullRequestId === Number(parts[2]));
     if (parts[1] === "prs" && pr && parts[3] === "complete" && req.method === "POST") {
       pr.status = "completed";
@@ -242,7 +269,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // /pkgs/<org>/<project>/_packaging/<feed>/nuget/v3/...
   if (parts[0] === "pkgs") return feed(req, res, parts.slice(1));
   if (parts[0] !== ORG) return json(res, 404, { message: "no such organization" });
+  // Organization-level work item calls: not tied to a project.
+  if (parts[1] === "_apis" && parts[2] === "wit" && req.method === "POST") {
+    const body = JSON.parse(await readBody(req)) as { query?: string; ids?: number[] };
+    if (parts[3] === "wiql") {
+      lastWiql = body.query ?? "";
+      if (!/@Me\b/.test(lastWiql)) return json(res, 200, { workItems: [] });
+      return json(res, 200, { queryType: "flat", workItems: Object.keys(WORK_ITEMS).map((id) => ({ id: Number(id) })) });
+    }
+    if (parts[3] === "workitemsbatch") {
+      return json(res, 200, { value: (body.ids ?? []).filter((id) => WORK_ITEMS[id]).map((id) => ({ id, fields: { "System.Id": id, ...WORK_ITEMS[id] } })) });
+    }
+  }
+
   const [, project, kind, ...rest] = parts as [string, string, string, ...string[]];
+
+  if (kind === "_apis" && rest[0] === "wit" && rest[1] === "classificationnodes" && rest[2]?.toLowerCase() === "iterations") {
+    const tree = ITERATIONS[project.toLowerCase()];
+    return tree ? json(res, 200, tree) : json(res, 404, { message: "no such project" });
+  }
 
   if (kind === "_git" && rest.length >= 2) {
     const [repository, ...gitRest] = rest as [string, ...string[]];

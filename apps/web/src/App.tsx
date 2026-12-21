@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Tier } from "@cf/shared/types";
-import { createTask, getFactory, getGoal, getGoals, pauseFactory, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+import { FINAL_STATUSES, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
+import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const COLUMNS: Array<{ id: Stage | "closed"; title: string; hint: string }> = [
-  { id: "plan", title: "Plan", hint: "Proposal" },
+  { id: "plan", title: "Plan", hint: "Your tickets, and proposals" },
   { id: "design", title: "Design", hint: "Specs and design" },
   { id: "build", title: "Build", hint: "Tasks and code" },
   { id: "test", title: "Test", hint: "Verify" },
@@ -39,6 +39,7 @@ const safeLink = (url: string | undefined) => (url && /^https:\/\//.test(url) ? 
 export function App() {
   const [info, setInfo] = useState<FactoryInfo>();
   const [status, setStatus] = useState<FactoryStatus>();
+  const [ticketList, setTicketList] = useState<TicketList>({ tickets: [] });
   const [goals, setGoals] = useState<Goal[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
@@ -64,6 +65,10 @@ export function App() {
       );
     loadFactory();
     reload();
+    const loadTickets = () => getTickets().then(setTicketList, () => {});
+    loadTickets();
+    // The API refetches from Azure DevOps every few minutes; this picks that up.
+    const ticketClock = setInterval(loadTickets, 60_000);
     const clock = setInterval(() => setNow(Date.now()), 30_000);
     const stop = subscribe(
       (change) => {
@@ -86,6 +91,7 @@ export function App() {
     );
     return () => {
       clearInterval(clock);
+      clearInterval(ticketClock);
       stop();
     };
   }, [reload]);
@@ -180,6 +186,7 @@ export function App() {
                   {col.title} <span className="count">{list.length}</span>
                 </h2>
                 <p className="muted hint">{col.hint}</p>
+                {col.id === "plan" && <Tickets list={ticketList} now={now} onRefresh={() => refreshTickets().then(setTicketList, (e: Error) => setError(e.message))} />}
                 {list.map((goal) => (
                   <button key={goal.id} className={goal.id === selectedId ? "card selected" : "card"} onClick={() => setSelectedId(goal.id)}>
                     <span className="card-title">{goal.title}</span>
@@ -223,6 +230,83 @@ export function App() {
         />
       )}
     </div>
+  );
+}
+
+const SPRINT_KEY = "cf.tickets.currentSprintOnly";
+
+function readSprintOnly(): boolean {
+  try {
+    return localStorage.getItem(SPRINT_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+/** The tickets assigned to you in Azure DevOps, from every project. Read only for now. */
+function Tickets({ list, now, onRefresh }: { list: TicketList; now: number; onRefresh: () => Promise<unknown> }) {
+  const [sprintOnly, setSprintOnly] = useState(readSprintOnly);
+  const [busy, setBusy] = useState(false);
+  const shown = sprintOnly ? list.tickets.filter((t) => t.sprint?.current) : list.tickets;
+  const toggle = (value: boolean) => {
+    setSprintOnly(value);
+    try {
+      localStorage.setItem(SPRINT_KEY, String(value));
+    } catch {
+      // Remembering the choice is a convenience only.
+    }
+  };
+  return (
+    <div className="tickets">
+      <div className="tickets-head">
+        <label className="switch">
+          <input type="checkbox" checked={sprintOnly} onChange={(e) => toggle(e.target.checked)} />
+          Current sprint only
+        </label>
+        <button
+          className="small"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void onRefresh().finally(() => setBusy(false));
+          }}
+          title={list.fetchedAt ? `Fetched ${age(list.fetchedAt, now)} ago` : "Not fetched yet"}
+        >
+          {busy ? "Refreshing" : "Refresh"}
+        </button>
+      </div>
+      {list.error && <p className="ticket-error" role="alert">Could not fetch tickets: {list.error}</p>}
+      {!list.fetchedAt && !list.error && <p className="muted hint">Fetching your tickets…</p>}
+      {list.fetchedAt && shown.length === 0 && (
+        <p className="muted hint">
+          {sprintOnly && list.tickets.length > 0 ? `None in the current sprint (${list.tickets.length} outside it).` : "No tickets assigned to you."}
+        </p>
+      )}
+      {shown.map((ticket) => <TicketCard key={ticket.id} ticket={ticket} />)}
+    </div>
+  );
+}
+
+function TicketCard({ ticket }: { ticket: Ticket }) {
+  const link = safeLink(ticket.url);
+  const body = (
+    <>
+      <span className="card-title">{ticket.title}</span>
+      <span className="card-meta">
+        <span className="ticket-id">#{ticket.id}</span> {ticket.type} · {ticket.state}
+      </span>
+      <span className="card-meta muted">
+        {ticket.project}
+        {ticket.sprint ? ` · ${ticket.sprint.name}` : " · no sprint"}
+      </span>
+    </>
+  );
+  return link ? (
+    <a className="card ticket" href={link} target="_blank" rel="noreferrer" title="Open in Azure DevOps">
+      {body}
+    </a>
+  ) : (
+    <div className="card ticket">{body}</div>
   );
 }
 

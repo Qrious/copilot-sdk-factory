@@ -3,6 +3,7 @@ import { SimulatedLauncher, SimulatedPullRequests } from "./dev.ts";
 import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
+import { BrokerTickets, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
@@ -35,6 +36,7 @@ await store.init();
 const signingKey = dev ? "dev-signing-key" : requireEnv("SESSION_SIGNING_KEY");
 const internalKey = dev ? "dev-internal-key" : requireEnv("INTERNAL_KEY");
 const pullRequests: PullRequestWatcher = dev ? new SimulatedPullRequests() : new BrokerPullRequests(requireEnv("BROKER_INTERNAL_URL"), internalKey);
+const tickets = new TicketBoard(dev ? new SimulatedTickets() : new BrokerTickets(requireEnv("BROKER_INTERNAL_URL"), internalKey));
 const factory = new Factory(config, store, launcher, signingKey, {
   pullRequests,
   prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,
@@ -44,8 +46,13 @@ if (simulated) simulated.factory = factory;
 const allowedHosts = (process.env.ALLOWED_HOSTS ?? "localhost,127.0.0.1").split(",").map((host) => host.trim().toLowerCase());
 const port = Number(process.env.PORT ?? 8080);
 const internalPort = Number(process.env.INTERNAL_PORT ?? 8081);
-publicServer({ config, store, factory, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
+publicServer({ config, store, factory, tickets, webDir: process.env.WEB_DIR, allowedHosts }).listen(port, () => log("web app and API listening", { port, dev }));
 internalServer(factory, internalKey).listen(internalPort, dev ? "127.0.0.1" : undefined, () => log("internal API listening", { port: internalPort }));
 
 setInterval(() => void factory.tick().catch((error) => log("tick failed", { error: String(error) })), 5000);
 void factory.tick();
+
+// Tickets change in Azure DevOps, not here; the board also has a refresh button.
+const ticketMinutes = Number(process.env.TICKET_REFRESH_MINUTES ?? 5);
+void tickets.refresh();
+setInterval(() => void tickets.refresh(), ticketMinutes * 60_000);

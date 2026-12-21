@@ -1,4 +1,4 @@
-import type { FactoryStatus, Goal, SessionEvent, Tier } from "@cf/shared/types";
+import type { FactoryStatus, Goal, SessionEvent, TicketList, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
   organization: string;
@@ -45,3 +45,6 @@ export function subscribe(onChange: (change: Change) => void, onState: (live: bo
   source.onmessage = (message) => onChange(JSON.parse(message.data as string) as Change);
   return () => source.close();
 }
+
+export const getTickets = () => call<TicketList>("/api/tickets");
+export const refreshTickets = () => post<TicketList>("/api/tickets/refresh");

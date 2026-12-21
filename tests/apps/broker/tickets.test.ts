@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseConfig } from "@cf/shared";
+import { isCurrent, iterationDates, listTickets, today, wiql } from "../../../apps/broker/src/tickets.ts";
+
+const config = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { timeZone: Europe/Amsterdam }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+`);
+
+const tree = {
+  name: "Orders", path: "\\Orders\\Iteration",
+  children: [
+    { name: "Sprint 41", path: "\\Orders\\Iteration\\Sprint 41", attributes: { startDate: "2026-12-01T00:00:00Z", finishDate: "2026-12-14T00:00:00Z" } },
+    {
+      name: "Release 2", path: "\\Orders\\Iteration\\Release 2",
+      children: [{ name: "Sprint 42", path: "\\Orders\\Iteration\\Release 2\\Sprint 42", attributes: { startDate: "2026-12-15T00:00:00Z", finishDate: "2026-12-28T00:00:00Z" } }],
+    },
+  ],
+};
+
+test("tickets: iteration paths match what work items carry, and undated iterations are left out", () => {
+  const map = iterationDates(tree);
+  assert.deepEqual([...map.keys()], ["orders\\sprint 41", "orders\\release 2\\sprint 42"]);
+  assert.equal(map.get("orders\\release 2\\sprint 42")?.name, "Sprint 42");
+});
+
+test("tickets: the current sprint includes its first and last day, in the configured time zone", () => {
+  const sprint = { name: "Sprint 42", start: "2026-12-15T00:00:00Z", finish: "2026-12-28T00:00:00Z" };
+  assert.equal(isCurrent(sprint, "2026-12-15"), true);
+  assert.equal(isCurrent(sprint, "2026-12-28"), true);
+  assert.equal(isCurrent(sprint, "2026-12-29"), false);
+  assert.equal(isCurrent(sprint, "2026-12-14"), false);
+  // 23:30 UTC on the 14th is already the 15th in Amsterdam.
+  assert.equal(today("Europe/Amsterdam", new Date("2026-12-14T23:30:00Z")), "2026-12-15");
+  assert.equal(today("UTC", new Date("2026-12-14T23:30:00Z")), "2026-12-14");
+});
+
+test("tickets: the configured WHERE clause becomes a WIQL statement", () => {
+  assert.equal(wiql("[System.AssignedTo] = @Me"), "SELECT [System.Id] FROM WorkItems WHERE [System.AssignedTo] = @Me ORDER BY [System.ChangedDate] DESC");
+});
+
+test("tickets: one query across the organization, fields in batches, sprint dates per project", async () => {
+  const calls: Array<{ url: string; body?: unknown }> = [];
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    assert.match(String((init?.headers as Record<string, string>).authorization), /^Basic /);
+    if (url.includes("/_apis/wit/wiql")) return reply({ workItems: [{ id: 7 }, { id: 3 }, { id: 9 }] });
+    if (url.includes("/_apis/wit/workitemsbatch")) {
+      return reply({
+        value: [
+          { id: 3, fields: { "System.Title": "Fix login", "System.WorkItemType": "Bug", "System.State": "Active", "System.TeamProject": "Portal", "System.IterationPath": "Portal", "System.Tags": "" } },
+          { id: 7, fields: { "System.Title": "Export CSV", "System.WorkItemType": "Product Backlog Item", "System.State": "Committed", "System.TeamProject": "Orders", "System.IterationPath": "Orders\\Release 2\\Sprint 42", "System.Tags": "factory:ready; ui", "System.AssignedTo": { displayName: "Ada" } } },
+          { id: 9, fields: { "System.Title": "Old one", "System.WorkItemType": "Bug", "System.State": "New", "System.TeamProject": "Orders", "System.IterationPath": "Orders\\Sprint 41" } },
+        ],
+      });
+    }
+    if (url.includes("/Orders/_apis/wit/classificationnodes/Iterations")) return reply(tree);
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const tickets = await listTickets(config, "pat", fakeFetch, new Date("2026-12-21T10:00:00Z"));
+  assert.match(calls[0]!.url, /^https:\/\/dev\.azure\.com\/contoso\/_apis\/wit\/wiql\?/, "the query is not tied to a project");
+  assert.match((calls[0]!.body as { query: string }).query, /@Me/);
+  assert.deepEqual(tickets.map((t) => t.id), [7, 3, 9], "in the query's order");
+  const [csv, login, old] = tickets;
+  assert.deepEqual(csv!.sprint, { name: "Sprint 42", start: "2026-12-15T00:00:00Z", finish: "2026-12-28T00:00:00Z", current: true });
+  assert.deepEqual(csv!.tags, ["factory:ready", "ui"]);
+  assert.equal(csv!.assignedTo, "Ada");
+  assert.equal(csv!.url, "https://dev.azure.com/contoso/Orders/_workitems/edit/7");
+  assert.equal(login!.sprint, undefined, "a project whose iterations cannot be read still lists its tickets");
+  assert.equal(old!.sprint?.current, false);
+});
