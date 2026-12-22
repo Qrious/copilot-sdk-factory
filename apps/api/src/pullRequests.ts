@@ -29,6 +29,16 @@ export class BrokerPullRequests implements PullRequestWatcher {
     return JSON.parse(text) as PullRequestDetails;
   }
 
+  async comment(goal: Goal, text: string, open: boolean): Promise<void> {
+    const response = await fetch(`${this.url}/internal/pull-requests/${goal.repoId}/${goal.prId}/comment`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ text, open }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`The broker answered ${response.status}: ${(await response.text()).slice(0, 200)}`);
+  }
+
   async state(goal: Goal): Promise<PullRequestSeen> {
     const response = await fetch(`${this.url}/internal/pull-requests/${goal.repoId}/${goal.prId}${goal.autoFix ? "?builds=1" : ""}`, {
       headers: { authorization: `Bearer ${this.internalKey}` },

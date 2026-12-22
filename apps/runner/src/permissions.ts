@@ -37,7 +37,12 @@ export interface Policy {
   mcpServers?: string[];
   /** Those of them that are the session image's own browser (factory-browser). */
   browsers?: string[];
-  /** A review session: it reads the workspace and its scratch folders, and changes nothing. */
+  /**
+   * A review or plan session. Read only toward everything outside its pod:
+   * it pushes and fetches nothing, and uses no MCP server. Inside the pod it
+   * may run commands and write files, since its checkout is thrown away. The
+   * boundary is the broker, which forwards only git fetch for its token.
+   */
   readOnly?: boolean;
   /** What a read-only session is called in a refusal: "a review session" unless said otherwise. */
   role?: string;
@@ -66,12 +71,6 @@ const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file
 /** Running and looking at the product inside the session: the factory-app helper, the containers it started, and requests to it on localhost. */
 const PRODUCT = /^(factory-app(\s|$)|docker\s+(ps|logs|images|inspect|stats\s+--no-stream)(\s|$)|docker\s+compose\s+(ps|logs)(\s|$)|curl\s+(-[a-zA-Z]+\s+)*['"]?https?:\/\/(localhost|127\.0\.0\.1)[:/])/;
 const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
-
-/** Ways a read-only command writes after all: output sent to a file, find's own actions, an output option. */
-const WRITES = />|\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b|\s--output(\s|=)|^sort\s(.*\s)?-o(\s|$)/;
-
-/** Looking at a repository with git, without changing it or talking to a server. */
-const GIT_READ = /^git\s+(-C\s+\S+\s+|--no-pager\s+)*(diff|log|show|status|blame|grep|ls-files|ls-tree|rev-parse|rev-list|cat-file|merge-base|shortlog|describe|branch\s+--show-current)(\s|$)/;
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;
 
@@ -121,17 +120,20 @@ export function decide(ask: Ask, policy: Policy): Decision {
         if (policy.keepHistory && /^git\s+(.*\s)?push\b.*(\s(--force\S*|-[A-Za-z]*f[A-Za-z]*|--mirror|--delete|-d)(\s|$)|\s\+\S|\s:\S)/.test(part)) {
           return deny("hard-deny", "this branch was there before the task and holds other people's commits; add commits on top and push without force");
         }
+        if (policy.readOnly && /^git\s+(.*\s)?push\b/.test(part)) {
+          return deny("hard-deny", `${who(policy)} pushes nothing (the broker would refuse it); put what you found in your answer`);
+        }
         if (policy.pushAllowed === false && /^git\s+(.*\s)?push\b/.test(part)) {
           return deny("hard-deny", "commit only; the factory pushes when the session ends, because only your commits (not the base branch's) go into the pull request");
         }
       }
       if (policy.readOnly) {
-        // A command that reads can still be told to write: into a file, or through find and sort. Quoted text is not looked at.
-        const writes = parts.find((part) => WRITES.test(part.replace(/'[^']*'|"[^"]*"/g, "")));
-        if (writes) return deny("hard-deny", `${who(policy)} only reads: "${writes.slice(0, 80)}" writes a file or runs another command`);
-        const other = parts.find((part) => !(GIT_READ.test(part) || READ_ONLY.test(part)));
-        if (other) return deny("hard-deny", `${who(policy)} only reads: "${other.slice(0, 80)}" is not a read-only command`);
-        return allow("rule", "read-only command in a session that only reads");
+        // Its checkout is a copy that is thrown away with the pod, and its token can only fetch: what it runs here
+        // changes nothing anywhere else. So it may look at the change however it likes (cd, a build, the tests).
+        // It still works from the repository and the task alone, so nothing is downloaded by hand.
+        const fetches = parts.find((part) => /^(curl|wget)\b/.test(part) && !PRODUCT.test(part));
+        if (fetches) return deny("hard-deny", `${who(policy)} fetches nothing; work from the repository and the task`);
+        return allow("rule", "a command in a session whose copy of the repository is thrown away");
       }
       const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || declared(policy, part)));
       if (unknown.length === 0) return allow("rule", "git, read-only, package restore, running the product, or a declared repository command");
@@ -144,9 +146,10 @@ export function decide(ask: Ask, policy: Policy): Decision {
       return allow("rule", "read inside the workspace");
     }
     case "write": {
-      if (policy.readOnly) return deny("hard-deny", `${who(policy)} changes nothing; put what you found in your answer`);
       const where = locate(policy, ask.path);
       if (!where) return deny("hard-deny", "writing outside the workspace is never allowed");
+      // Nothing such a session writes leaves its pod: its findings go in its answer.
+      if (policy.readOnly) return allow("rule", "a file in a copy of the repository that is thrown away");
       if (where.area === "scratch") return allow("rule", "write in temp space");
       if (CREDENTIAL_FILES.test(where.rel)) return deny("hard-deny", "credential files are never written");
       const guarded = protectedPath(where.rel);

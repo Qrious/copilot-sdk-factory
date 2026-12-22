@@ -45,6 +45,20 @@ export function sessionModel(config: FactoryConfig, picked: string | undefined):
   return picked && offeredModels(config).includes(picked) ? picked : config.sessions.model;
 }
 
+/**
+ * The model of the session a goal is about to get. A review or a plan runs
+ * with its own model when factory.yaml names one. The exception is a review
+ * of a pull request the factory did not open, when the person who asked for
+ * it picked a model: that review is all the goal is, so their pick counts.
+ */
+export function modelFor(config: FactoryConfig, goal: { model?: string; review?: unknown; plan?: unknown; reviewOnly?: boolean }): string {
+  const picked = sessionModel(config, goal.model);
+  if (goal.reviewOnly && goal.model) return picked;
+  if (goal.review && config.review.model) return config.review.model;
+  if (goal.plan && config.plan.model) return config.plan.model;
+  return picked;
+}
+
 /** The only service a session pod can reach, and the only one that holds credentials. */
 export function brokerServer(options: BrokerOptions): Server {
   const { config, signingKey, internalKey, apiUrl, adoPat, copilotToken } = options;
@@ -98,6 +112,20 @@ export function brokerServer(options: BrokerOptions): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://broker");
     if (url.pathname === "/healthz") return sendJson(res, 200, { ok: true });
+
+    // The API has a review's comment posted that a person chose to publish, on a pull request the factory did not open.
+    // The text is made on the control side (chosenComment); a session token never reaches this.
+    const publish = /^\/internal\/pull-requests\/([a-z0-9-]+)\/(\d+)\/comment$/.exec(url.pathname);
+    if (publish) {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      const repo = findRepo(config, publish[1]!);
+      if (!repo) throw new HttpError(404, `No repository "${publish[1]}" in factory.yaml`);
+      const body = (await readJson(req)) as { text?: unknown; open?: unknown } | undefined;
+      if (typeof body?.text !== "string" || body.text.length < 1 || body.text.length > 4000) throw new HttpError(400, "A comment of 1 to 4000 characters is needed");
+      await comment(config.azureDevOps.organization, repo, adoPat, Number(publish[2]), body.text, body.open === true);
+      return sendJson(res, 200, { ok: true });
+    }
 
     // The API asks what became of a pull request. Session pods do not hold the internal key.
     const pr = /^\/internal\/pull-requests\/([a-z0-9-]+)\/(\d+)$/.exec(url.pathname);
@@ -255,7 +283,7 @@ export function brokerServer(options: BrokerOptions): Server {
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
         alongside: goal.review ? [] : repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
         ...(repo.run && !goal.review && !goal.plan ? { run: repo.run } : {}),
-        commands: repo.commands, model: goal.review && config.review.model ? config.review.model : goal.plan && config.plan.model ? config.plan.model : sessionModel(config, goal.model),
+        commands: repo.commands, model: modelFor(config, goal),
         timeoutMinutes: goal.plan ? Math.min(config.plan.minutes, config.sessions.timeoutMinutes) : config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
@@ -320,7 +348,8 @@ export function brokerServer(options: BrokerOptions): Server {
       const answer = (await api("POST", `/internal/goals/${claims.goalId}/review`, { ...report, session: claims.session, verified })) as { goal: Goal; comment: string };
       const { review, prId } = answer.goal;
       // Each round's outcome goes on the pull request as a comment. Not posting it changes nothing about the outcome.
-      if (config.review.comment && prId !== undefined && review) {
+      // A pull request the factory did not open gets nothing until a person has chosen what to publish.
+      if (config.review.comment && prId !== undefined && review && !answer.goal.reviewOnly) {
         try {
           await comment(config.azureDevOps.organization, repoFor(claims), adoPat, prId, answer.comment, review.state !== "passed");
         } catch (error) {

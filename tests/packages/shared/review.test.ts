@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  countLines, coverageFindings, guardFindings, isTestPath, judge, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, parseVerdict, plainMarkdown, reportMismatch, reviewComment,
+  chosenComment, countLines, coverageFindings, guardFindings, isTestPath, judge, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, parseVerdict, plainMarkdown, reportMismatch, reviewComment,
   unjustifiedDeletions, verdictFindings, verdictProblems,
   type ReviewFacts, type ReviewFinding, type ReviewReport, type Verdict,
 } from "../../../packages/shared/src/review.ts";
@@ -231,4 +231,18 @@ test("review: the rule names every class a verdict may use, and has no em dash",
     assert.ok(REVIEW_RULE.includes(`\`${name}\``), name);
   }
   assert.ok(!REVIEW_RULE.includes("\u2014"));
+});
+
+test("the comment a person chose to publish holds the ticked findings only, and a review without findings is published as it came out", () => {
+  const finding = (id: string, text: string) => ({ id, class: "concern" as const, text, round: 1, answers: [] });
+  const held = { state: "held" as const, round: 1, head: "abc1234567", ruleVersion: "v1", reason: "the reviewer asks for changes (2 findings); they are for the author", summary: "Mostly fine.", findings: [finding("r1-1", "First"), finding("r1-2", "Second")] };
+  const one = chosenComment(held, ["r1-2", "r1-2"])!;
+  assert.deepEqual([one.open, one.findings], [true, ["r1-2"]]);
+  assert.match(one.text, /^\*\*Factory review, round 1: changes requested\*\*\n\nMostly fine\.\n\n- `r1-2` /);
+  assert.ok(!one.text.includes("First") && !one.text.includes("2 findings"));
+  assert.equal(chosenComment(held, []), undefined, "nothing ticked is not a comment");
+  assert.equal(chosenComment(held, ["r1-1", "nope"]), undefined, "an unknown finding");
+  const passed = chosenComment({ state: "passed", round: 1, reason: "checked by one reviewer", findings: [] }, [])!;
+  assert.equal(passed.open, false);
+  assert.match(passed.text, /round 1: passed\*\*\n\nChecked by one reviewer\./);
 });

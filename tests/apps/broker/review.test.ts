@@ -117,3 +117,15 @@ test("a review's outcome is posted on the pull request: open while something is 
   assert.equal(comments.length, before);
   assert.match(JSON.stringify(events.at(-1)), /not posted on the pull request/);
 });
+
+test("the API can have a chosen comment posted on a pull request; a session token cannot, and neither can a text that is too long", async () => {
+  failComment = false;
+  const before = comments.length;
+  const post = (key: string, body: unknown) => fetch(`${base}/internal/pull-requests/orders-api/41/comment`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await post(token(true), { text: "x", open: true })).status, 401);
+  assert.equal((await post("internal", { text: "", open: true })).status, 400);
+  assert.equal((await post("internal", { text: "y".repeat(4001), open: true })).status, 400);
+  assert.equal((await post("internal", { text: "**Factory review, round 1: changes requested**", open: true })).status, 200);
+  assert.equal(comments.length, before + 1);
+  assert.equal((await fetch(`${base}/internal/pull-requests/nope/41/comment`, { method: "POST", headers: { authorization: "Bearer internal", "content-type": "application/json" }, body: "{}" })).status, 404);
+});

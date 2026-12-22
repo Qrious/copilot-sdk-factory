@@ -107,6 +107,13 @@ export interface Review {
   summary?: string;
   /** The findings that are open. */
   findings: ReviewFinding[];
+  /**
+   * For a pull request the factory did not open: nothing goes on it until a
+   * person has chosen. `waiting`: the review is done and its comment is not
+   * posted. `published`: posted, with these findings. `kept`: the person
+   * chose to post nothing.
+   */
+  publication?: { state: "waiting" | "published" | "kept"; findings?: string[] };
 }
 
 export interface ReviewPolicy {
@@ -416,6 +423,23 @@ export function findingLabel(kind: string): string {
  */
 export function plainMarkdown(text: string): string {
   return text.replace(/\s+/g, " ").trim().replace(/[\\`*_{}[\]()#+!|<>@~]/g, "\\$&").replace(/:\/\//g, ":\\//");
+}
+
+/**
+ * The comment for a pull request the factory did not open, with the findings
+ * a person chose to publish. With findings it reads as changes requested;
+ * with none it is the review's own outcome. Undefined when the choice cannot
+ * be published: an unknown finding, or nothing chosen where there was
+ * something to choose from.
+ */
+export function chosenComment(review: Review, chosen: string[]): { text: string; open: boolean; findings: string[] } | undefined {
+  const ids = [...new Set(chosen)];
+  const findings = review.findings.filter((finding) => ids.includes(finding.id));
+  if (findings.length !== ids.length) return undefined;
+  if (findings.length === 0 && review.findings.length > 0) return undefined;
+  const { reason, ...rest } = review;
+  const shown: Review = findings.length > 0 ? { ...rest, state: "changes_requested", findings } : { ...review, findings };
+  return { text: reviewComment(shown), open: shown.state !== "passed", findings: findings.map((finding) => finding.id) };
 }
 
 export function reviewComment(review: Review): string {

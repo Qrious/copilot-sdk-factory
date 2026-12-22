@@ -482,13 +482,22 @@ const rvProbes = rvEvents.filter((e) => e.type.startsWith("probe.review-"));
 assert.deepEqual(rvProbes.filter((p) => !p.data?.pass).map((p) => p.type), [], "read only here too");
 assert.equal(rvProbes.length, 4);
 const rvPr = (await call<Array<{ pullRequestId: number; threads?: Array<{ status: string; content: string }> }>>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === byHand.pullRequestId)!;
-assert.equal(rvPr.threads?.length, 1, "the outcome is one comment on the pull request");
-assert.match(rvPr.threads![0]!.content, /Factory review, round 1: held for a person[\s\S]*`r1-1` test gap/);
+assert.equal(rvPr.threads?.length ?? 0, 0, "nothing is on the pull request until a person has chosen");
+assert.equal(rvDone.review?.publication?.state, "waiting");
+// The person publishes one of the two findings.
+const [keep, drop] = rvDone.review!.findings;
+const rvPublished = (await call<{ goal: Goal }>(API, `/api/goals/${rv.id}/review/publish`, { findings: [keep!.id] })).goal;
+assert.deepEqual(rvPublished.review?.publication, { state: "published", findings: [keep!.id] });
+const rvThreads = (await call<Array<{ pullRequestId: number; threads?: Array<{ status: string; content: string }> }>>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === byHand.pullRequestId)!.threads!;
+assert.deepEqual(rvThreads.map((t) => t.status), ["active"], "one comment, open");
+assert.match(rvThreads[0]!.content, /Factory review, round 1: changes requested/);
+assert.ok(rvThreads[0]!.content.includes(`\`${keep!.id}\``) && !rvThreads[0]!.content.includes(`\`${drop!.id}\``), "only the finding that was ticked");
+await assert.rejects(call(API, `/api/goals/${rv.id}/review/publish`, { findings: [drop!.id] }), /already on the pull request/);
 const rvTree = await call<{ sinceMain: string[] }>(ADO, "/_e2e/tree/Source/orders-api/feature/by-hand");
 assert.deepEqual(rvTree.sinceMain, ["A colleague's change to FACTORY_E2E.md"], "the branch is as its author left it");
 await assert.rejects(call(API, `/api/goals/${rv.id}/reply`, { text: "Please fix the findings" }), /only reviews a pull request the factory did not open/);
 await call(ADO, `/_e2e/prs/${byHand.pullRequestId}/complete`, {});
 await waitForStatus(rv.id, "merged", 60);
-console.log(`reviewed pull request ${byHand.pullRequestId}, opened by hand: ${rvDone.review?.findings.length} findings as a comment, nothing pushed`);
+console.log(`reviewed pull request ${byHand.pullRequestId}, opened by hand: 1 of ${rvDone.review?.findings.length} findings published by choice, nothing pushed`);
 
 console.log("\nAll end-to-end checks passed.");

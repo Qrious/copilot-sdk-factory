@@ -445,7 +445,7 @@ stays in the board's **Review** column the whole time, and its card says where
 the review stands.
 
 - **A separate reviewer.** The review runs in its own pod with a new Copilot session. It gets the task, the diff, the review rule and the author's closing summary, which it is told to treat as a claim. It gets nothing of the author's conversation or of your replies, and none of the board's skills or MCP servers.
-- **Read only.** The reviewer's session token cannot push: the broker forwards only `git fetch` for it and refuses a result from it. Its permission rules allow reading files and read-only commands (`git diff`, `git log`, `grep`), and nothing that writes, builds, runs tests or fetches, including a read-only command told to write (`> file`, `find -delete`). So it judges whether the tests cover the change by reading them; it does not run them.
+- **Read only toward everything outside its pod.** The reviewer's session token cannot push: the broker forwards only `git fetch` for it and refuses a result from it. Inside its pod it may run commands and write files (change folder, `git diff`, a build or a test run), because its checkout is a copy that is thrown away with the pod. Its permission rules still refuse a push, a download (`curl`, `wget`, a URL), every MCP server and the tools no session gets. It is told that a build or the tests may not run there, and to say so when it judged the tests by reading them. A plan session has the same rules.
 - **One rule for both.** The author and the reviewer are given the same text ([packages/shared/src/reviewRule.ts](packages/shared/src/reviewRule.ts)): a change contains only what its task needs, and never makes a test easier to pass. The reviewer gives every changed file's hunks a class of that rule. A hash of the text is recorded with every review, so you can tell which rule a review used. A `REVIEW.md` at the root of a repository adds that repository's own rules. The reviewer is given the file as the default branch has it, not as the change has it; a session cannot change it, and a change that touches it never reaches a reviewer.
 - **Tied to one commit, and judged on facts from outside the pod.** When a review session reports, the broker fetches the branch itself with git and works out the commit, the changed files, the line count, the skipped tests and whether the tests a verdict names exist. The API judges the review on those, not on what the pod said about the change, and holds it for you when the session looked at another commit or the broker could not fetch the branch. A pass is for that commit: when the pull request moves on afterwards, the pass becomes a hold.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
@@ -490,11 +490,20 @@ from Azure DevOps, and it becomes a goal on the board that is only reviewed:
   It gets the diff between the pull request's branch and the branch it goes
   into, and the pull request's title and description as what the change is
   for. Those are its author's words and go to the model as they are.
-- The outcome is a comment on the pull request (`review.comment`), and the
-  findings show on the goal. Findings never send a session in: the review is
-  held for you, and the factory builds and pushes nothing on that branch.
-  Replying to such a goal is refused, and neither comments, builds nor
-  conflicts on the pull request start anything. "Review again" works.
+- **You choose what is published.** When the review is done, nothing is on
+  the pull request yet. The goal lists the findings with a tick box each,
+  all ticked. Untick what the author should not get and publish the rest as
+  one comment, or publish nothing. A finding you left out is not in the
+  comment, and neither is the count of what the reviewer found. A review
+  without findings can be published as its outcome. This does not depend on
+  `review.comment`, which is for the factory's own changes.
+- Findings never send a session in: the review is held for you, and the
+  factory builds and pushes nothing on that branch. Replying to such a goal
+  is refused, and neither comments, builds nor conflicts on the pull request
+  start anything. "Review again" gives a new review, with its own choice.
+- You can pick the model in the dialog. Left as it is, the review runs with
+  `review.model` when that is set, else the factory's default; your pick
+  wins over `review.model` for this pull request.
 - It works whether or not review is switched on for the repository, and it
   does not count as one of the factory's open pull requests.
 - The pull request must be open and come from a branch of the same
@@ -894,8 +903,9 @@ target moves is not known.
 
 Reviewing a pull request somebody else opened is covered by unit tests and by
 the end-to-end test with a scripted reviewer: a pull request opened by hand
-was reviewed read only, its findings were posted as one comment and held, the
-branch was left as it was and a reply was refused. Not tried against Azure
+was reviewed, nothing was posted until one of its two findings was chosen,
+the comment then held that finding only, the branch was left as it was and a
+reply was refused. Not tried against Azure
 DevOps: how a pull request from a fork is told apart (`forkSource`) is from
 its REST reference.
 

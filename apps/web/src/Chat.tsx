@@ -22,7 +22,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|review\.published|review\.kept|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -84,6 +84,10 @@ const OUTCOME_TITLE: Record<string, string> = {
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",
   "review.changes_requested": "AI review asks for changes",
+  "review.requested": "Review asked for",
+  "review.published": "Published on the pull request",
+  "review.kept": "Nothing published",
+  "feedback.conflict": "Conflict with the target branch",
 };
 
 function label(event: SessionEvent): { tag: string; tone: "ok" | "bad" | "muted" } {

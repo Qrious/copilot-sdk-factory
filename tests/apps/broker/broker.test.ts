@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { parseConfig, signSessionToken } from "@cf/shared";
 import { gitUpstreamPath, pushCommands, pushProblem } from "../../../apps/broker/src/gitProxy.ts";
-import { brokerServer, sessionModel } from "../../../apps/broker/src/server.ts";
+import { brokerServer, modelFor, sessionModel } from "../../../apps/broker/src/server.ts";
 
 test("only git's own three requests are forwarded", () => {
   const q = (s: string) => new URLSearchParams(s);
@@ -368,4 +368,23 @@ test("draft: the broker creates a work item for the API alone, only when factory
 test("the pull request's description ends with the configured footer, filled in for the goal", async () => {
   await fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify({ outcome: "pushed", summary: "Added the export." }) });
   assert.equal(descriptions.at(-1), "Details\n\n---\nAdded the export.\n\nOpened by the Copilot factory (goal g1, tier exploration).");
+});
+
+test("the session's model: a review or a plan has its own when factory.yaml names one, but a person's pick wins for a pull request that is only reviewed", () => {
+  const config = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source, repository: orders-api }]
+sessions: { model: auto, models: [auto, gpt-5, claude-sonnet-4.5] }
+review: { model: gpt-5 }
+plan: { model: gpt-5 }
+`);
+  const review = { state: "queued" as const, round: 0, findings: [] };
+  assert.equal(modelFor(config, {}), "auto");
+  assert.equal(modelFor(config, { model: "claude-sonnet-4.5" }), "claude-sonnet-4.5");
+  assert.equal(modelFor(config, { model: "claude-sonnet-4.5", review }), "gpt-5", "the factory's own change is reviewed with the reviewer's model");
+  assert.equal(modelFor(config, { model: "claude-sonnet-4.5", review, reviewOnly: true }), "claude-sonnet-4.5");
+  assert.equal(modelFor(config, { review, reviewOnly: true }), "gpt-5", "nothing picked: the reviewer's model");
+  assert.equal(modelFor(config, { model: "gone", review, reviewOnly: true }), "auto", "a model that is no longer offered falls back to the default");
 });

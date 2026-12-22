@@ -122,6 +122,8 @@ export function publicServer(options: PublicServerOptions): Server {
     const feedbackMatch = /^\/api\/goals\/([a-z0-9]+)\/feedback$/.exec(path);
     if (feedbackMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.sendFeedback(feedbackMatch[1]!, await readJson(req)) });
     if (path === "/api/reviews" && req.method === "POST") return sendJson(res, 201, { goal: await factory.reviewPullRequest(await readJson(req)) });
+    const publishMatch = /^\/api\/goals\/([a-z0-9]+)\/review\/publish$/.exec(path);
+    if (publishMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.publishReview(publishMatch[1]!, await readJson(req)) });
     const reviewMatch = /^\/api\/goals\/([a-z0-9]+)\/review$/.exec(path);
     if (reviewMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.requestReview(reviewMatch[1]!) });
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);

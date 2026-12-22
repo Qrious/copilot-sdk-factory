@@ -1556,3 +1556,54 @@ test("findings on somebody's pull request are held for a person and never start 
   // A fresh review is the one thing a person can ask for.
   assert.equal((await factory.requestReview(goal.id)).review?.state, "queued");
 });
+
+test("a review of somebody's pull request is published only as a person chooses: the ticked findings as one comment, or nothing", async () => {
+  const posted: Array<{ pr: number | undefined; text: string; open: boolean }> = [];
+  const { pullRequests } = handWatcher();
+  pullRequests.comment = async (goal, text, open) => void posted.push({ pr: goal.prId, text, open });
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 60_000 });
+  const review = async () => {
+    await factory.tick();
+    const goal = (await store.listGoals()).find((g) => g.reviewOnly)!;
+    return (await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", test_gaps: ["The new branch is not tested"], concerns: ["The file is read twice"] })]))).goal;
+  };
+  const goal = await factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "41" });
+  const done = await review();
+  assert.deepEqual([done.review?.publication, done.review?.findings.map((f) => f.id)], [{ state: "waiting" }, ["r1-1", "r1-2"]]);
+  assert.equal(posted.length, 0, "nothing is posted by the review itself");
+  await assert.rejects(factory.publishReview(goal.id, { findings: [] }), /Tick at least one of this review's findings, or publish nothing/);
+  await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1", "r9-9"] }), /Tick at least one/);
+  const published = await factory.publishReview(goal.id, { findings: ["r1-2"] });
+  assert.deepEqual(published.review?.publication, { state: "published", findings: ["r1-2"] });
+  assert.equal(posted.length, 1);
+  assert.deepEqual([posted[0]!.pr, posted[0]!.open], [41, true]);
+  assert.match(posted[0]!.text, /round 1: changes requested[\s\S]*`r1-2` concern: The file is read twice/);
+  assert.ok(!posted[0]!.text.includes("r1-1") && !posted[0]!.text.includes("not tested"), "the finding that was left out is not in the comment");
+  assert.ok(!posted[0]!.text.includes("2 findings"), "nor the count of what the reviewer found");
+  await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1"] }), /already on the pull request/);
+  assert.match((await store.listEvents(goal.id)).find((e) => e.type === "review.published")!.text, /Published 1 of 2 findings on the pull request: r1-2/);
+
+  // A fresh review waits again; this time nothing of it is published.
+  await factory.requestReview(goal.id);
+  assert.equal((await review()).review?.publication?.state, "waiting");
+  assert.deepEqual((await factory.publishReview(goal.id, { nothing: true })).review?.publication, { state: "kept" });
+  assert.equal(posted.length, 1);
+  await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1"] }), /You chose to publish nothing/);
+});
+
+test("publishing is for a review of somebody's pull request only, and a comment that was not posted leaves the choice open", async () => {
+  const { pullRequests } = handWatcher();
+  pullRequests.comment = async () => {
+    throw new Error("The broker answered 502");
+  };
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 60_000 });
+  const own = await openGoal(factory, {});
+  await assert.rejects(factory.publishReview(own.id, { nothing: true }), /no review that waits to be published/);
+  const goal = await factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "41" });
+  await factory.tick();
+  await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", test_gaps: ["The new branch is not tested"] })]));
+  await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1"] }), /The comment was not posted on the pull request: The broker answered 502/);
+  assert.equal((await store.getGoal(goal.id))!.review?.publication?.state, "waiting");
+});

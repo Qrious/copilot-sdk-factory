@@ -510,6 +510,9 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .review-panel.warn { border-color: var(--warn); }
 .review-panel p { margin: 0.35rem 0 0; }
 .review-reason { font-weight: 550; }
+.review-publish { border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.2rem; }
+.findings li input[type="checkbox"] { width: auto; margin: 0 0.4rem 0 0; vertical-align: middle; }
+.findings li.left-out .finding-text, .findings li.left-out .finding-class { color: var(--muted); text-decoration: line-through; }
 .review-ask { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.5rem; }
 .review-ask .bad { color: var(--bad); font-size: 0.82rem; }
 .findings { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.45rem; max-height: 16rem; overflow-y: auto; }

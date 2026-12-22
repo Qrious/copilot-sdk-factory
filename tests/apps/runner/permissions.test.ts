@@ -103,28 +103,31 @@ test("running the product: factory-app, its containers and localhost pass by rul
   }
 });
 
-test("a review session reads and changes nothing", () => {
+test("a review session may run commands in its own copy, and pushes and fetches nothing", () => {
   const reviewer: Policy = { workspace: "/work/repo", tier: "exploration", commands: {}, scratch: ["/work/review"], pushAllowed: false, readOnly: true };
   const ask = (command: string) => decide({ kind: "shell", command }, reviewer);
-  for (const command of ["git diff main...HEAD", "git log --oneline -5", "git show HEAD:src/a.ts", "git --no-pager blame src/a.ts", "cat src/a.ts | head -20", "rg export src", "ls tests"]) {
+  for (const command of [
+    "git diff main...HEAD", "git log --oneline -5", "cat src/a.ts | head -20", "rg export src", "ls tests",
+    // What a real reviewer ran, and was refused for the cd.
+    "cd /work/review; cat task.md author-summary.md; grep -v '^[-+ ]' change.diff | head -0; git -C /work/repo diff master...HEAD --stat | tail -3; wc -l change.diff",
+    "cd src && npm test", "dotnet build", "dotnet test --no-restore", "git checkout main -- src/a.ts", "git stash", "sed -n 1,40p src/a.ts > /tmp/part.txt", "find . -name '*.ts' -exec wc -l {} +",
+  ]) {
     assert.equal(ask(command).verdict, "allow", command);
   }
-  for (const command of ["git commit -am x", "git push origin HEAD", "git checkout main", "git stash", "npm test", "dotnet build", "rm -rf src", "sed -i s/a/b/ src/a.ts", "cat a && git reset --hard"]) {
+  // Nothing leaves the pod: no push, no download, and none of the tools no session gets.
+  for (const command of ["git push origin HEAD", "cd src && git push", "curl https://example.com/x", "wget https://example.com/x", "az account show", "git remote add other https://example.com/x.git"]) {
     const decision = ask(command);
     assert.equal(decision.verdict, "deny", command);
     assert.equal(decision.rung, "hard-deny", command);
   }
-  // A command that reads can be told to write; that is refused too. Quoted text is left alone.
-  for (const command of ["echo x > src/a.ts", "cat a >> b", "find . -name '*.ts' -delete", "find . -exec rm {} +", "git diff --output=/tmp/x main", "sort -o src/a.ts src/a.ts"]) {
-    assert.match(ask(command).reason, /writes a file or runs another command/, command);
-  }
-  for (const command of ["grep -n '=>' src/a.ts", "rg -o \"a > b\" src", "git log --oneline -5", "find src -name '*.ts'", "sort src/a.ts"]) assert.equal(ask(command).verdict, "allow", command);
-  assert.equal(ask("az account show").reason, "cloud, cluster and remote-shell tools are never allowed in a session");
+  assert.match(ask("git push origin HEAD").reason, /a review session pushes nothing/);
+  assert.match(ask("curl https://example.com/x").reason, /fetches nothing/);
   assert.equal(decide({ kind: "read", path: "src/a.ts" }, reviewer).verdict, "allow");
   assert.equal(decide({ kind: "read", path: "/work/review/change.diff" }, reviewer).verdict, "allow");
   assert.equal(decide({ kind: "read", path: "/etc/passwd" }, reviewer).verdict, "deny");
-  assert.equal(decide({ kind: "write", path: "src/a.ts" }, reviewer).verdict, "deny");
-  assert.equal(decide({ kind: "write", path: "/work/review/note.md" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "write", path: "src/a.ts" }, reviewer).verdict, "allow", "its copy is thrown away");
+  assert.equal(decide({ kind: "write", path: "/work/review/note.md" }, reviewer).verdict, "allow");
+  assert.equal(decide({ kind: "write", path: "/etc/passwd" }, reviewer).verdict, "deny");
   assert.equal(decide({ kind: "url", url: "https://example.com" }, reviewer).verdict, "deny");
   assert.equal(decide({ kind: "mcp", server: "docs", tool: "search", readOnly: true }, reviewer).verdict, "deny");
 });

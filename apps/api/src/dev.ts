@@ -164,6 +164,9 @@ export class SimulatedLauncher implements Launcher {
 
 /** Calls a simulated pull request merged two minutes after it was opened, so the review queue drains. */
 export class SimulatedPullRequests implements PullRequestWatcher {
+  /** There is no pull request to comment on: publishing is accepted and goes nowhere. */
+  async comment(): Promise<void> {}
+
   /** A made-up pull request for any number, so that a review of an existing one can be tried without Azure DevOps. */
   async details(repoId: string, id: number): Promise<PullRequestDetails> {
     return {

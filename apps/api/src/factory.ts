@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -48,6 +48,8 @@ export interface WorkItemWriter {
 export interface PullRequestWatcher {
   /** What became of the goal's pull request and, when known, the commit its source branch is at. */
   state(goal: Goal): Promise<PullRequestState | PullRequestSeen>;
+  /** Posts a review's comment a person chose to publish. */
+  comment?(goal: Goal, text: string, open: boolean): Promise<void>;
   /** One pull request of a repository, for a review of one the factory did not open. */
   details?(repoId: string, id: number): Promise<PullRequestDetails>;
 }
@@ -845,6 +847,44 @@ export class Factory {
   }
 
   /**
+   * A person's choice of what a review says on a pull request the factory did
+   * not open: the findings they ticked, or nothing. The comment is made here
+   * from the stored review, and the broker posts it.
+   */
+  async publishReview(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    const review = goal.review;
+    if (!goal.reviewOnly || !review?.publication) throw new HttpError(409, "This goal has no review that waits to be published");
+    if (review.publication.state !== "waiting") throw new HttpError(409, review.publication.state === "published" ? "This review is already on the pull request" : "You chose to publish nothing of this review. Ask for the review again to get a new one");
+    if (this.publishing.has(goalId)) throw new HttpError(409, "This review is being published");
+    const at = new Date().toISOString();
+    if (body.nothing === true) {
+      await this.record(goalId, [{ at, type: "review.kept", text: "You published nothing of this review; the pull request has no comment from it" }]);
+      return (await this.update(goalId, { review: { ...review, publication: { state: "kept" } } })) ?? goal;
+    }
+    const ids = Array.isArray(body.findings) ? body.findings.filter((id): id is string => typeof id === "string").slice(0, 100) : [];
+    const chosen = chosenComment(review, ids);
+    if (!chosen) throw new HttpError(400, review.findings.length > 0 ? "Tick at least one of this review's findings, or publish nothing" : "This review has no such finding");
+    if (goal.prId === undefined || !this.pullRequests?.comment) throw new HttpError(409, "This factory cannot comment on pull requests");
+    this.publishing.add(goalId);
+    try {
+      await this.pullRequests.comment(goal, chosen.text, chosen.open);
+    } catch (error) {
+      throw new HttpError(502, `The comment was not posted on the pull request: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.publishing.delete(goalId);
+    }
+    const count = chosen.findings.length;
+    await this.record(goalId, [{ at, type: "review.published", text: count > 0 ? `Published ${count} of ${review.findings.length} finding${review.findings.length === 1 ? "" : "s"} on the pull request: ${chosen.findings.join(", ")}` : "Published the review's outcome on the pull request", data: { findings: chosen.findings } }]);
+    return (await this.update(goalId, { review: { ...review, publication: { state: "published", findings: chosen.findings } } })) ?? goal;
+  }
+
+  /** Reviews whose comment is on its way to the broker, against a double click. */
+  private publishing = new Set<string>();
+
+  /**
    * A person asks for a review of the pull request as it is now: the first
    * one where review is off for the repository, or a fresh one after a pass,
    * a hold or a push of their own. It is the same independent, read-only
@@ -908,6 +948,8 @@ export class Factory {
     const review: Review = {
       state: judged.state, round, head: report.facts.head, ruleVersion: ruleVersion(), reviewers: report.verdicts.length,
       reason: judged.reason, findings: judged.findings, ...(report.verdicts[0]?.summary ? { summary: report.verdicts[0].summary.slice(0, 1000) } : {}),
+      // Somebody else's pull request: the person picks what is published there, if anything.
+      ...(goal.reviewOnly ? { publication: { state: "waiting" as const } } : {}),
     };
     const back = judged.state === "changes_requested";
     const updated = (await this.update(goalId, back ? { status: "queued", stage: "build", review } : { status: "pr_open", stage: "review", review })) ?? goal;
@@ -915,6 +957,7 @@ export class Factory {
     const line = judged.state === "passed" ? `Review passed: ${judged.reason}` : judged.state === "held" ? `Review held for you: ${judged.reason}` : `Review round ${round} asks for changes; the findings go back to the author`;
     await this.record(goalId, [{ at: new Date().toISOString(), type: `review.${judged.state}`, text: list ? `${line}\n\n${list}` : line, data: { round, reviewers: report.verdicts.length, findings: judged.findings.length } }]);
     void this.tick();
+    if (goal.reviewOnly) await this.record(goalId, [{ at: new Date().toISOString(), type: "review.unpublished", text: "Nothing is on the pull request yet. Choose in the review above which findings to publish there, or publish nothing" }]);
     return { goal: updated, comment: reviewComment(review) };
   }
 
