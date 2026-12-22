@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, overBudget, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, NEW_PLAN, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
-  type ChatTurn, type Ticket, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
+  type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
 import type { Launcher } from "./launcher.ts";
@@ -331,8 +331,14 @@ export class Factory {
   }
 
   /** Where a new goal starts: with the readiness check when it is on for the repository, otherwise with building. */
-  private firstStage(repo: RepoConfig | undefined): Pick<Goal, "stage" | "plan"> {
-    return planOn(this.config, repo) ? { stage: "design", plan: NEW_PLAN } : { stage: "build" };
+  private firstStage(repo: RepoConfig | undefined, tier: Tier): Pick<Goal, "stage" | "plan"> {
+    // A goal built from an OpenSpec change always starts with the session that drafts the proposal.
+    return planOn(this.config, repo) || openspecFor(this.config, repo, tier) ? { stage: "design", plan: NEW_PLAN } : { stage: "build" };
+  }
+
+  /** Whether this goal is built from an OpenSpec change. */
+  private needsChange(goal: Pick<Goal, "repoId" | "tier">): boolean {
+    return openspecFor(this.config, findRepo(this.config, goal.repoId), goal.tier);
   }
 
   async createAdhocGoal(input: unknown): Promise<Goal> {
@@ -353,7 +359,7 @@ export class Factory {
     const goal: Goal = {
       id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}),
       // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
-      ...this.firstStage(repo), status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo, tier), status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
@@ -412,7 +418,7 @@ export class Factory {
       id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
-      ...this.firstStage(repo), status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo, tier), status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
@@ -454,15 +460,21 @@ export class Factory {
     };
     const reviewed = reviewOn(this.config, findRepo(this.config, goal.repoId));
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
-    if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true) } };
+    if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), ...(this.needsChange(goal) ? { openspec: true } : {}) } };
     if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
     if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
     const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
       ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)) } } : {};
-    if (!goal.followUp) return { ...base, reviewed, ...planned };
-    return { ...base, reviewed, ...planned, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
+    // The change's files go with the first build session, which writes them; later ones find them on the branch.
+    const pushed = events.some((e) => e.type === "runner.push");
+    const openspec = goal.openspec && goal.plan?.proposal ? { openspec: {
+      changeId: goal.openspec.changeId, tasksPerSession: this.config.openspec.tasksPerSession,
+      ...(pushed ? {} : { files: changeFiles(goal.openspec.changeId, goal, goal.plan.proposal, goal.plan.steps) }),
+    } } : {};
+    if (!goal.followUp) return { ...base, reviewed, ...planned, ...openspec };
+    return { ...base, reviewed, ...planned, ...openspec, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
   }
 
   /**
@@ -508,7 +520,8 @@ export class Factory {
     if (goal.status === "waiting" && goal.waitingFor === "plan" && goal.plan) {
       // An answer to the planner's questions, or a remark on its plan: the task is looked at again with it,
       // until the checks are used up; then it is built with what is known.
-      next = goal.plan.round < this.config.plan.maxRounds
+      // A goal built from an OpenSpec change cannot be built without a proposal, so it is always looked at again.
+      next = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal)
         ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
         : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
     }
@@ -579,16 +592,48 @@ export class Factory {
     const parked = goal.question !== undefined && goal.question.answer === undefined && ended !== "failed";
     if (parked) patch = { ...patch, status: "waiting", waitingFor: "question" };
     else patch = { ...patch, question: undefined };
+    // Tasks of the OpenSpec change that are still open: the factory goes on with them by itself, before any review.
+    const more = patch.status === "pr_open" ? this.afterTasks(goal, body) : undefined;
+    if (goal.openspec) patch = { ...patch, openspec: more?.openspec ?? { ...goal.openspec, running: false } };
+    if (more?.followUp) patch = { ...patch, status: "queued", stage: "build" };
     const next = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
-    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: undefined, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
+    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: more?.followUp, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
     await this.record(goalId, [
-      { at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(next?.events ?? []),
+      { at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(more?.events ?? []), ...(next?.events ?? []),
       ...(parked ? [{ at: new Date().toISOString(), type: "question.parked", text: `The session ended without an answer to its question. It waits for you:\n\n${goal.question!.text}` }] : []),
     ]);
     await this.countOutcome(ended === "failed");
     if (ended === "pr_open") await this.writeBack(goalId, "prOpen");
     void this.tick();
     return updated;
+  }
+
+  /**
+   * What follows a build session of a goal with an OpenSpec change: the
+   * broker read the change's tasks from the pushed branch, and while some are
+   * open and the last session got somewhere, the next session takes them.
+   */
+  private afterTasks(goal: Goal, body: Record<string, unknown>): { openspec: GoalOpenSpec; followUp?: string; events: NewSessionEvent[] } | undefined {
+    const seen = body.openspec as { done?: unknown; total?: unknown; open?: unknown } | undefined;
+    if (!goal.openspec || typeof seen !== "object" || seen === null || !Number.isInteger(seen.done) || !Number.isInteger(seen.total)) return undefined;
+    const at = new Date().toISOString();
+    const tasks = { done: seen.done as number, total: seen.total as number };
+    const open = (Array.isArray(seen.open) ? seen.open : []).filter((t): t is string => typeof t === "string").map((t) => t.slice(0, 500));
+    const state: GoalOpenSpec = { ...goal.openspec, tasks, running: false };
+    const progress = `${tasks.done} of ${tasks.total} tasks of the change are done`;
+    if (tasks.done >= tasks.total) return { openspec: state, events: [{ at, type: "openspec.done", text: `All ${tasks.total} tasks of the change are done`, data: tasks }] };
+    // No new commit, or no task more than before: another session would do the same again.
+    if (body.outcome !== "pushed" || tasks.done <= (goal.openspec.tasks?.done ?? -1)) {
+      return { openspec: state, events: [{ at, type: "openspec.stalled", text: `${progress}, and the last session ticked none. It waits for you: reply to say what is in the way.`, data: tasks }] };
+    }
+    const max = this.config.openspec.maxSessions;
+    if (goal.openspec.sessions >= max) {
+      return { openspec: state, events: [{ at, type: "openspec.limit", text: `${progress}, and the factory has gone on by itself ${max} time${max === 1 ? "" : "s"} (openspec.maxSessions). It waits for you: reply to have it go on.`, data: tasks }] };
+    }
+    return {
+      openspec: { ...state, sessions: goal.openspec.sessions + 1, running: true }, followUp: continueMessage(open, tasks.total),
+      events: [{ at, type: "openspec.continue", text: `${progress}. The next session goes on with the open ones.`, data: tasks }],
+    };
   }
 
   /**
@@ -741,7 +786,7 @@ export class Factory {
       // A review, or the author answering one, is the factory's own session and not a follow-up.
       const reviewing = isReview(queued);
       const planning = isPlan(queued);
-      const auto = reviewing || planning || isFix(queued) || queued.feedback?.running === true;
+      const auto = reviewing || planning || isFix(queued) || queued.feedback?.running === true || queued.openspec?.running === true;
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
       // The token is for this one session: the number is checked on what it sends.
@@ -875,7 +920,7 @@ export class Factory {
       await this.finishPlan(goalId, { problem: summary.replace("The session pod", "the plan session's pod").replace("Could not start the session pod", "the plan session's pod could not start") });
       return;
     }
-    await this.update(goalId, { status: "failed", summary });
+    await this.update(goalId, { status: "failed", summary, ...(goal?.openspec ? { openspec: { ...goal.openspec, running: false } } : {}) });
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.failed", text: summary }]);
     await this.countOutcome(true);
   }
@@ -894,19 +939,26 @@ export class Factory {
     this.sameSession(goal, session);
     const at = new Date().toISOString();
     const round = goal.plan.round + 1;
-    const read = typeof body.problem === "string" && body.problem ? { problem: body.problem.slice(0, 400) } : readPlan(typeof body.answer === "string" ? body.answer.slice(0, 40_000) : undefined);
+    const needs = this.needsChange(goal);
+    const read = typeof body.problem === "string" && body.problem ? { problem: body.problem.slice(0, 400) } : readPlan(typeof body.answer === "string" ? body.answer.slice(0, 60_000) : undefined, { proposal: needs });
     let plan: Plan;
     let patch: Partial<Goal>;
     let event: NewSessionEvent;
-    if (!read.plan) {
+    if (!read.plan && needs) {
+      // Without a proposal there is nothing to build from: unlike a plain plan, this one cannot be skipped.
+      plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable proposal", questions: [] };
+      patch = { status: "waiting", waitingFor: "plan", stage: "design" };
+      event = { at, type: "plan.unclear", text: `No OpenSpec proposal: ${plan.problem}. This goal is built from a change, so it waits for you: reply to have the task looked at again.`, data: { round, steps: 0, questions: 0 } };
+    } else if (!read.plan) {
       plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
       patch = { status: "queued", stage: "build" };
       event = { at, type: "plan.skipped", text: `No plan: ${plan.problem}. The task is built as it was asked.` };
     } else {
       const { ready, ...answer } = read.plan;
-      const waits = !ready || this.config.plan.gate === "ask";
+      // A proposal for a tier a person approves waits, whatever plan.gate says.
+      const waits = !ready || this.config.plan.gate === "ask" || (needs && this.config.openspec.approve.includes(goal.tier));
       plan = { ...answer, state: !ready ? "unclear" : waits ? "ready" : "accepted", round };
-      patch = waits ? { status: "waiting", waitingFor: "plan", stage: "design" } : { status: "queued", stage: "build" };
+      patch = waits ? { status: "waiting", waitingFor: "plan", stage: "design" } : { status: "queued", stage: "build", ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) };
       event = { at, type: ready ? "plan.ready" : "plan.unclear", text: planText(plan), data: { round, steps: plan.steps.length, questions: plan.questions.length } };
     }
     const updated = (await this.update(goalId, { ...patch, plan })) ?? goal;
@@ -978,7 +1030,9 @@ export class Factory {
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "No plan is waiting for you on this goal");
     const unclear = goal.plan.state === "unclear";
-    const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } })) ?? goal;
+    const needs = this.needsChange(goal);
+    if (needs && !goal.plan.proposal) throw new HttpError(409, "This goal is built from an OpenSpec change, and there is no proposal yet. Answer the questions, so that the task is looked at again.");
+    const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" }, ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) })) ?? goal;
     await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? "You said to build it with the questions left open" : "You accepted the plan" }]);
     void this.tick();
     return updated;

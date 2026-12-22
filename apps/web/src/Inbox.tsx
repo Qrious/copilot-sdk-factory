@@ -7,6 +7,7 @@ import { ReviewChip } from "./Review.tsx";
 /** What a waiting goal waits for, in a few words. */
 export function waitingLine(goal: Goal): string {
   if (goal.status === "running" && goal.question) return "The agent is waiting for your answer now";
+  if (goal.waitingFor === "plan" && goal.plan?.proposal) return "An OpenSpec proposal to accept";
   if (goal.waitingFor === "plan") return goal.plan?.state === "unclear" ? "The task is not clear yet" : "A plan to accept";
   if (goal.waitingFor === "question") return "The agent asked you something";
   if (goal.waitingFor === "budget") return "Its budget is used up";
@@ -103,6 +104,28 @@ export function Inbox({ goals, status, now, onOpen, onChanged }: { goals: Goal[]
                   {goal.waitingFor === "plan" && goal.plan && (
                     <div className="feedback-comments">
                       {goal.plan.summary && <span>{goal.plan.summary}</span>}
+                      {goal.plan.problem && goal.plan.state === "unclear" && <span>No usable proposal yet: {goal.plan.problem}.</span>}
+                      {goal.plan.proposal && (
+                        <>
+                          <span><strong>Why.</strong> {goal.plan.proposal.why}</span>
+                          <ul className="plan-list">{goal.plan.proposal.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                          {goal.plan.proposal.noSpecChange && <span className="muted">No change in behaviour: no spec delta.</span>}
+                          {goal.plan.proposal.specs.map((delta) => (
+                            <div key={delta.capability} className="spec-delta">
+                              <span className="tag muted">{delta.capability}</span>
+                              <ul className="plan-list">
+                                {delta.requirements.map((req, i) => (
+                                  <li key={i}>
+                                    <strong>{req.change}: {req.name}.</strong> {req.text}
+                                    {req.scenarios.map((sc, j) => <span key={j} className="muted scenario">{sc.name}: when {sc.when}, then {sc.then}</span>)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+                          <span><strong>Tasks</strong></span>
+                        </>
+                      )}
                       {goal.plan.questions.length > 0 && <ul className="plan-list">{goal.plan.questions.map((q, i) => <li key={i}><strong>{q}</strong></li>)}</ul>}
                       {goal.plan.steps.length > 0 && <ol className="plan-list">{goal.plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
                     </div>

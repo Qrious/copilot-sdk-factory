@@ -74,6 +74,8 @@ factory uses the expanded profile, because its one-artifact-at-a-time `continue`
 step is what lets a gate sit between artifacts; `propose` (everything in one
 step) is used for the exploration tier only.
 
+**What is built of this, and how it differs.** The flow above has the agent write each artifact through OpenSpec's skills, with a gate between them. What is built is narrower and keeps the session that drafts read only: the plan session answers with the proposal, the deltas and the tasks as data, the API checks them (`readProposal`), a person accepts them for the tiers in `openspec.approve`, and the runner writes the files (`changeFiles`). So there is one gate, on the whole change, and the agent never authors the proposal it is then held to. Of the CLI only `validate --strict` is used, by the runner before delivery. Build sessions take the tasks a few at a time, and the broker reads the ticks from its own fetch of the branch to decide whether another session follows. Archive and `openspec init` are left to a person: the main specs are a protected path.
+
 Conventions:
 
 - Change id: `<work-item-id>-<slug>`, for example `48213-order-export-csv`.
@@ -179,6 +181,10 @@ This is the useful core of the Plan and Design stages without the whole OpenSpec
 - **Read only at the broker.** The token is marked as a plan: fetch only, no result, no review, no MCP servers.
 
 The same `waiting` status carries the other things a person is asked: a question the agent parked, and a goal whose budget is used up.
+
+### dotnet format by the runner
+
+Formatting is deterministic, so the runner does it, not the agent: `dotnet format` on the files the goal changed, after the session and before delivery, as a commit of its own. The `.editorconfig` may come from a repository alongside, so that one shared style serves many repositories without being copied into them.
 
 ### A budget per goal
 

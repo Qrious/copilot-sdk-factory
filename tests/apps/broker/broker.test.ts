@@ -35,6 +35,10 @@ const events: unknown[] = [];
 let failPullRequest = false;
 let failChange = false;
 let delivered = ["src/export.ts"];
+/** What the API says about the goal besides the fixed part, and what the broker's own fetch finds of its OpenSpec change. */
+let goalExtra: Record<string, unknown> = {};
+let changeSeen: { proposal: boolean; tasks: { done: number; total: number; open: string[] } } | undefined;
+const changeAsked: Array<string | undefined> = [];
 /** One line of git's push request, as git frames it. */
 const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
 const OLD = "0".repeat(40);
@@ -51,7 +55,7 @@ before(async () => {
       if (req.url?.endsWith("/events")) events.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { "content-type": "application/json" });
       // The goal's first session is the one that runs.
-      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", tier: "exploration", repoId: "orders-api", branch: "factory/g1-add-csv-export", session: 1 }));
+      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", tier: "exploration", repoId: "orders-api", branch: "factory/g1-add-csv-export", session: 1, ...goalExtra }));
     });
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
@@ -63,9 +67,10 @@ before(async () => {
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
     tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
-    change: async () => {
+    change: async (_org, _repo, _pat, _branch, _verdicts, openspecChange) => {
       if (failChange) throw new Error("git fetch failed: could not reach the repository");
-      return { head: "0123456789abcdef", files: delivered.map((path) => ({ path, status: "M", test: false })), lines: 3, guards: [], checks: [] };
+      changeAsked.push(openspecChange);
+      return { head: "0123456789abcdef", files: delivered.map((path) => ({ path, status: "M", test: false })), lines: 3, guards: [], checks: [], ...(changeSeen ? { openspec: changeSeen } : {}) };
     },
     pullRequestState: async (_org, repo, _pat, id) => ({ state: repo.id === "orders-api" && id === 7 ? "completed" as const : "active" as const, head: "abc123" }),
   });
@@ -235,4 +240,36 @@ test("write-back: only the API writes on a work item, and only when factory.yaml
   } finally {
     on.close();
   }
+});
+
+test("openspec: a goal that is built from a change gets a pull request only with the change on its branch, and the tasks are the broker's own reading", async () => {
+  const post = (body: unknown) => fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify(body) });
+  goalExtra = { openspec: { changeId: "g1-add-csv-export", tasksPerSession: 1 } };
+  try {
+    const assignment = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as { openspec?: unknown; dotnetFormat?: unknown };
+    assert.deepEqual(assignment.openspec, { changeId: "g1-add-csv-export", tasksPerSession: 1 });
+    assert.equal(assignment.dotnetFormat, undefined, "not configured for this repository");
+
+    changeSeen = { proposal: false, tasks: { done: 0, total: 0, open: [] } };
+    await post({ outcome: "pushed", summary: "Built it without the change." });
+    const refused = results.at(-1) as { outcome: string; summary: string; prUrl?: string };
+    assert.equal(changeAsked.at(-1), "g1-add-csv-export", "the broker looks the change up itself");
+    assert.equal(refused.outcome, "failed");
+    assert.match(refused.summary, /does not hold the goal's OpenSpec change \(openspec\/changes\/g1-add-csv-export\/proposal.md and tasks.md\)[\s\S]*No pull request was opened/);
+    assert.equal(refused.prUrl, undefined);
+
+    changeSeen = { proposal: true, tasks: { done: 1, total: 2, open: ["1.2 Add the endpoint"] } };
+    // What the pod says about the tasks is not what is reported.
+    await post({ outcome: "pushed", summary: "Did one.", openspec: { done: 2, total: 2, open: [] } });
+    const reported = results.at(-1) as { outcome: string; prId?: number; openspec?: unknown };
+    assert.equal(reported.outcome, "pushed");
+    assert.equal(reported.prId, 7);
+    assert.deepEqual(reported.openspec, { done: 1, total: 2, open: ["1.2 Add the endpoint"] });
+  } finally {
+    goalExtra = {};
+    changeSeen = undefined;
+  }
+  await post({ outcome: "pushed", summary: "A goal without a change." });
+  assert.equal(changeAsked.at(-1), undefined);
+  assert.equal((results.at(-1) as { openspec?: unknown }).openspec, undefined);
 });

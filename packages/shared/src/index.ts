@@ -13,5 +13,6 @@ export * from "./question.ts";
 export * from "./learning.ts";
 export * from "./goalBudget.ts";
 export * from "./intake.ts";
+export * from "./openspec.ts";
 export * from "./review.ts";
 export * from "./reviewRule.ts";

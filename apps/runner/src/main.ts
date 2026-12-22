@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import { parseAnswers, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
 import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
+import { fixPrompt, validateChange, writeChange } from "./openspec.ts";
+import { runDotnetFormat } from "./format.ts";
 import type { NextTurn } from "./session.ts";
 import { Broker } from "./broker.ts";
 import { nodeGuard } from "./fence.ts";
@@ -117,6 +119,40 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
   if (trustFactoryAuthority()) broker.event("runner.trust", "Trusting the factory's own certificate authority (feed proxy) and any extra ones from certificates/");
 
+  // A goal built from an OpenSpec change: the first build session puts the accepted change on the branch, before the agent starts.
+  const change = assignment.openspec;
+  if (change) {
+    const written = await writeChange(workspace, change);
+    broker.event("runner.openspec", written.length > 0
+      ? `Wrote the OpenSpec change ${change.changeId} (${written.length} files) and committed it`
+      : `Building the OpenSpec change ${change.changeId}, which is on the branch`);
+  }
+  // What the runner does itself once the agent is done, before anything is moved or delivered: formatting.
+  let finished = false;
+  const finishing = async (): Promise<void> => {
+    if (finished) return;
+    finished = true;
+    if (!assignment.dotnetFormat) return;
+    try {
+      const formatted = await runDotnetFormat(assignment.dotnetFormat, workRoot, workspace, `origin/${prepared.base}`);
+      if (formatted.problem) broker.event("runner.format", `dotnet format did not run: ${formatted.problem}. The change is delivered as the session left it.`);
+      else if (formatted.files > 0) broker.event("runner.format", formatted.changed.length > 0 ? `dotnet format changed ${formatted.changed.length} of the ${formatted.files} files this goal touched (${formatted.changed.slice(0, 8).join(", ")}); committed` : `dotnet format had nothing to change in the ${formatted.files} files this goal touched`);
+    } catch (error) {
+      broker.event("runner.format", `dotnet format did not run: ${scrub(error).slice(0, 400)}. The change is delivered as the session left it.`);
+    }
+  };
+  // The change is checked by the OpenSpec CLI; the agent gets two turns to make it pass.
+  let checks = 0;
+  let invalid: string | undefined;
+  const checkChange = async (): Promise<string | undefined> => {
+    if (!change) return undefined;
+    const checked = await validateChange(workspace, change.changeId);
+    invalid = checked.state === "invalid" ? checked.output : undefined;
+    if (checked.state === "unchecked") broker.event("runner.openspec", `Not checked with openspec validate: ${checked.detail}`);
+    if (checked.state === "valid") broker.event("runner.openspec", `openspec validate ${change.changeId} --strict passes`);
+    return invalid;
+  };
+
   // With a base branch, the agent's commits are moved onto the default branch
   // while the session is still open: where one does not apply there, the agent
   // is asked to resolve the conflict, knowing why it is there. The runner
@@ -128,9 +164,18 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   const afterTurn = async (said: string): Promise<NextTurn | undefined> => {
     const answered = moving ? undefined : await question(said);
     if (answered) return answered;
+    if (!moving && change && checks < 2) {
+      checks += 1;
+      const output = await checkChange();
+      if (output) {
+        broker.event("runner.openspec", `openspec validate ${change.changeId} --strict does not pass; asking the agent to fix the change`);
+        return fixPrompt(change.changeId, output);
+      }
+    }
     if (!assignment.baseBranch) return undefined;
     if (!moving) {
       if (await commitLeftovers(workspace, assignment.title)) broker.event("runner.commit", "Committed changes the session left uncommitted");
+      await finishing();
       moving = await replay(assignment, workspace, prepared);
     } else {
       moving = await continueReplay(workspace, moving);
@@ -150,6 +195,9 @@ async function run(assignment: Assignment): Promise<SessionResult> {
 
   // Not in the middle of a move: what lies uncommitted then is a half-resolved conflict, and deliver() puts it aside.
   if (!moving && (await commitLeftovers(workspace, assignment.title))) broker.event("runner.commit", "Committed changes the session left uncommitted");
+  if (!moving) await finishing();
+  // The last word on the change is the CLI's, after everything the agent did.
+  if (change && !moving) await checkChange();
   const notes = [outcome.timedOut ? `The session was stopped at its ${assignment.timeoutMinutes}-minute limit.` : "", outcome.error ? `The session reported an error: ${outcome.error}` : ""].filter(Boolean);
   // A session that answers a review ends its summary with what it says about each finding; that part is for the factory.
   const answered = assignment.fix ? parseAnswers(outcome.summary, assignment.fix.findings, assignment.fix.round) : undefined;
@@ -160,8 +208,10 @@ async function run(assignment: Assignment): Promise<SessionResult> {
     broker.event("runner.conflict", delivered.problem);
     return { outcome: "failed", summary: `${summary}\n\n${delivered.problem}` };
   }
+  if (delivered.pushed) broker.event("runner.push", `Pushed ${assignment.branch} (${delivered.commits} new commit${delivered.commits === 1 ? "" : "s"})`);
+  // The work is on the branch either way; a change that does not pass the check gets no pull request.
+  if (change && invalid) return { outcome: "failed", summary: `${summary.slice(0, 2500)}\n\nThe OpenSpec change ${change.changeId} does not pass \`openspec validate --strict\`, so no pull request follows. ${delivered.pushed ? `The work is on ${assignment.branch}. ` : ""}Reply to have a session fix it.\n\n${invalid.slice(0, 1000)}` };
   if (!delivered.pushed) return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary, ...answers };
-  broker.event("runner.push", `Pushed ${assignment.branch} (${delivered.commits} new commit${delivered.commits === 1 ? "" : "s"})`);
   if (!delivered.resolved) return { outcome: "pushed", summary, ...answers };
   // A reviewer has to know which files the agent adapted, and that nothing here could build them.
   const resolved = `Moved from ${assignment.baseBranch} to ${assignment.defaultBranch} with conflicts in ${delivered.resolved.join(", ")}. The agent resolved them; the result was not built or tested against ${assignment.defaultBranch}. Review those files.`;

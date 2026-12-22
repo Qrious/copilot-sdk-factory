@@ -4,6 +4,7 @@
  * is missing. What it answers is checked and decided on here, not in the pod.
  * All pure.
  */
+import { PROPOSAL_SHAPE, proposalText, readProposal, type Proposal } from "./openspec.ts";
 
 /** Where a goal stands with its readiness check. */
 export interface Plan {
@@ -26,6 +27,8 @@ export interface Plan {
   questions: string[];
   /** Why there is no usable plan, when skipped. */
   problem?: string;
+  /** The OpenSpec proposal, when the goal is built from a change. */
+  proposal?: Proposal;
 }
 
 export const NEW_PLAN: Plan = { state: "queued", round: 0, steps: [], files: [], questions: [] };
@@ -42,6 +45,7 @@ export interface PlanAnswer {
   steps: string[];
   files: string[];
   questions: string[];
+  proposal?: Proposal;
 }
 
 const LIMITS = { summary: 1500, item: 500, steps: 20, files: 40, questions: 8 };
@@ -69,7 +73,7 @@ function lastJson(text: string): unknown {
  * Reads a planner's answer. A plan that says it is ready must have steps, and
  * one that is not must ask something: an answer that does neither is no answer.
  */
-export function readPlan(text: string | undefined): { plan?: PlanAnswer; problem?: string } {
+export function readPlan(text: string | undefined, want: { proposal?: boolean } = {}): { plan?: PlanAnswer; problem?: string } {
   if (!text?.trim()) return { problem: "the planner gave no answer" };
   const parsed = lastJson(text) as Record<string, unknown> | undefined;
   if (!parsed) return { problem: "the planner's answer has no JSON block" };
@@ -81,6 +85,12 @@ export function readPlan(text: string | undefined): { plan?: PlanAnswer; problem
   const summary = typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, LIMITS.summary) : "";
   if (parsed.ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
   if (!parsed.ready && questions.length === 0) return { problem: "the planner called the task unclear but asked nothing" };
+  // A goal built from an OpenSpec change is ready only with a proposal OpenSpec will take.
+  if (want.proposal && parsed.ready) {
+    const read = readProposal(parsed.proposal);
+    if (!read.proposal) return { problem: read.problem ?? "the planner gave no proposal" };
+    return { plan: { ready: true, summary, steps, files, questions, proposal: read.proposal } };
+  }
   return { plan: { ready: parsed.ready, summary, steps, files, questions } };
 }
 
@@ -93,9 +103,13 @@ export const PLAN_SHAPE = {
   questions: [],
 };
 
+/** The shape for a goal that is built from an OpenSpec change: the plan's steps become the change's tasks. */
+export const PLAN_SHAPE_OPENSPEC = { ...PLAN_SHAPE, steps: ["each task, in order, small enough to do and check by itself, naming the file or type it touches"], proposal: PROPOSAL_SHAPE };
+
 /** A plan as text: for the board, and for the session that builds it. */
-export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions">): string {
+export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal">): string {
   const lines: string[] = [];
+  if (plan.proposal) lines.push(proposalText(plan.proposal), "", "Tasks:");
   if (plan.summary) lines.push(plan.summary, "");
   plan.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
   if (plan.files.length > 0) lines.push("", `Files: ${plan.files.join(", ")}`);

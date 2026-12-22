@@ -22,7 +22,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held)$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -72,6 +72,9 @@ const OUTCOME_TITLE: Record<string, string> = {
   "factory.merged": "Pull request merged",
   "factory.abandoned": "Pull request abandoned",
   "budget.held": "Budget used up",
+  "openspec.done": "The change's tasks are done",
+  "openspec.stalled": "The change's tasks are not moving",
+  "openspec.limit": "The change's tasks are not all done",
   "question.asked": "The agent asks you",
   "question.parked": "A question waits for you",
   "plan.ready": "The task is clear: the plan",

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, bearer, changeFolder, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { commentOnPullRequest, createDraftPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -235,6 +235,8 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(config.questions.enabled && !goal.review && !goal.plan ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
         ...(goal.plan ? { plan: goal.plan } : {}),
         ...(goal.planned ? { planned: goal.planned } : {}),
+        ...(goal.openspec && !goal.review && !goal.plan ? { openspec: goal.openspec } : {}),
+        ...(repo.dotnetFormat && !goal.review && !goal.plan ? { dotnetFormat: repo.dotnetFormat } : {}),
         ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
@@ -303,7 +305,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (claims.review) throw new HttpError(403, "A review session reports a review, not a result");
       if (claims.plan) throw new HttpError(403, "A plan session reports a plan, not a result");
       const result = scrub((await readJson(req)) as SessionResult, secrets);
-      const report: SessionResult & { prUrl?: string; prId?: number } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
+      const report: SessionResult & { prUrl?: string; prId?: number; openspec?: { done: number; total: number; open: string[] } } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
       // Checked before anything is done on its word, such as opening a pull request.
       const goalNow = await running(claims);
       const pushedGoal = report.outcome === "pushed" ? goalNow : undefined;
@@ -311,9 +313,19 @@ export function brokerServer(options: BrokerOptions): Server {
       let refused: string | undefined;
       if (pushedGoal) {
         try {
-          const delivered = await change(config.azureDevOps.organization, repoFor(claims), adoPat, pushedGoal.branch);
+          const wanted = pushedGoal.openspec?.changeId;
+          const delivered = await change(config.azureDevOps.organization, repoFor(claims), adoPat, pushedGoal.branch, [], wanted);
           const guarded = (delivered.files ?? []).flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
           if (guarded) refused = `The branch ${pushedGoal.branch} changes ${guarded.path}, and ${guarded.why}. ${pushedGoal.prId !== undefined ? "Its pull request now holds that change: look at it before anything else." : "No pull request was opened."}`;
+          // A goal that is built from an OpenSpec change gets no pull request without it.
+          if (!refused && wanted !== undefined) {
+            const found = delivered.openspec;
+            if (!found?.proposal || found.tasks.total === 0) {
+              refused = `The branch ${pushedGoal.branch} does not hold the goal's OpenSpec change (${changeFolder(wanted)}/proposal.md and tasks.md), and this goal is built from one. ${pushedGoal.prId !== undefined ? "Its pull request now lacks it: look at it before anything else." : "No pull request was opened."}`;
+            } else {
+              report.openspec = found.tasks;
+            }
+          }
         } catch (error) {
           // Not being able to look is not a finding; it is said on the board, and a review (when on) holds for the same reason.
           const reason = error instanceof Error ? error.message : String(error);

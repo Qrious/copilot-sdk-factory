@@ -60,7 +60,9 @@ export class SimulatedLauncher implements Launcher {
       : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
-      void this.factory?.finishPlan(goal.id, { answer: `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\`` }).catch(() => {});
+      // Harmless where no change is wanted: the factory reads the proposal only for a goal that is built from one.
+      const proposal = { why: "People cannot get the list they see into a spreadsheet (simulated proposal).", changes: ["Add the option to the export", "Cover both cases in tests"], noSpecChange: false, specs: [{ capability: "order-export", requirements: [{ change: "added", name: "Export option", text: "The export SHALL honour the option the task asks for.", scenarios: [{ name: "Option on", when: "the list is exported with the option on", then: "the file reflects it" }] }] }] };
+      void this.factory?.finishPlan(goal.id, { answer: `\`\`\`json\n${JSON.stringify(answer.ready ? { ...answer, proposal } : answer)}\n\`\`\`` }).catch(() => {});
     }, (steps.length + 1) * 1000));
   }
 

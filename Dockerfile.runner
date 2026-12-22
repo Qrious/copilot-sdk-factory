@@ -74,6 +74,10 @@ ENV NODE_ENV=production \
 RUN install -d -o node -g node -m 0755 /var/lib/factory-trust \
  && mkdir -p /etc/pki/ca-trust/extracted/pem \
  && ln -s /var/lib/factory-trust/objsign-ca-bundle.pem /etc/pki/ca-trust/extracted/pem/objsign-ca-bundle.pem
+# The OpenSpec CLI, for the check before a change is delivered (openspec
+# validate --strict). Pinned: what counts as a valid change is its decision.
+ARG OPENSPEC_VERSION=2.4.2
+RUN npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}" && npm cache clean --force
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/

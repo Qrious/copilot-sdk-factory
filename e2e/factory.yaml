@@ -51,6 +51,25 @@ azureDevOps:
       path: Orders
       plan: true
 
+    # And once more, built from an OpenSpec change: the planner drafts the
+    # proposal, each session takes one task, and dotnet format runs on what
+    # the goal changed, by an .editorconfig from the repository alongside.
+    - id: orders-spec
+      project: Source
+      repository: orders-api
+      defaultBranch: main
+      path: Orders
+      alongside:
+        - { project: Platform, repository: orders-aspire, branch: main, path: Orders.Aspire }
+      openspec: true
+      dotnetFormat:
+        whitespaceOnly: true
+        editorconfig: { repo: Orders.Aspire, path: style/.editorconfig }
+
+openspec:
+  tasksPerSession: 1
+  maxSessions: 3
+
 # A session may park a question for a person and waits a minute for the answer.
 questions:
   enabled: true

@@ -97,6 +97,8 @@ const NUPKG = zip([
  * without containers (the e2e cluster has no Sysbox, so no Docker in pods).
  */
 const APPHOST_FILES: Record<string, string> = {
+  // A shared code style, kept outside the repositories it is for: two spaces, where dotnet format's own default is four.
+  "style/.editorconfig": "root = true\n\n[*.cs]\nindent_style = space\nindent_size = 2\n",
   "run.sh": `#!/usr/bin/env bash
 # Stands in for: dotnet run --project AppHost --launch-profile http
 set -e
@@ -344,6 +346,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (parts[1] === "prs" && pr && parts[3] === "complete" && req.method === "POST") {
       pr.status = "completed";
       return json(res, 200, pr);
+    }
+    // One file as it is on a branch, or the list of files there: /_e2e/file/<project>/<repository>/<branch>/<path>, each part encoded.
+    if (parts[1] === "file" && parts[2] && parts[3] && parts[4]) {
+      const [branch, path] = [decodeURIComponent(parts[4]), parts[5] ? decodeURIComponent(parts[5]) : ""];
+      if (!/^[A-Za-z0-9._\/-]+$/.test(branch) || !/^[A-Za-z0-9._\/-]*$/.test(path)) return json(res, 400, { message: "not a branch or path" });
+      try {
+        return json(res, 200, path
+          ? { text: run(gitDir(parts[2], parts[3]), ["show", `refs/heads/${branch}:${path}`]) }
+          : { files: run(gitDir(parts[2], parts[3]), ["ls-tree", "-r", "--name-only", `refs/heads/${branch}`]).trim().split("\n") });
+      } catch {
+        return json(res, 404, { message: "no such file on that branch" });
+      }
     }
     if (parts[1] === "branches" && parts[2] && parts[3]) {
       return json(res, 200, run(gitDir(parts[2], parts[3]), ["for-each-ref", "--format=%(refname) %(subject)", "refs/heads"]).trim().split("\n"));

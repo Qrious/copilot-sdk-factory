@@ -38,6 +38,17 @@ azureDevOps:
       tier:
         default: routine
         critical: ["**/Auth/**", "**/Migrations/**"]
+      # openspec: true                    # this repository's goals are built from an OpenSpec change, whatever openspec.enabled says
+      # Run dotnet format on the C# and Visual Basic files a goal changed, by the
+      # runner, before its commits are delivered. `true` uses the repository's
+      # own .editorconfig and the solution in its root. The .editorconfig can
+      # come from elsewhere: a path in this repository, or (with `repo`) in a
+      # repository alongside it, named by its `path`. It is put in the root
+      # for the run only and never committed.
+      # dotnetFormat:
+      #   project: src/Orders.sln         # left out: the solution or project dotnet format finds in the root
+      #   whitespaceOnly: false           # true: only whitespace, by folder; needs no project and no restore
+      #   editorconfig: { repo: Shared.Style, path: dotnet/.editorconfig }
       # review: false                     # this repository's changes are not reviewed by a separate session, whatever review.enabled says
       # Optional, for a product that runs through an Aspire AppHost in another repository:
       # baseBranch: linux-support         # where sessions start; PRs still go to defaultBranch
@@ -81,6 +92,17 @@ plan:
   maxRounds: 2                  # checks per task before it is built as it stands
   minutes: 10                   # the longest one check may take
   # model: gpt-5-mini           # the planner's model; left out, the task's own
+
+# The OpenSpec flow. Goals of the listed tiers are built from an OpenSpec
+# change: a plan session drafts the proposal, the spec deltas and the tasks,
+# the runner writes them into the branch, sessions work through the tasks, and
+# a branch without the change gets no pull request. Off when left out.
+# openspec:
+#   enabled: true                 # a repository can say otherwise with openspec: true or false
+#   tiers: [routine, critical]    # exploration goals are built without a change
+#   approve: [critical]           # these tiers' proposals wait until you accept them
+#   tasksPerSession: 3            # the most tasks one session takes; 0 for all in one session
+#   maxSessions: 5                # how often the factory goes on by itself with open tasks
 
 # The most one goal may use over all its sessions, reviews and the factory's
 # own sessions included. Checked before each session starts; a goal at a limit

@@ -4,7 +4,7 @@ import { lookup } from "node:dns/promises";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { dirname } from "node:path";
-import type { Assignment, Verdict } from "@cf/shared";
+import { changeFolder, type Assignment, type Verdict } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { questions } from "./question.ts";
 import { git } from "./git.ts";
@@ -37,6 +37,13 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     await git(workspace, ["commit", "-m", `Answer the review: add the missing test (${first?.id ?? "review"})`]);
     const answers = [...(first ? [{ id: first.id, kind: "fixed", reason: "" }] : []), ...rest.map((f) => ({ id: f.id, kind: "disagree", reason: "scripted test agent: not part of this task" }))];
     return { summary: `Scripted test agent: added tests/factory-e2e.test.md for the review.\n\n\`\`\`json\n${JSON.stringify({ answers })}\n\`\`\``, timedOut: false };
+  }
+
+  // The factory going on with an OpenSpec change: the next open tasks are done and ticked.
+  if (assignment.followUp && assignment.openspec && /^This is the factory/.test(assignment.followUp.message)) {
+    const ticked = await tickTasks(assignment, workspace, "Go on with the change");
+    broker.event("assistant.message", `Going on with the OpenSpec change: ${ticked.join("; ") || "nothing was open"}`);
+    return { summary: `Scripted test agent: did ${ticked.length} more task${ticked.length === 1 ? "" : "s"} of the change.`, timedOut: false };
   }
 
   // A follow-up that says "ask me" parks a question first and works the answer in, as a real session would between two turns.
@@ -173,6 +180,18 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
   broker.event("tool.execution_start", `bash {"command":"git log --oneline -1"}`, output.start("e2e-shell", "bash", { command: "git log --oneline -1" }));
   output.chunk("e2e-shell", `${(await git(workspace, ["log", "--oneline", "-1"])).stdout}token=${process.env.SESSION_TOKEN ?? ""}\n`);
   for (const out of [...output.flush(), ...output.complete("e2e-shell", { success: true, exitCode: 0 })]) broker.event(out.type, out.text, out.data);
+  // A goal built from an OpenSpec change: the runner put the change on the branch; the first tasks are ticked.
+  if (assignment.openspec) {
+    const ticked = await tickTasks(assignment, workspace, "Do the first tasks of the change");
+    broker.event("assistant.message", `Working from the OpenSpec change ${assignment.openspec.changeId}: ${ticked.join("; ")}`);
+  }
+  // A file that is not formatted the way the configured .editorconfig says, for the runner's dotnet format to put right.
+  if (assignment.dotnetFormat) {
+    mkdirSync(`${workspace}/src`, { recursive: true });
+    writeFileSync(`${workspace}/src/FactoryE2e.cs`, "namespace Orders;\npublic class FactoryE2e {\n        public int   Size( )  {\n                return 1;\n        }\n}\n");
+    await git(workspace, ["add", "src/FactoryE2e.cs"]);
+    await git(workspace, ["commit", "-m", "Add a class, badly formatted on purpose"]);
+  }
   broker.event("assistant.message", "I wrote FACTORY_E2E.md and checked the fence from inside the pod. Reply if you want something added.");
 
   return { summary: `Scripted test agent: wrote FACTORY_E2E.md and probed the fence. ${base(assignment, workspace)}`, timedOut: false };
@@ -189,6 +208,25 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
  * or report a result, then answers: a task whose text says "vague" gets a
  * question until a person has answered, anything else a plan.
  */
+/** Ticks the next open tasks of the change (as many as one session takes) and commits that, as a session would with the work. */
+async function tickTasks(assignment: Assignment, workspace: string, message: string): Promise<string[]> {
+  const spec = assignment.openspec!;
+  const file = `${workspace}/${changeFolder(spec.changeId)}/tasks.md`;
+  const most = spec.tasksPerSession > 0 ? spec.tasksPerSession : Number.MAX_SAFE_INTEGER;
+  const ticked: string[] = [];
+  const text = readFileSync(file, "utf8").split("\n").map((line) => {
+    const open = /^- \[ \] (.*)$/.exec(line);
+    if (!open || ticked.length >= most) return line;
+    ticked.push(open[1]!);
+    return `- [x] ${open[1]}`;
+  }).join("\n");
+  if (ticked.length === 0) return ticked;
+  writeFileSync(file, text);
+  await git(workspace, ["add", "--", file]);
+  await git(workspace, ["commit", "-m", `${message}: ${ticked.length} task${ticked.length === 1 ? "" : "s"}`]);
+  return ticked;
+}
+
 export function scriptedPlanner(assignment: Assignment, workspace: string, broker: Broker): (prompt: string) => Promise<string> {
   return async (prompt) => {
     broker.event("assistant.message", "Scripted test planner: no model is called in this session.");
@@ -212,9 +250,19 @@ export function scriptedPlanner(assignment: Assignment, workspace: string, broke
       }
     }
     const answered = assignment.plan!.history.some((turn) => turn.role === "person");
+    // What the planner drafts when the goal is built from an OpenSpec change: two tasks and one requirement.
+    const proposal = assignment.plan!.openspec ? {
+      proposal: {
+        why: "The end-to-end test needs a change that goes through the OpenSpec flow from proposal to pull request.",
+        changes: ["Add FACTORY_E2E.md with what the task says", "Add a class for the formatter to put right"],
+        noSpecChange: false,
+        specs: [{ capability: "factory-e2e", requirements: [{ change: "added", name: "End-to-end note", text: "The repository SHALL hold a note that says what the end-to-end task asked for.", scenarios: [{ name: "After the task", when: "the task has been built", then: "FACTORY_E2E.md holds the task's text" }] }] }],
+      },
+    } : {};
+    if (assignment.plan!.openspec && !prompt.includes("# The OpenSpec change")) throw new Error("the planner was not told to draft an OpenSpec change");
     const answer = /vague/i.test(assignment.description) && !answered
       ? { ready: false, summary: "The task does not say which page size to use.", steps: [], files: [], questions: ["Which page size should the list use?"] }
-      : { ready: true, summary: `Add the note the task asks for${answered ? ", with the page size the person gave" : ""}.`, steps: ["Write FACTORY_E2E.md with what the task says", "Commit it"], files: ["FACTORY_E2E.md"], questions: [] };
+      : { ready: true, summary: `Add the note the task asks for${answered ? ", with the page size the person gave" : ""}.`, steps: ["Write FACTORY_E2E.md with what the task says", "Commit it"], files: ["FACTORY_E2E.md"], questions: [], ...proposal };
     return `Here is my answer.\n\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``;
   };
 }

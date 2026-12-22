@@ -1,5 +1,6 @@
 // Types shared by the API, the broker, the runner and the web app.
 import type { GoalFeedback } from "./feedback.ts";
+import type { GoalOpenSpec, SessionOpenSpec } from "./openspec.ts";
 import type { Plan } from "./plan.ts";
 import type { Question } from "./question.ts";
 import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
@@ -58,6 +59,8 @@ export interface Goal {
   waitingFor?: WaitingFor;
   /** Which moments were already written on the goal's work item (write-back), so that each is written once. */
   wroteBack?: string[];
+  /** Set when the goal is built from an OpenSpec change: which one, and how far its tasks are. */
+  openspec?: GoalOpenSpec;
   /** Set once the goal's budget was reached: how many more budgets a person allowed, and why it was held last. */
   budget?: { extra: number; reason?: string };
   /** What the agent asked a person in the middle of its work, until it is answered and the session has ended. */
@@ -152,9 +155,13 @@ export interface Assignment {
   /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
   questions?: { max: number; waitMinutes: number };
   /** Set when this session is the readiness check: it reads the task and the code and reports a plan or questions; it changes nothing. */
-  plan?: { round: number; history: ChatTurn[] };
+  plan?: { round: number; history: ChatTurn[]; openspec?: boolean };
   /** Set when a plan was accepted: what the session builds, in the planner's words, and what a person answered on the way. */
   planned?: { text: string; history: ChatTurn[] };
+  /** Set when the goal is built from an OpenSpec change. */
+  openspec?: SessionOpenSpec;
+  /** Set when `dotnet format` runs on what the session changed. */
+  dotnetFormat?: DotnetFormat;
   /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
   review?: ReviewAssignment;
 }
@@ -201,6 +208,21 @@ export interface SessionResult {
   answers?: Array<{ id: string } & Omit<FindingAnswer, "round">>;
 }
 
+/** How `dotnet format` runs on what a session changed (repos[].dotnetFormat). */
+export interface DotnetFormat {
+  /**
+   * The .editorconfig to format by, when it is not the one in the
+   * repository's root: a path in the repository itself, or, with `repo`, in
+   * a repository alongside (its `path`). It is put in the root for the run
+   * and taken away again; it is never committed.
+   */
+  editorconfig?: { repo?: string; path: string };
+  /** The solution or project to format, from the repository's root. Absent: the one `dotnet format` finds there. */
+  project?: string;
+  /** Only whitespace (`dotnet format whitespace --folder`): needs no project and no restore. */
+  whitespaceOnly: boolean;
+}
+
 /** What the API tells the broker about a goal when a session asks for its assignment. */
 export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
   followUp?: FollowUp;
@@ -213,6 +235,8 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" 
   plan?: Assignment["plan"];
   /** The accepted plan, for the session that builds it. */
   planned?: Assignment["planned"];
+  /** The goal's OpenSpec change, for a session that builds it. */
+  openspec?: SessionOpenSpec;
   /** This session is the reviewer: the round, the open findings and the author's summary. */
   review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary">;
 };

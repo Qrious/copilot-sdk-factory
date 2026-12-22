@@ -347,4 +347,35 @@ assert.equal((await call<{ goals: Goal[] }>(API, "/api/goals")).goals.filter((g)
 await call(API, `/api/goals/${taken.id}/stop`, {}).catch(() => undefined);
 console.log(`work item 104: ${item104.state}, ${item104.history.length} comments; work item 102 taken in as "${taken.title}"`);
 
+step("A goal built from an OpenSpec change: the planner drafts it, sessions take one task each, and dotnet format runs by the shared .editorconfig");
+// The review queue holds one pull request; make room first.
+await call(ADO, `/_e2e/prs/${builtP.prId}/complete`, {});
+await waitForStatus(p.id, "merged", 60);
+const s = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Spec e2e task", description: "End-to-end test task: built from an OpenSpec change.", repoId: "orders-spec", tier: "routine" })).goal;
+assert.equal(s.stage, "design", "a goal of a tier that needs a change starts with the session that drafts it, without plan being on");
+const builtS = await waitFor("the change's tasks to be done", async () => {
+  const current = (await goal(s.id)).goal;
+  if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
+  return current.status === "pr_open" && current.openspec?.tasks?.done === 2 ? current : undefined;
+}, 240);
+assert.equal(builtS.plan?.state, "accepted", "a routine proposal is built without waiting for a person");
+assert.deepEqual(builtS.openspec, { changeId: `${s.id}-spec-e2e-task`, tasks: { done: 2, total: 2 }, sessions: 1, running: false });
+assert.equal(builtS.sessions, 3, "a plan session, and one session per task");
+const specEvents = (await goal(s.id)).events;
+assert.deepEqual(specEvents.filter((e) => /^openspec\./.test(e.type)).map((e) => e.type), ["openspec.continue", "openspec.done"]);
+assert.ok(specEvents.some((e) => e.type === "runner.openspec" && /Wrote the OpenSpec change .* \(4 files\)/.test(e.text)), "the runner wrote the change");
+const validated = specEvents.filter((e) => e.type === "runner.openspec" && /openspec validate .* --strict passes/.test(e.text));
+assert.equal(validated.length, 2, "the OpenSpec CLI in the session image checked the change in both sessions");
+const folder = `openspec/changes/${builtS.openspec!.changeId}`;
+const file = async (path: string) => (await call<{ text: string }>(ADO, `/_e2e/file/Source/orders-api/${encodeURIComponent(s.branch)}/${encodeURIComponent(path)}`)).text;
+assert.match(await file(`${folder}/proposal.md`), /## Why[\s\S]*## What Changes/);
+assert.match(await file(`${folder}/specs/factory-e2e/spec.md`), /## ADDED Requirements[\s\S]*### Requirement: End-to-end note[\s\S]*#### Scenario: After the task/);
+assert.match(await file(`${folder}/tasks.md`), /- \[x\] 1\.1 [\s\S]*- \[x\] 1\.2 /, "both tasks are ticked on the branch");
+// dotnet format ran on the goal's file by the shared .editorconfig (two spaces), which is not part of the change.
+assert.ok(specEvents.some((e) => e.type === "runner.format" && /dotnet format changed 1 of the 1 files/.test(e.text)), specEvents.filter((e) => e.type === "runner.format").map((e) => e.text).join(" | "));
+assert.equal(await file("src/FactoryE2e.cs"), "namespace Orders;\n\npublic class FactoryE2e\n{\n  public int Size()\n  {\n    return 1;\n  }\n}\n");
+const specFiles = (await call<{ files: string[] }>(ADO, `/_e2e/file/Source/orders-api/${encodeURIComponent(s.branch)}`)).files;
+assert.ok(!specFiles.includes(".editorconfig"), "the shared .editorconfig was not committed");
+console.log(`OpenSpec change ${builtS.openspec!.changeId}: 2 tasks in 2 sessions, validated, formatted -> ${builtS.prUrl}`);
+
 console.log("\nAll end-to-end checks passed.");

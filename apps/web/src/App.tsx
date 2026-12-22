@@ -332,6 +332,7 @@ export function App() {
                     <span className="chips">
                       <span className="chip">{goal.repoId}</span>
                       <span className="chip">{goal.tier}</span>
+                      {goal.openspec && <span className="chip" title={`Built from the OpenSpec change ${goal.openspec.changeId}`}>OpenSpec{goal.openspec.tasks ? ` ${goal.openspec.tasks.done}/${goal.openspec.tasks.total}` : ""}</span>}
                       {info && <ModelChip model={goal.model ?? info.models.default} />}
                     </span>
                   </button>

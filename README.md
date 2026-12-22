@@ -264,6 +264,13 @@ wrong value stops the services at start with a message that names the key.
 | `review.significantFiles` | `15` | And so does a change of more files than this |
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `true` | Post each round's outcome on the pull request as a comment |
+| `openspec.enabled` | `false` | Whether goals are built from an OpenSpec change (see OpenSpec, by tier) |
+| `repos[].openspec` | `openspec.enabled` | The same, for one repository |
+| `openspec.tiers` | `[routine, critical]` | The tiers whose goals need a change |
+| `openspec.approve` | `[critical]` | The tiers whose proposal waits until you accept it |
+| `openspec.tasksPerSession` | `0` | The most tasks one session takes; `0` for all of them |
+| `openspec.maxSessions` | `5` | How often the factory goes on by itself while tasks are open |
+| `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
 | `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
@@ -424,6 +431,70 @@ for it and takes a plan from it, never a result or a review; it gets no skills
 and no MCP servers. Its answer is read and decided on by the API, not in the
 pod. It is the factory's own session and uses none of your follow-ups, and an
 answer to its questions does not either.
+
+### OpenSpec, by tier
+
+With `openspec.enabled: true` (or `openspec: true` on a repository), a goal
+whose tier is in `openspec.tiers` is built from an
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) change. By default that is
+`routine` and `critical`; an `exploration` goal is built as before.
+
+1. **The planner drafts the change.** The goal starts with the read-only plan
+   session, whether or not `plan.enabled` is on. Besides the questions it may
+   ask, it answers with a proposal (why, what changes), spec deltas
+   (requirements that say SHALL or MUST, each with a scenario) and the tasks.
+   The API checks that shape; a proposal that does not hold is not built, and
+   the goal waits for you with the reason.
+2. **You accept it, for the tiers in `openspec.approve`** (by default
+   `critical`). The Inbox shows the reason, the requirements with their
+   scenarios and the tasks. Other tiers are built once the planner calls the
+   task clear.
+3. **The runner writes the change into the branch**, under
+   `openspec/changes/<work item or goal>-<title>/`: `proposal.md`, `tasks.md`
+   with a box per task, a delta per capability and `.openspec.yaml`. The agent
+   does not author its own proposal; it may correct the delta where the code
+   turns out different, and says so.
+4. **Sessions take the tasks in order**, at most `openspec.tasksPerSession`
+   each, and tick what is done. After a session the broker reads `tasks.md`
+   from the pushed branch itself. While boxes are open and the last session
+   ticked at least one, the factory starts the next session by itself, up to
+   `openspec.maxSessions` times. The draft pull request is open from the first
+   push, and the AI review waits until every task is ticked.
+5. **Two checks before a pull request.** The runner runs
+   `openspec validate <change> --strict` (the CLI is in the session image) and
+   gives the agent two turns to fix what it reports; a change that still fails
+   is pushed to the branch but reported as failed. And the broker opens no pull
+   request for such a goal unless `proposal.md` and a `tasks.md` with tasks are
+   on the branch, from its own fetch.
+
+What it does not do: it does not run `openspec init`, so the repository has no
+OpenSpec skills or `openspec/config.yaml` unless you added them, and it does
+not archive the change. The main specs in `openspec/specs/` stay a person's to
+change (the agent is refused there), so after a merge you run
+`openspec archive <change>` yourself. A change with no change in behaviour is
+written with `skip_specs: true`, on the planner's word.
+
+### dotnet format
+
+With `dotnetFormat` on a repository, the runner runs `dotnet format` when the
+agent is done, on the C# and Visual Basic files the goal changed and on no
+others, and commits what that changed as its own commit. Formatting is then
+not something a model spends turns on or a review finds.
+
+- `dotnetFormat: true` uses the repository's own `.editorconfig` and the
+  solution or project in its root; `project` names another.
+- `editorconfig.path` takes the `.editorconfig` from another place in the
+  repository. With `editorconfig.repo` it comes from a repository alongside
+  (its `path` under `alongside`), for a code style kept in one shared
+  repository. The file is put in the repository's root for the run and taken
+  away again, so it is never committed, and a root `.editorconfig` of the
+  repository's own is put back.
+- `whitespaceOnly: true` runs `dotnet format whitespace` by folder, which
+  needs no project and no package restore. Without it the style and analyzer
+  rules run too, which needs the project to restore through the feed proxy.
+
+A run that fails (no project found, a failed restore) changes nothing: the
+session's work is delivered as it was and the conversation says why.
 
 ### A budget per goal
 
@@ -635,6 +706,16 @@ with the scripted agent, which asks through the same runner code and gets its
 answer while the session waits. Not seen with a real model: whether it ends a
 turn with the question block as told, and how often it asks. The parked path
 (no answer in time) is covered by unit tests only.
+
+The OpenSpec flow and dotnet format are covered by unit tests and by the
+end-to-end test with a scripted planner and agent: the change was written,
+passed `openspec validate --strict` in the session image, was built in two
+sessions of one task each, and a badly formatted class came out formatted by
+an `.editorconfig` from the repository alongside, which was not committed.
+Not known: how good a proposal a real model drafts, whether it ticks tasks
+honestly, and how the flow sits next to OpenSpec's own skills in a repository
+that has them. dotnet format ran there with `whitespaceOnly`; the run with a
+project and a restore through the feed proxy has not been tried.
 
 Intake by tag and write-back are covered by unit tests and by the end-to-end
 test against the fake Azure DevOps: a tagged ticket became a goal once, and a

@@ -72,6 +72,8 @@ export interface VerifiedChange {
   checks?: Array<{ class: string; text: string }>;
   /** Why it could not be found out. */
   problem?: string;
+  /** When asked about an OpenSpec change: whether its proposal is on the branch, and its tasks. */
+  openspec?: { proposal: boolean; tasks: { done: number; total: number; open: string[] } };
 }
 
 /** What the runner established about the change before a reviewer started. */

@@ -71,3 +71,17 @@ test("a branch that is not there, or a name that is not a branch name, is an err
   await assert.rejects(changeFromGit(access, "main", "factory/nope"), /git fetch failed/);
   await assert.rejects(changeFromGit(access, "main", "--upload-pack=x"), /not a branch name the broker fetches/);
 });
+
+test("the broker reads the goal's OpenSpec change from the branch: whether the proposal is there, and which tasks are ticked", async () => {
+  git("checkout", "--quiet", "factory/g1-change");
+  write("openspec/changes/g1-export/proposal.md", "## Why\n\nBecause.\n");
+  write("openspec/changes/g1-export/tasks.md", "## 1. Tasks\n\n- [x] 1.1 Add the writer\n- [ ] 1.2 Add the endpoint\n");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "the change's files");
+  git("checkout", "--quiet", "main");
+  const found = await changeFromGit(access, "main", "factory/g1-change", [], "g1-export");
+  assert.deepEqual(found.openspec, { proposal: true, tasks: { done: 1, total: 2, open: ["1.2 Add the endpoint"] } });
+  assert.deepEqual((await changeFromGit(access, "main", "factory/g1-change", [], "g1-other")).openspec, { proposal: false, tasks: { done: 0, total: 0, open: [] } }, "another change's files do not count");
+  assert.equal((await changeFromGit(access, "main", "factory/g1-change")).openspec, undefined, "not looked up unless asked");
+  await assert.rejects(changeFromGit(access, "main", "factory/g1-change", [], "../../etc"), /not a change name/);
+});

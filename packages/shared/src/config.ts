@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { DEFAULT_BRANCH_NAME, branchPatternProblem } from "./branchName.ts";
-import { TIERS, type RepoCommands, type Tier } from "./types.ts";
+import { TIERS, type DotnetFormat, type RepoCommands, type Tier } from "./types.ts";
 
 export interface RepoConfig {
   id: string;
@@ -33,7 +33,12 @@ export interface RepoConfig {
   review?: boolean;
   /** Whether a readiness check runs before this repository's tasks are built; absent: plan.enabled. */
   plan?: boolean;
+  /** Whether this repository's goals are built from an OpenSpec change, for the tiers that ask for one; absent: openspec.enabled. */
+  openspec?: boolean;
+  /** Run `dotnet format` on the files a session changed, before its commits are delivered. */
+  dotnetFormat?: DotnetFormat;
 }
+
 
 /**
  * A repository alongside comes from Azure DevOps (`project` and `repository`)
@@ -152,6 +157,23 @@ export interface FactoryConfig {
     /** Whether each round's outcome is posted as a comment on the pull request. */
     comment: boolean;
   };
+  /**
+   * The OpenSpec flow: goals of the listed tiers are built from an OpenSpec
+   * change (proposal, tasks, spec deltas) that a plan session drafts, and a
+   * change without one gets no pull request.
+   */
+  openspec: {
+    /** Whether it is on, for repositories that do not say themselves (repos[].openspec). */
+    enabled: boolean;
+    /** The tiers whose goals need a change. */
+    tiers: Tier[];
+    /** The tiers whose proposal a person accepts before anything is built; the others are built once the planner calls the task clear. */
+    approve: Tier[];
+    /** The most tasks one session takes; 0 for all of them in one session. */
+    tasksPerSession: number;
+    /** The most sessions the factory starts by itself to go on with open tasks. */
+    maxSessions: number;
+  };
   /** The readiness check before building: a session that only reads says whether the task is clear, and how it would be done. */
   plan: {
     /** Whether tasks are checked first, for repositories that do not say themselves (repos[].plan). */
@@ -263,6 +285,7 @@ export function parseConfig(text: string): FactoryConfig {
     const tier = repo.tier === undefined ? {} : obj(repo.tier, `${where}.tier`);
     const defaultTier = (tier.default ?? "routine") as Tier;
     if (!TIERS.includes(defaultTier)) throw new ConfigError(`${where}.tier.default must be one of ${TIERS.join(", ")}`);
+    const workspace = workspaceSettings(repo, where);
     return {
       id,
       project: str(repo.project, `${where}.project`),
@@ -275,9 +298,11 @@ export function parseConfig(text: string): FactoryConfig {
         lint: optStr(commands.lint, `${where}.commands.lint`),
       },
       tier: { default: defaultTier, critical: Array.isArray(tier.critical) ? tier.critical.map(String) : [] },
-      ...workspaceSettings(repo, where),
+      ...workspace,
       ...(repo.review === undefined || repo.review === null ? {} : { review: flag(repo.review, `${where}.review`) }),
       ...(repo.plan === undefined || repo.plan === null ? {} : { plan: flag(repo.plan, `${where}.plan`) }),
+      ...(repo.openspec === undefined || repo.openspec === null ? {} : { openspec: flag(repo.openspec, `${where}.openspec`) }),
+      ...dotnetFormat(repo.dotnetFormat, `${where}.dotnetFormat`, workspace),
     };
   });
 
@@ -389,6 +414,7 @@ export function parseConfig(text: string): FactoryConfig {
       ...(reviewModel ? { model: reviewModel } : {}),
       comment: review.comment === undefined ? true : flag(review.comment, "review.comment"),
     },
+    openspec: openspecSettings(root.openspec),
     plan: {
       enabled: plan.enabled === undefined ? false : flag(plan.enabled, "plan.enabled"),
       gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}),
@@ -407,6 +433,50 @@ const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const QUANTITY = /^\d+(\.\d+)?(Ki|Mi|Gi|m)?$/;
 
 /** The workspace layout and run settings of one repository. */
+function openspecSettings(value: unknown): FactoryConfig["openspec"] {
+  const raw = value === undefined || value === null ? {} : obj(value, "openspec");
+  const tiers = (key: "tiers" | "approve", fallback: Tier[]): Tier[] => {
+    if (raw[key] === undefined || raw[key] === null) return fallback;
+    const list = raw[key];
+    if (!Array.isArray(list) || list.some((t) => !(TIERS as readonly unknown[]).includes(t))) throw new ConfigError(`openspec.${key} must be a list of tiers (${TIERS.join(", ")})`);
+    return [...new Set(list as Tier[])];
+  };
+  const tasksPerSession = Number(raw.tasksPerSession ?? 0);
+  if (!Number.isInteger(tasksPerSession) || tasksPerSession < 0 || tasksPerSession > 50) throw new ConfigError("openspec.tasksPerSession must be a whole number from 0 (all tasks in one session) to 50");
+  const maxSessions = Number(raw.maxSessions ?? 5);
+  if (!Number.isInteger(maxSessions) || maxSessions < 0 || maxSessions > 30) throw new ConfigError("openspec.maxSessions must be a whole number from 0 to 30");
+  return {
+    enabled: raw.enabled === undefined ? false : flag(raw.enabled, "openspec.enabled"),
+    tiers: tiers("tiers", ["routine", "critical"]), approve: tiers("approve", ["critical"]), tasksPerSession, maxSessions,
+  };
+}
+
+const INSIDE = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[A-Za-z0-9._\/ -]{1,200}$/;
+
+/** `dotnetFormat: true`, or its settings. The .editorconfig may come from a repository alongside, named by its path. */
+function dotnetFormat(value: unknown, where: string, workspace: Pick<RepoConfig, "alongside">): { dotnetFormat?: DotnetFormat } {
+  if (value === undefined || value === null || value === false) return {};
+  if (value === true) return { dotnetFormat: { whitespaceOnly: false } };
+  const raw = obj(value, where);
+  let editorconfig: DotnetFormat["editorconfig"];
+  if (raw.editorconfig !== undefined && raw.editorconfig !== null) {
+    const ec = obj(raw.editorconfig, `${where}.editorconfig`);
+    const repo = optStr(ec.repo, `${where}.editorconfig.repo`);
+    if (repo !== undefined && !workspace.alongside.some((a) => a.path === repo)) {
+      throw new ConfigError(`${where}.editorconfig.repo must be the path of a repository alongside this one (${workspace.alongside.map((a) => a.path).join(", ") || "there is none: add it under alongside"})`);
+    }
+    const path = optStr(ec.path, `${where}.editorconfig.path`) ?? ".editorconfig";
+    if (!INSIDE.test(path)) throw new ConfigError(`${where}.editorconfig.path must be a path inside the repository, without ".."`);
+    if (repo === undefined && path === ".editorconfig") throw new ConfigError(`${where}.editorconfig names the repository's own .editorconfig in its root, which is used anyway: leave it out`);
+    editorconfig = { ...(repo ? { repo } : {}), path };
+  }
+  const project = optStr(raw.project, `${where}.project`);
+  if (project !== undefined && !INSIDE.test(project)) throw new ConfigError(`${where}.project must be a path inside the repository, without ".."`);
+  const whitespaceOnly = raw.whitespaceOnly === undefined ? false : flag(raw.whitespaceOnly, `${where}.whitespaceOnly`);
+  if (whitespaceOnly && project) throw new ConfigError(`${where} has both project and whitespaceOnly: whitespace formatting takes no project`);
+  return { dotnetFormat: { ...(editorconfig ? { editorconfig } : {}), ...(project ? { project } : {}), whitespaceOnly } };
+}
+
 function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<RepoConfig, "path" | "alongside" | "run" | "session"> {
   const path = optStr(repo.path, `${where}.path`) ?? "repo";
   if (!FOLDER.test(path)) throw new ConfigError(`${where}.path must be one folder name (letters, digits, dot, dash, underscore)`);
@@ -475,6 +545,11 @@ export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/fa
 /** Whether a repository's changes are reviewed by a separate session: its own setting, otherwise review.enabled. */
 export function reviewOn(config: FactoryConfig, repo: Pick<RepoConfig, "review"> | undefined): boolean {
   return repo?.review ?? config.review.enabled;
+}
+
+/** Whether a goal of this tier, in this repository, is built from an OpenSpec change. */
+export function openspecFor(config: FactoryConfig, repo: Pick<RepoConfig, "openspec"> | undefined, tier: Tier): boolean {
+  return (repo?.openspec ?? config.openspec.enabled) && config.openspec.tiers.includes(tier);
 }
 
 export function planOn(config: FactoryConfig, repo: Pick<RepoConfig, "plan"> | undefined): boolean {

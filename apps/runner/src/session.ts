@@ -1,4 +1,5 @@
 import { budgetFrom } from "@cf/shared/usage";
+import { openspecSection } from "./openspec.ts";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
@@ -125,6 +126,7 @@ export function prompt(assignment: Assignment): string {
       for (const turn of assignment.planned.history) lines.push("", turn.role === "person" ? "The person wrote:" : "The planner said:", "", quote(turn.text));
     }
   }
+  if (assignment.openspec) lines.push(...openspecSection(assignment));
   if (assignment.followUp) {
     lines.push("", "# Earlier on this task", "");
     lines.push(assignment.followUp.branchExists

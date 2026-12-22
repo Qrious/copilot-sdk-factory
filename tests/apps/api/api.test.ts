@@ -1112,3 +1112,136 @@ test("write-back: the work item follows its goal, each moment once, and a failed
   assert.equal(written.length, 2);
   assert.equal((await store.getGoal(adhoc.id))!.wroteBack, undefined);
 });
+
+const withOpenSpec = (extra = "") => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5, maxFollowUps: 0 }
+openspec: { enabled: true, tasksPerSession: 1, maxSessions: 2${extra} }
+`);
+const specProposal = {
+  why: "Sales managers cannot get the orders they see into a spreadsheet.", changes: ["Add a CSV download"],
+  specs: [{ capability: "order-export", requirements: [{ change: "added", name: "CSV download", text: "The system SHALL offer the list as CSV.", scenarios: [{ name: "Filtered", when: "a filter is on", then: "the file holds the filtered rows" }] }] }],
+};
+const pushedWith = (done: number, total: number, open: string[]) => ({ outcome: "pushed", summary: "Did a task", prUrl: "https://dev.azure.com/pr/1", prId: 1, openspec: { done, total, open } });
+
+test("openspec: a goal of a tier that needs a change starts with a plan session, and is built from the proposal it drafts", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withOpenSpec(), store, launcher, "key");
+  const exploring = await factory.createAdhocGoal({ ...task, tier: "exploration" });
+  assert.equal(exploring.stage, "build", "a tier that is not listed is built as before");
+  const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  assert.equal(goal.stage, "design", "without plan.enabled");
+  await factory.tick();
+  assert.equal((await factory.goalForSession(goal.id)).plan?.openspec, true, "the planner is asked for a proposal");
+  await factory.finishPlan(goal.id, planAnswer({ ...clear, proposal: specProposal }));
+  const accepted = (await store.getGoal(goal.id))!;
+  assert.equal(accepted.plan?.state, "accepted", "a routine proposal is not held for a person");
+  assert.equal(accepted.openspec?.changeId, `${goal.id}-add-csv-export`);
+  await factory.tick();
+  const first = await factory.goalForSession(goal.id);
+  assert.equal(first.openspec?.tasksPerSession, 1);
+  assert.deepEqual(Object.keys(first.openspec!.files!).map((path) => path.split("/").slice(3).join("/")).sort(), [".openspec.yaml", "proposal.md", "specs/order-export/spec.md", "tasks.md"]);
+  assert.match(first.openspec!.files![`openspec/changes/${accepted.openspec!.changeId}/tasks.md`]!, /- \[ \] 1\.1 Add the option\n- \[ \] 1\.2 Test it/);
+});
+
+test("openspec: while tasks are open the factory goes on by itself, session after session, and the review waits for the last", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5 }
+review: { enabled: true }
+openspec: { enabled: true, tasksPerSession: 1, maxSessions: 2 }
+`), store, launcher, "key");
+  const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  await factory.tick();
+  await factory.finishPlan(goal.id, planAnswer({ ...clear, steps: ["One", "Two", "Three"], proposal: specProposal }));
+  await factory.tick();
+  await factory.record(goal.id, [{ at: new Date().toISOString(), type: "runner.push", text: "Pushed" }]);
+  const afterOne = await factory.finish(goal.id, pushedWith(1, 3, ["1.2 Two", "1.3 Three"]));
+  assert.equal(afterOne.status, "queued");
+  assert.equal(afterOne.stage, "build", "no review of a change that is a third done");
+  assert.deepEqual(afterOne.openspec, { changeId: afterOne.openspec!.changeId, tasks: { done: 1, total: 3 }, sessions: 1, running: true });
+  assert.match(afterOne.followUp!, /^This is the factory, not a person: 2 of the 3 tasks[\s\S]*- 1\.2 Two\n- 1\.3 Three$/);
+  await factory.tick();
+  const second = await factory.goalForSession(goal.id);
+  assert.equal(second.openspec?.files, undefined, "the change is on the branch by now");
+  assert.equal(second.followUp?.branchExists, true);
+  await factory.finish(goal.id, pushedWith(2, 3, ["1.3 Three"]));
+  await factory.tick();
+  const done = await factory.finish(goal.id, pushedWith(3, 3, []));
+  assert.equal(done.stage, "review");
+  assert.equal(done.review?.state, "queued", "now the review runs");
+  assert.deepEqual(done.openspec?.tasks, { done: 3, total: 3 });
+  assert.equal(done.openspec?.running, false);
+  const stored = (await store.getGoal(goal.id))!;
+  assert.equal(stored.sessions, 4);
+  assert.equal(stored.autoSessions, 3, "the plan session and the two the factory started are its own, not follow-ups");
+  assert.deepEqual((await store.listEvents(goal.id)).filter((e) => e.type.startsWith("openspec.")).map((e) => e.type), ["openspec.continue", "openspec.continue", "openspec.done"]);
+});
+
+test("openspec: the factory stops going on when a session ticks nothing, or at its limit, and says so", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withOpenSpec(), store, new FakeLauncher(), "key");
+  const start = async () => {
+    const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+    await factory.tick();
+    await factory.finishPlan(goal.id, planAnswer({ ...clear, steps: ["One", "Two", "Three", "Four"], proposal: specProposal }));
+    await factory.tick();
+    return goal;
+  };
+  const stalled = await start();
+  await factory.finish(stalled.id, pushedWith(1, 4, ["b", "c", "d"]));
+  await factory.tick();
+  const stuck = await factory.finish(stalled.id, pushedWith(1, 4, ["b", "c", "d"]));
+  assert.equal(stuck.status, "pr_open");
+  assert.equal(stuck.followUp, undefined);
+  assert.ok((await store.listEvents(stalled.id)).some((e) => e.type === "openspec.stalled" && /1 of 4 tasks.*ticked none/.test(e.text)));
+  await factory.remove(stalled.id).catch(() => undefined);
+
+  const limited = await start();
+  await factory.finish(limited.id, pushedWith(1, 4, ["b", "c", "d"]));
+  await factory.tick();
+  await factory.finish(limited.id, pushedWith(2, 4, ["c", "d"]));
+  await factory.tick();
+  const atLimit = await factory.finish(limited.id, pushedWith(3, 4, ["d"]));
+  assert.equal(atLimit.status, "pr_open");
+  assert.ok((await store.listEvents(limited.id)).some((e) => e.type === "openspec.limit" && /gone on by itself 2 times \(openspec.maxSessions\)/.test(e.text)));
+  // A result without the broker's reading of the tasks changes nothing about the change.
+  const plain = await start();
+  assert.equal((await factory.finish(plain.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/3", prId: 3 })).status, "pr_open");
+});
+
+test("openspec: a critical proposal waits for a person; without a usable proposal nothing is built", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withOpenSpec(), store, new FakeLauncher(), "key");
+  const critical = await factory.createAdhocGoal({ ...task, tier: "critical" });
+  await factory.tick();
+  const waiting = await factory.finishPlan(critical.id, planAnswer({ ...clear, proposal: specProposal }));
+  assert.equal(waiting.status, "waiting", "openspec.approve holds it, though plan.gate is auto");
+  assert.equal(waiting.plan?.state, "ready");
+  assert.equal(waiting.openspec, undefined);
+  assert.equal((await factory.acceptPlan(critical.id)).openspec?.sessions, 0);
+
+  const routine = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  await factory.tick();
+  const none = await factory.finishPlan(routine.id, planAnswer(clear));
+  assert.equal(none.status, "waiting", "a plan without a proposal is not built as asked");
+  assert.equal(none.plan?.state, "unclear");
+  assert.match(none.plan!.problem!, /gave no "proposal"/);
+  await assert.rejects(factory.acceptPlan(routine.id), /there is no proposal yet/);
+  // The checks are not used up for a goal that cannot be built without one.
+  for (let round = 0; round < 3; round++) {
+    assert.equal((await factory.reply(routine.id, { text: "Try again please." })).stage, "design");
+    await factory.tick();
+    await factory.finishPlan(routine.id, { problem: "the planner did not finish in 10 minutes" });
+  }
+  assert.equal((await store.getGoal(routine.id))!.status, "waiting");
+});

@@ -39,6 +39,8 @@ most of it building the images (the runner carries the .NET SDK).
 
 15. Write-back and intake: the work item of the goal started from a task has the states `tickets.writeBack` names and a comment for the start, the pull request and the merge. A ticket then gets the intake tag through the fake, and the next fetch makes it a goal in the repository its tag names, once.
 
+16. OpenSpec and dotnet format: a goal in a repository entry with `openspec: true` starts with a plan session without `plan` being on. The scripted planner drafts a proposal with one requirement and two tasks; the runner writes the change, the real OpenSpec CLI in the session image validates it, and two sessions take one task each, the second started by the factory. The first session also commits a badly formatted class, which the runner's `dotnet format whitespace` puts right by an `.editorconfig` from the repository alongside (two spaces), without committing that file.
+
 The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
 A probe also checks that an authority for package signatures (`cf-nuget-signing-ca`) is in the bundle NuGet reads, with the SDKs' public roots and without the TLS authority.

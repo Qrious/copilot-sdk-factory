@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates } from "node:tls";
 import {
-  countLines, coverageFindings, guardFindings, parseNameStatus, unjustifiedDeletions,
+  changeFolder, taskProgress, countLines, coverageFindings, guardFindings, parseNameStatus, unjustifiedDeletions,
   type RepoConfig, type Verdict, type VerifiedChange,
 } from "@cf/shared";
 import { basicAuthHeader, repoGitUrl } from "./ado.ts";
@@ -72,7 +72,7 @@ function git(dir: string, access: GitAccess, args: string[]): Promise<string> {
  * are looked up in the fetched commit, for the findings about named tests
  * that do not exist and deleted tests nobody accounted for.
  */
-export async function changeFromGit(access: GitAccess, defaultBranch: string, branch: string, verdicts: unknown[] = []): Promise<VerifiedChange> {
+export async function changeFromGit(access: GitAccess, defaultBranch: string, branch: string, verdicts: unknown[] = [], openspecChange?: string): Promise<VerifiedChange> {
   if (!BRANCH.test(branch) || !BRANCH.test(defaultBranch)) throw new Error(`"${branch}" is not a branch name the broker fetches`);
   const dir = mkdtempSync(join(tmpdir(), "factory-change-"));
   try {
@@ -109,13 +109,22 @@ export async function changeFromGit(access: GitAccess, defaultBranch: string, br
         // A verdict in no usable shape: the API finds that out itself and holds the review.
       }
     }
-    return { head, files, lines, guards, checks };
+    // The goal's OpenSpec change as it is on the branch: whether the proposal is there, and which tasks are ticked.
+    let openspec: VerifiedChange["openspec"];
+    if (openspecChange !== undefined) {
+      if (!/^[a-z0-9][a-z0-9-]{0,80}$/.test(openspecChange)) throw new Error(`"${openspecChange}" is not a change name the broker looks up`);
+      const folder = changeFolder(openspecChange);
+      const there = new Set((await git(dir, access, ["ls-tree", "-r", "--name-only", "-z", head, "--", `${folder}/`])).split("\0"));
+      const tasks = there.has(`${folder}/tasks.md`) ? taskProgress(await git(dir, access, ["show", `${head}:${folder}/tasks.md`])) : { done: 0, total: 0, open: [] };
+      openspec = { proposal: there.has(`${folder}/proposal.md`), tasks: { ...tasks, open: tasks.open.slice(0, 50) } };
+    }
+    return { head, files, lines, guards, checks, ...(openspec ? { openspec } : {}) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 /** The same, for a repository in Azure DevOps. */
-export function getChange(organization: string, repo: RepoConfig, pat: string, branch: string, verdicts: unknown[] = []): Promise<VerifiedChange> {
-  return changeFromGit(adoAccess(organization, repo, pat), repo.defaultBranch, branch, verdicts);
+export function getChange(organization: string, repo: RepoConfig, pat: string, branch: string, verdicts: unknown[] = [], openspecChange?: string): Promise<VerifiedChange> {
+  return changeFromGit(adoAccess(organization, repo, pat), repo.defaultBranch, branch, verdicts, openspecChange);
 }
