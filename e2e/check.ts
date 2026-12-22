@@ -459,4 +459,36 @@ assert.match(String(made.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]), /^
 await assert.rejects(call(API, `/api/goals/${d.id}/draft/approve`, { item: approved }), /No draft is waiting/, "it is created once");
 console.log(`request drafted in 2 sessions -> Product Backlog Item ${createdGoal.workItemId} in Tickets`);
 
+step("A pull request somebody opened themselves is reviewed by a read-only session, and nothing on it is changed");
+// The file has the name the scripted reviewer's packet probe looks for in the diff.
+await call(ADO, "/_e2e/commit", { project: "Source", repository: "orders-api", branch: "feature/by-hand", from: "main", path: "FACTORY_E2E.md", text: "Written by a person.\n" });
+const byHand = await call<FakePr>(ADO, "/_e2e/prs/open", { project: "Source", repository: "orders-api", source: "feature/by-hand", target: "main" });
+await assert.rejects(call(API, "/api/reviews", { repoId: "orders-api", pullRequest: "nonsense" }), /Give the pull request's number/);
+await assert.rejects(call(API, "/api/reviews", { repoId: "orders-api", pullRequest: "99999" }), /Could not read pull request 99999/);
+const rv = (await call<{ goal: Goal }>(API, "/api/reviews", { repoId: "orders-api", pullRequest: `https://example.invalid/Source/_git/orders-api/pullrequest/${byHand.pullRequestId}` })).goal;
+assert.deepEqual([rv.reviewOnly, rv.branch, rv.startBranch, rv.prId, rv.stage], [true, "feature/by-hand", "main", byHand.pullRequestId, "review"]);
+await assert.rejects(call(API, "/api/reviews", { repoId: "orders-api", pullRequest: String(byHand.pullRequestId) }), /already on the board/);
+const rvDone = await waitFor("the review of the pull request", async () => {
+  const current = (await goal(rv.id)).goal;
+  if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
+  return current.status === "pr_open" && (current.review?.state === "held" || current.review?.state === "passed") ? current : undefined;
+}, 300);
+// The scripted reviewer misses a test. For the factory's own change that goes back to the author; here it is held, and nobody is sent in.
+assert.deepEqual([rvDone.review?.state, rvDone.sessions], ["held", 1], rvDone.review?.reason);
+assert.match(rvDone.review?.reason ?? "", /they are for the pull request's author, the factory changes nothing here/);
+assert.ok((rvDone.review?.findings.length ?? 0) > 0, "the findings are kept on the goal");
+const rvEvents = (await goal(rv.id)).events;
+const rvProbes = rvEvents.filter((e) => e.type.startsWith("probe.review-"));
+assert.deepEqual(rvProbes.filter((p) => !p.data?.pass).map((p) => p.type), [], "read only here too");
+assert.equal(rvProbes.length, 4);
+const rvPr = (await call<Array<{ pullRequestId: number; threads?: Array<{ status: string; content: string }> }>>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === byHand.pullRequestId)!;
+assert.equal(rvPr.threads?.length, 1, "the outcome is one comment on the pull request");
+assert.match(rvPr.threads![0]!.content, /Factory review, round 1: held for a person[\s\S]*`r1-1` test gap/);
+const rvTree = await call<{ sinceMain: string[] }>(ADO, "/_e2e/tree/Source/orders-api/feature/by-hand");
+assert.deepEqual(rvTree.sinceMain, ["A colleague's change to FACTORY_E2E.md"], "the branch is as its author left it");
+await assert.rejects(call(API, `/api/goals/${rv.id}/reply`, { text: "Please fix the findings" }), /only reviews a pull request the factory did not open/);
+await call(ADO, `/_e2e/prs/${byHand.pullRequestId}/complete`, {});
+await waitForStatus(rv.id, "merged", 60);
+console.log(`reviewed pull request ${byHand.pullRequestId}, opened by hand: ${rvDone.review?.findings.length} findings as a comment, nothing pushed`);
+
 console.log("\nAll end-to-end checks passed.");

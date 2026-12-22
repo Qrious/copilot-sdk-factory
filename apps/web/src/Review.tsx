@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Goal } from "@cf/shared/types";
-import { requestReview } from "./api.ts";
+import { requestReview, reviewPullRequest, type FactoryInfo } from "./api.ts";
+import { RepoSelect } from "./RepoSelect.tsx";
 import { findingLabel } from "@cf/shared/review";
 import { answerText, reviewLine } from "./review.ts";
 
@@ -15,6 +16,65 @@ export function ReviewChip({ goal }: { goal: Goal }) {
  * The review in a goal's detail panel: what was decided, why, and the open
  * findings as the reviewer wrote them. Text from a reviewer is shown as text.
  */
+/** Starts a review of a pull request the factory did not open: a repository and the pull request's number or address. */
+export function ReviewPullRequest({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () => void; onCreated: (goal: Goal) => void }) {
+  const [repoId, setRepoId] = useState(info.repos[0]?.id ?? "");
+  const [pullRequest, setPullRequest] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setProblem(undefined);
+    reviewPullRequest({ repoId, pullRequest }).then(onCreated, (e: Error) => {
+      setProblem(e.message);
+      setBusy(false);
+    });
+  };
+
+  return (
+    <dialog ref={dialog} onClose={onClose} className="dialog">
+      <form onSubmit={submit}>
+        <div className="dialog-head">
+          <h2>Review a pull request</h2>
+          <p className="muted">
+            For a pull request somebody opened themselves. A separate session that only reads reviews it as it is now, and the outcome goes on the pull request as a comment. Nothing is built,
+            pushed, approved or merged.
+          </p>
+        </div>
+        <label>
+          Repository
+          <RepoSelect repos={info.repos} value={repoId} onChange={setRepoId} />
+        </label>
+        <label>
+          Pull request
+          <input className="mono" value={pullRequest} onChange={(e) => setPullRequest(e.target.value)} placeholder="1234" required autoFocus />
+          <span className="field-hint">Its number, or its address ending in /pullrequest/1234. It must be open and come from a branch of this repository.</span>
+        </label>
+        <p className="field-hint">The pull request's title and description go to the model as what the change is for, with the diff.</p>
+        {problem && (
+          <p className="banner" role="alert">
+            {problem}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary" disabled={busy || !repoId}>
+            {busy ? "Starting" : "Review it"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 /** Asks for a review of the pull request as it is now: the first one, or a fresh one. */
 function AskReview({ goal }: { goal: Goal }) {
   const [busy, setBusy] = useState(false);
@@ -73,7 +133,8 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
           ))}
         </ul>
       )}
-      {review.state === "held" && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
+      {review.state === "held" && !goal.reviewOnly && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
+      {review.state === "held" && goal.reviewOnly && <p className="muted hint">The factory did not open this pull request and changes nothing on it. The findings are on the pull request as a comment, for its author.</p>}
       {review.state === "passed" && <p className="muted hint">This is a check by a separate AI session, not an approval. The pull request is still a draft for you to review.</p>}
       <AskReview goal={goal} />
     </section>

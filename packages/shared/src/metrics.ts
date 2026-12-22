@@ -107,7 +107,7 @@ const round = (value: number | undefined, digits = 1) => (value === undefined ? 
 
 export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new Date(), weeks = 8): Metrics {
   // A request that only became a work item is not a task the factory built: it is counted nowhere.
-  goals = goals.filter((goal) => goal.source !== "request");
+  goals = goals.filter((goal) => goal.source !== "request" && goal.source !== "review");
   const to = now.getTime();
   const firstWeek = new Date(`${weekOf(new Date(to - (weeks - 1) * 7 * 24 * HOUR).toISOString())}T00:00:00Z`).getTime();
   const inPeriod = (iso: string) => Date.parse(iso) >= firstWeek && Date.parse(iso) <= to;

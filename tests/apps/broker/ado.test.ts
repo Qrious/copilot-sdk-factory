@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -162,4 +162,14 @@ test("a pull request's state says when Azure DevOps found it in conflict with it
   assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc" });
   answer([["/pullrequests/7", { status: "completed", mergeStatus: "conflicts" }]]);
   assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "completed" });
+});
+
+test("a pull request is read as a person would name it: its branches without refs/heads, its address, and whether it comes from a fork", async () => {
+  answer([["/pullrequests/7", { status: "active", title: "Show the delivery date", description: "Adds it.", sourceRefName: "refs/heads/feature/delivery-date", targetRefName: "refs/heads/main", isDraft: true }]]);
+  assert.deepEqual(await getPullRequestDetails(org, repo, "pat", 7), {
+    id: 7, state: "active", title: "Show the delivery date", description: "Adds it.", source: "feature/delivery-date", target: "main",
+    url: `${org}/${encodeURIComponent(repo.project)}/_git/${repo.repository}/pullrequest/7`, fork: false, draft: true,
+  });
+  answer([["/pullrequests/7", { status: "active", sourceRefName: "refs/heads/x", targetRefName: "refs/heads/main", forkSource: { repository: { name: "other" } } }]]);
+  assert.equal((await getPullRequestDetails(org, repo, "pat", 7)).fork, true);
 });

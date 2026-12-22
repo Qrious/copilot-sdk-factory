@@ -1,5 +1,5 @@
 import type { Goal, PullRequestState } from "@cf/shared";
-import type { Factory, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
+import type { Factory, PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
 
 /**
@@ -164,6 +164,15 @@ export class SimulatedLauncher implements Launcher {
 
 /** Calls a simulated pull request merged two minutes after it was opened, so the review queue drains. */
 export class SimulatedPullRequests implements PullRequestWatcher {
+  /** A made-up pull request for any number, so that a review of an existing one can be tried without Azure DevOps. */
+  async details(repoId: string, id: number): Promise<PullRequestDetails> {
+    return {
+      id, state: "active", title: `Show the order's delivery date (simulated pull request ${id})`,
+      description: "Adds the delivery date to the order page. Made up by the dev board; no Azure DevOps was asked.",
+      source: `feature/delivery-date-${id}`, target: "main", url: `https://dev.azure.com/your-org/Source/_git/${repoId}/pullrequest/${id}`, fork: false, draft: false,
+    };
+  }
+
   async state(goal: Goal): Promise<PullRequestSeen> {
     const state: PullRequestState = Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
     // A made-up colleague's comment on every pull request, and a failed build on one whose title asks for it.

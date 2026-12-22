@@ -3,7 +3,7 @@ import {
   HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
+import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
@@ -24,6 +24,7 @@ export interface BrokerOptions {
   findPullRequest?: typeof findOpenPullRequest;
   newWorkItem?: typeof createWorkItem;
   pullRequestState?: typeof getPullRequestState;
+  pullRequestDetails?: typeof getPullRequestDetails;
   comment?: typeof commentOnPullRequest;
   change?: typeof getChange;
   feedback?: typeof getPullRequestFeedback;
@@ -50,6 +51,7 @@ export function brokerServer(options: BrokerOptions): Server {
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
   const findPullRequest = options.findPullRequest ?? findOpenPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
+  const pullRequestDetails = options.pullRequestDetails ?? getPullRequestDetails;
   const comment = options.comment ?? commentOnPullRequest;
   const change = options.change ?? getChange;
   const readFeedback = options.feedback ?? getPullRequestFeedback;
@@ -104,6 +106,8 @@ export function brokerServer(options: BrokerOptions): Server {
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
       const repo = findRepo(config, pr[1]!);
       if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
+      // What a pull request is, for a person who asks for a review of one the factory did not open.
+      if (url.searchParams.get("details") === "1") return sendJson(res, 200, await pullRequestDetails(config.azureDevOps.organization, repo, adoPat, Number(pr[2])));
       const seen = await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2]));
       const answer: Record<string, unknown> = typeof seen === "string" ? { state: seen } : { ...seen };
       // What the open pull request says back: its builds and people's comments, when the factory is set to bring them to the author.

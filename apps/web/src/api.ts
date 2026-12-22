@@ -83,6 +83,7 @@ export const approveDraft = async (id: string, body: { item: { title: string; de
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
 
 /** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
+export const reviewPullRequest = async (body: { repoId: string; pullRequest: string }) => (await post<{ goal: Goal }>("/api/reviews", body)).goal;
 export const requestReview = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/review`, {})).goal;
 export const sendFeedback = async (id: string, dismiss = false) => (await post<{ goal: Goal }>(`/api/goals/${id}/feedback`, dismiss ? { dismiss: true } : {})).goal;
 

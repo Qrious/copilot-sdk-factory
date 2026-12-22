@@ -45,6 +45,8 @@ most of it building the images (the runner carries the .NET SDK).
 
 18. Drafting a ticket: a pasted request is drafted by a plan session (which can read and cannot push or report a result), drafted again after a reply, and created as a Product Backlog Item in the stand-in only on approval, with the edited title, the text escaped, and assigned to the token's owner. A second approval is refused.
 
+19. Somebody else's pull request: a branch and a pull request made by hand are reviewed by a review session on request. The findings go on the pull request as one comment and are held, the branch is left as it was, and a reply to the goal is refused.
+
 The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
 A probe also checks that an authority for package signatures (`cf-nuget-signing-ca`) is in the bundle NuGet reads, with the SDKs' public roots and without the TLS authority.

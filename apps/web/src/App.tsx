@@ -1,4 +1,4 @@
-import { ReviewChip, ReviewPanel } from "./Review.tsx";
+import { ReviewChip, ReviewPanel, ReviewPullRequest } from "./Review.tsx";
 import { boardColumn } from "./review.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
@@ -116,6 +116,7 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState<number | undefined>(savedPanelWidth);
   const [creating, setCreating] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [office, setOffice] = useState(readOffice);
   const showOffice = (value: boolean) => {
     setOffice(value);
@@ -240,6 +241,9 @@ export function App() {
               Draft a ticket
             </button>
           )}
+          <button onClick={() => setReviewing(true)} disabled={!info} title="Have a pull request somebody opened themselves reviewed by a read-only session">
+            Review a PR
+          </button>
           <button className="primary" onClick={() => setCreating(true)} disabled={!info}>
             New task
           </button>
@@ -379,6 +383,17 @@ export function App() {
         )}
       </main>}
 
+      {reviewing && info && (
+        <ReviewPullRequest
+          info={info}
+          onClose={() => setReviewing(false)}
+          onCreated={(goal) => {
+            setReviewing(false);
+            setSelectedId(goal.id);
+            reload();
+          }}
+        />
+      )}
       {drafting && info && (
         <NewDraft
           info={info}

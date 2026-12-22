@@ -104,6 +104,42 @@ export interface PullRequestSeen {
   conflicts?: boolean;
 }
 
+/** An existing pull request, as a person would name it when asking for a review of it. */
+export interface PullRequestDetails {
+  id: number;
+  state: PullRequestState;
+  title: string;
+  description: string;
+  /** The branch it comes from and the one it goes into, without refs/heads/. */
+  source: string;
+  target: string;
+  url: string;
+  /** It comes from another repository (a fork): its branch is not in this one. */
+  fork: boolean;
+  draft: boolean;
+}
+
+/** Reads one pull request of the repository. Read only. */
+export async function getPullRequestDetails(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PullRequestDetails> {
+  const response = await fetch(`${pullRequestsApi(organization, repo)}/${id}?api-version=7.1`, {
+    headers: { authorization: basic(pat), accept: "application/json" },
+    signal: AbortSignal.timeout(30_000),
+    redirect: "error",
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (response.status === 404) throw new Error(`There is no pull request ${id} in ${repo.repository}`);
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Azure DevOps did not return pull request ${id} (${response.status}): ${text.slice(0, 200)}`);
+  const seen = JSON.parse(text) as { status?: string; title?: unknown; description?: unknown; sourceRefName?: unknown; targetRefName?: unknown; isDraft?: unknown; forkSource?: unknown };
+  if (seen.status !== "active" && seen.status !== "completed" && seen.status !== "abandoned") throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
+  const branch = (ref: unknown) => String(ref ?? "").replace(/^refs\/heads\//, "");
+  return {
+    id, state: seen.status, title: String(seen.title ?? "").slice(0, 400), description: String(seen.description ?? "").slice(0, 4000),
+    source: branch(seen.sourceRefName), target: branch(seen.targetRefName), url: `${repoGitUrl(organization, repo)}/pullrequest/${id}`,
+    fork: seen.forkSource !== undefined && seen.forkSource !== null, draft: seen.isDraft === true,
+  };
+}
+
 /** Whether a pull request is still open, was merged (`completed`) or was abandoned, and where its source branch is. */
 export async function getPullRequestState(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PullRequestSeen> {
   const response = await fetch(`${pullRequestsApi(organization, repo)}/${id}?api-version=7.1`, {

@@ -480,6 +480,29 @@ findings go back to the author, within `review.maxRounds`. It is not offered
 while a session runs. This button is covered by a unit test and was tried on
 the dev board with a simulated review; it is not part of the end-to-end test.
 
+#### Reviewing a pull request somebody else opened
+
+"Review a PR" in the board's header takes a repository from `factory.yaml`
+and a pull request's number or address. The broker reads the pull request
+from Azure DevOps, and it becomes a goal on the board that is only reviewed:
+
+- The reviewer is the same separate, read-only session, with the same rule.
+  It gets the diff between the pull request's branch and the branch it goes
+  into, and the pull request's title and description as what the change is
+  for. Those are its author's words and go to the model as they are.
+- The outcome is a comment on the pull request (`review.comment`), and the
+  findings show on the goal. Findings never send a session in: the review is
+  held for you, and the factory builds and pushes nothing on that branch.
+  Replying to such a goal is refused, and neither comments, builds nor
+  conflicts on the pull request start anything. "Review again" works.
+- It works whether or not review is switched on for the repository, and it
+  does not count as one of the factory's open pull requests.
+- The pull request must be open and come from a branch of the same
+  repository, not from a fork. One pull request is on the board once.
+
+If you want the factory to act on the findings, start a task that continues
+on that branch ("The branch a task starts from").
+
 ### The readiness check
 
 A vague ticket is where a session gets wasted: the agent guesses, builds the
@@ -868,6 +891,13 @@ unit tests with the resolution written by the test, not with a model. Not
 tried against Azure DevOps: that a pull request's `mergeStatus` reads
 `conflicts` is from its REST reference, and how soon it says so after the
 target moves is not known.
+
+Reviewing a pull request somebody else opened is covered by unit tests and by
+the end-to-end test with a scripted reviewer: a pull request opened by hand
+was reviewed read only, its findings were posted as one comment and held, the
+branch was left as it was and a reply was refused. Not tried against Azure
+DevOps: how a pull request from a fork is told apart (`forkSource`) is from
+its REST reference.
 
 The start branch is covered by unit tests and by the end-to-end test with a
 scripted agent: a task cut from a picked branch got a pull request into that

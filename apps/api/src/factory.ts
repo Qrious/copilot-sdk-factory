@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -13,6 +13,19 @@ export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: Sess
 
 /** Asks Azure DevOps (through the broker) what became of a pull request. */
 /** What a look at a goal's pull request found. */
+/** An existing pull request, as the broker read it from Azure DevOps. */
+export interface PullRequestDetails {
+  id: number;
+  state: PullRequestState;
+  title: string;
+  description: string;
+  source: string;
+  target: string;
+  url: string;
+  fork: boolean;
+  draft: boolean;
+}
+
 export interface PullRequestSeen {
   /** Azure DevOps says the pull request cannot be merged as it is: it conflicts with its target. */
   conflicts?: boolean;
@@ -35,6 +48,8 @@ export interface WorkItemWriter {
 export interface PullRequestWatcher {
   /** What became of the goal's pull request and, when known, the commit its source branch is at. */
   state(goal: Goal): Promise<PullRequestState | PullRequestSeen>;
+  /** One pull request of a repository, for a review of one the factory did not open. */
+  details?(repoId: string, id: number): Promise<PullRequestDetails>;
 }
 
 /** How long a pod may be gone before a goal that never reported is called failed. */
@@ -201,7 +216,7 @@ export class Factory {
   async status(): Promise<FactoryStatus> {
     const [state, goals] = await Promise.all([this.store.getState(), this.store.listGoals()]);
     const running = goals.filter((g) => g.status === "running").length;
-    const openPullRequests = goals.filter((g) => g.status === "pr_open").length;
+    const openPullRequests = goals.filter((g) => g.status === "pr_open" && !g.reviewOnly).length;
     const { maxConcurrent, maxOpenPullRequests } = this.config.sessions;
     let held: string | undefined;
     const queued = goals.filter((g) => g.status === "queued");
@@ -602,6 +617,7 @@ export class Factory {
     const model = this.model(body.model);
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.reviewOnly) throw new HttpError(409, "This goal only reviews a pull request the factory did not open, so no session changes its branch. Ask for the review again instead, or start a task that continues on that branch");
     // The session is still there and waits for this: it is the answer, not a follow-up.
     if (goal.status === "running" && goal.question && goal.question.answer === undefined) {
       const at = new Date().toISOString();
@@ -777,6 +793,58 @@ export class Factory {
   }
 
   /**
+   * A person asks for a review of a pull request the factory did not open.
+   * It becomes a goal whose only sessions are review sessions: the same
+   * independent, read-only reviewer as for the factory's own changes, with
+   * the pull request's title and description as the task. Nothing is built
+   * and nothing is pushed to that branch; the outcome is a comment.
+   */
+  async reviewPullRequest(input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const repoId = typeof body.repoId === "string" ? body.repoId : "";
+    const repo = findRepo(this.config, repoId);
+    if (!repo) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
+    // The number, or the pull request's address, which ends in it.
+    const named = String(body.pullRequest ?? "").trim();
+    const number = /^#?(\d{1,9})$/.exec(named)?.[1] ?? /\/pullrequest\/(\d{1,9})(?:[/?#].*)?$/i.exec(named)?.[1];
+    if (!number || Number(number) < 1) throw new HttpError(400, "Give the pull request's number, or its address ending in /pullrequest/<number>");
+    const id = Number(number);
+    const model = this.model(body.model);
+    if (!this.pullRequests?.details) throw new HttpError(409, "This factory cannot read pull requests, so it cannot review one it did not open");
+    const going = (await this.store.listGoals()).find((g) => g.repoId === repoId && g.prId === id && !FINAL_STATUSES.includes(g.status));
+    if (going) throw new HttpError(409, `Pull request ${id} is already on the board, as "${going.title}". Open that goal and ask for a review there`);
+    let pr: PullRequestDetails;
+    try {
+      pr = await this.pullRequests.details(repoId, id);
+    } catch (error) {
+      throw new HttpError(502, `Could not read pull request ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (pr.state !== "active") throw new HttpError(409, `Pull request ${id} is ${pr.state === "completed" ? "merged" : "abandoned"}; only an open one is reviewed`);
+    if (pr.fork) throw new HttpError(409, `Pull request ${id} comes from another repository (a fork). The factory reviews branches of ${repo.repository} only`);
+    if (!usableBranch(pr.source) || !usableBranch(pr.target)) throw new HttpError(409, `Pull request ${id} has a branch name the factory does not handle (${pr.source} into ${pr.target})`);
+
+    const goalId = newGoalId();
+    const now = new Date().toISOString();
+    const title = `Review: ${pr.title || `pull request ${id}`}`.slice(0, 120);
+    // What the reviewer is told the change is for: the pull request's own words.
+    const description = [`Pull request ${id}: ${pr.title}`, pr.description || "(The pull request has no description.)"].join("\n\n");
+    const goal: Goal = {
+      id: goalId, title, description, source: "review", reviewOnly: true, repoId, tier: repo.tier.default, ...(model ? { model } : {}),
+      // The diff is against the branch the pull request goes into, whichever that is.
+      startBranch: pr.target, branch: pr.source, prId: id, prUrl: pr.url,
+      status: "queued", stage: "review", review: { state: "queued", round: 0, findings: [] }, createdAt: now, updatedAt: now,
+    };
+    await this.store.createGoal(goal);
+    this.publish({ kind: "goal", goal });
+    await this.record(goalId, [
+      { at: now, type: "review.requested", text: `You asked for a review of pull request ${id} (${pr.source} into ${pr.target}), which the factory did not open. It is only reviewed: nothing is built or pushed` },
+      { at: now, type: "review.queued", text: "Waiting for a review session (round 1)" },
+    ]);
+    void this.tick();
+    return goal;
+  }
+
+  /**
    * A person asks for a review of the pull request as it is now: the first
    * one where review is off for the repository, or a fresh one after a pass,
    * a hold or a push of their own. It is the same independent, read-only
@@ -832,6 +900,11 @@ export class Factory {
       report.verdicts = [];
     }
     const judged = judge(report, prior, round, this.config.review);
+    // A pull request the factory did not open has no author session to go back to: the findings are for its author, as a comment.
+    if (goal.reviewOnly && judged.state === "changes_requested") {
+      judged.state = "held";
+      judged.reason = `the reviewer asks for changes (${judged.findings.length} finding${judged.findings.length === 1 ? "" : "s"}); they are for the pull request's author, the factory changes nothing here`;
+    }
     const review: Review = {
       state: judged.state, round, head: report.facts.head, ruleVersion: ruleVersion(), reviewers: report.verdicts.length,
       reason: judged.reason, findings: judged.findings, ...(report.verdicts[0]?.summary ? { summary: report.verdicts[0].summary.slice(0, 1000) } : {}),
@@ -900,7 +973,8 @@ export class Factory {
       }
     }
     const state = await this.store.getState();
-    const open = goals.filter((g) => g.status === "pr_open").length;
+    // A pull request that is only reviewed is not the factory's work waiting for a person.
+    const open = goals.filter((g) => g.status === "pr_open" && !g.reviewOnly).length;
     for (const queued of goals.filter((g) => g.status === "queued")) {
       if (state.paused) break;
       if (running >= this.config.sessions.maxConcurrent) break;
@@ -969,7 +1043,8 @@ export class Factory {
           await this.update(goal.id, { review: { ...goal.review, state: "held", reason } });
           await this.record(goal.id, [{ at: new Date().toISOString(), type: "review.held", text: `Review held for you: ${reason}` }]);
         }
-        if (feedback || conflicts) await this.takeFeedback(goal.id, head, feedback ?? { builds: [], comments: [] }, conflicts);
+        // Only what the factory built is answered by a session; a pull request it only reviews is left to its author.
+        if ((feedback || conflicts) && !goal.reviewOnly) await this.takeFeedback(goal.id, head, feedback ?? { builds: [], comments: [] }, conflicts);
         continue;
       }
       const status = state === "completed" ? "merged" : "abandoned";

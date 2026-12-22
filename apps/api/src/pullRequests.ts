@@ -1,5 +1,5 @@
 import type { Goal, PrFeedback, PullRequestState } from "@cf/shared";
-import type { PullRequestSeen, PullRequestWatcher } from "./factory.ts";
+import type { PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 
 /** Asks the broker, which holds the Azure DevOps credential, about a goal's pull request. */
 export class BrokerPullRequests implements PullRequestWatcher {
@@ -9,6 +9,24 @@ export class BrokerPullRequests implements PullRequestWatcher {
   constructor(url: string, internalKey: string) {
     this.url = url.replace(/\/+$/, "");
     this.internalKey = internalKey;
+  }
+
+  async details(repoId: string, id: number): Promise<PullRequestDetails> {
+    const response = await fetch(`${this.url}/internal/pull-requests/${repoId}/${id}?details=1`, {
+      headers: { authorization: `Bearer ${this.internalKey}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      let said = text.slice(0, 300);
+      try {
+        said = String((JSON.parse(text) as { error?: unknown }).error ?? said);
+      } catch {
+        // Not JSON: the text as it came.
+      }
+      throw new Error(said);
+    }
+    return JSON.parse(text) as PullRequestDetails;
   }
 
   async state(goal: Goal): Promise<PullRequestSeen> {

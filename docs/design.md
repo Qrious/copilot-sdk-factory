@@ -206,6 +206,10 @@ Phase 3 planned parked permission requests; the same shape serves a question. Th
 
 A person's corrections are the factory's best signal, and they are already in the event log. `packages/shared/src/learning.ts` reads three things from goals and events, storing nothing: corrections repeated across goals of a repository (suggested as a saved instruction), reviews a person overruled or that missed something (by finding class), and the corrected goals as eval cases. A replay of those cases against a changed prompt or rule is the missing half and belongs with the telemetry phase.
 
+### Reviewing a pull request the factory did not open
+
+A person names a repository and a pull request; the broker reads it from Azure DevOps, and it becomes a goal marked `reviewOnly`. The reviewer is the one the factory's own changes get: independent, read only, judged on the control side from the broker's own fetch, with a comment as the outcome. What differs is what follows. The factory's own change goes back to its author session when the reviewer finds something; here there is no author session and there must never be one, because the branch belongs to somebody else. So findings are held for a person, a reply is refused, and nothing the pull request says back starts a session. Acting on the findings is a separate, explicit choice: a task that continues on that branch.
+
 ### Auto-fix (a switch per task)
 
 A person switches it on when starting a task. The factory then answers two things about that task's pull request without being asked: a conflict with the target branch, and a failed build. The order is fixed: tooling first, a model only where tooling stops.

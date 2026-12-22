@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeMetrics, parseConfig, verifySessionToken, type Goal, type PrFeedback, type TicketDetail } from "@cf/shared";
-import { Factory, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
+import { Factory, type PullRequestDetails, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { podEvent } from "../../../apps/api/src/server.ts";
 import { MemoryStore } from "../../../apps/api/src/store.ts";
@@ -1483,4 +1483,76 @@ test("a person can ask for a review of an open pull request: a first one where r
   const events = (await store.listEvents(goal.id)).map((e) => e.type);
   assert.ok(events.includes("review.requested") && events.includes("review.queued"));
   await assert.rejects(factory.requestReview("nope"), /No such goal/);
+});
+
+/** A watcher that also knows pull requests people opened themselves. */
+function handWatcher(extra: Partial<PullRequestDetails> = {}) {
+  const asked: Array<[string, number]> = [];
+  const seen = { head: "aaa111", conflicts: false, comments: [] as PrFeedback["comments"] };
+  const pullRequests: PullRequestWatcher = {
+    state: async () => ({ state: "active" as const, head: seen.head, conflicts: seen.conflicts, feedback: { builds: [], comments: seen.comments } }),
+    details: async (repoId, id) => {
+      asked.push([repoId, id]);
+      if (id === 404) throw new Error("There is no pull request 404 in orders-api");
+      return { id, state: "active", title: "Show the delivery date", description: "Adds it to the order page.", source: "feature/delivery-date", target: "release/2", url: `https://dev.azure.com/contoso/pr/${id}`, fork: false, draft: false, ...extra };
+    },
+  };
+  return { asked, seen, pullRequests };
+}
+
+test("a pull request somebody opened themselves becomes a goal that is only reviewed: its branch, its target as the base, its words as the task", async () => {
+  const { asked, pullRequests } = handWatcher();
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 60_000 });
+  const goal = await factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "https://dev.azure.com/contoso/Source/_git/orders-api/pullrequest/41?_a=files" });
+  assert.deepEqual(asked, [["orders-api", 41]]);
+  assert.deepEqual(
+    [goal.source, goal.reviewOnly, goal.branch, goal.startBranch, goal.prId, goal.prUrl, goal.status, goal.stage, goal.review],
+    ["review", true, "feature/delivery-date", "release/2", 41, "https://dev.azure.com/contoso/pr/41", "queued", "review", { state: "queued", round: 0, findings: [] }],
+  );
+  assert.equal(goal.title, "Review: Show the delivery date");
+  assert.equal(goal.description, "Pull request 41: Show the delivery date\n\nAdds it to the order page.");
+  await factory.tick();
+  const session = await factory.goalForSession(goal.id);
+  assert.deepEqual(session.review, { round: 1, findings: [], authorSummary: "" });
+  assert.equal(session.followUp, undefined);
+  await assert.rejects(factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "#41" }), /already on the board, as "Review: Show the delivery date"/);
+  assert.equal((await factory.status()).openPullRequests, 0, "not the factory's own work waiting for a person");
+});
+
+test("a review of somebody's pull request is refused when it cannot be one: no number, not found, closed, from a fork, an unknown repository", async () => {
+  const store = new MemoryStore();
+  const make = (extra: Partial<PullRequestDetails> = {}) => new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests: handWatcher(extra).pullRequests, prCheckMs: 60_000 });
+  await assert.rejects(make().reviewPullRequest({ repoId: "orders-api", pullRequest: "the big one" }), /Give the pull request's number, or its address/);
+  await assert.rejects(make().reviewPullRequest({ repoId: "nope", pullRequest: "4" }), /No repository "nope"/);
+  await assert.rejects(make().reviewPullRequest({ repoId: "orders-api", pullRequest: "404" }), /Could not read pull request 404: There is no pull request 404/);
+  await assert.rejects(make({ state: "completed" }).reviewPullRequest({ repoId: "orders-api", pullRequest: "4" }), /is merged; only an open one is reviewed/);
+  await assert.rejects(make({ fork: true }).reviewPullRequest({ repoId: "orders-api", pullRequest: "4" }), /comes from another repository \(a fork\)/);
+  await assert.rejects(make({ source: "bad name" }).reviewPullRequest({ repoId: "orders-api", pullRequest: "4" }), /a branch name the factory does not handle/);
+  const without = new Factory(plainRepo(), store, new FakeLauncher(), "key", {});
+  await assert.rejects(without.reviewPullRequest({ repoId: "orders-api", pullRequest: "4" }), /cannot read pull requests/);
+  assert.equal((await store.listGoals()).length, 0);
+});
+
+test("findings on somebody's pull request are held for a person and never start a session; neither do a reply, a comment or a conflict", async () => {
+  const { seen, pullRequests } = handWatcher();
+  const store = new MemoryStore();
+  const config = plainRepo();
+  config.feedback.comments = "auto";
+  const factory = new Factory(config, store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 0 });
+  const goal = await factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "41" });
+  await factory.tick();
+  const { goal: after, comment } = await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", test_gaps: ["The new branch is not tested"] })]));
+  assert.deepEqual([after.status, after.stage, after.review?.state, after.review?.findings.length], ["pr_open", "review", "held", 1]);
+  assert.match(after.review!.reason!, /the reviewer asks for changes \(1 finding\); they are for the pull request's author, the factory changes nothing here/);
+  assert.match(comment, /held for a person[\s\S]*test gap: The new branch is not tested/);
+  await assert.rejects(factory.reply(goal.id, { text: "Fix it please" }), /only reviews a pull request the factory did not open/);
+  // What the pull request says back is its author's business.
+  seen.conflicts = true;
+  seen.comments = [{ id: "1:1", author: "A colleague", text: "Rename this" }];
+  await factory.tick();
+  const still = (await store.getGoal(goal.id))!;
+  assert.deepEqual([still.status, still.feedback, still.sessions], ["pr_open", undefined, 1]);
+  // A fresh review is the one thing a person can ask for.
+  assert.equal((await factory.requestReview(goal.id)).review?.state, "queued");
 });

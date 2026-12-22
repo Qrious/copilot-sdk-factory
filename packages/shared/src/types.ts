@@ -33,7 +33,13 @@ export interface Goal {
   description: string;
   /** `adhoc` until ticket intake exists (Phase 2). */
   /** `request`: a request someone sent, of which a work item is being drafted (see draft.ts). */
-  source: "adhoc" | "ticket" | "request";
+  source: "adhoc" | "ticket" | "request" | "review";
+  /**
+   * The goal is a review of a pull request the factory did not open. Its only
+   * sessions are review sessions: nothing is built, and nothing is pushed to
+   * that branch, whatever the review finds.
+   */
+  reviewOnly?: boolean;
   /** The work item this goal drafts, until it is created. */
   draft?: GoalDraft;
   /** The work item the goal was started from. */

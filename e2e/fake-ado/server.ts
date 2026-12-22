@@ -347,10 +347,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     // Someone else's commit on a branch: /_e2e/commit, with project, repository, branch, path and text.
     if (parts[1] === "commit" && req.method === "POST") {
-      const body = JSON.parse(await readBody(req)) as { project: string; repository: string; branch: string; path: string; text: string };
+      const body = JSON.parse(await readBody(req)) as { project: string; repository: string; branch: string; path: string; text: string; from?: string };
       const dir = gitDir(body.project, body.repository);
       const work = `/tmp/seed-${body.repository}`;
-      run(work, ["fetch", dir, `refs/heads/${body.branch}`]);
+      // With `from`, the branch is a new one cut from there.
+      run(work, ["fetch", dir, `refs/heads/${body.from ?? body.branch}`]);
       run(work, ["checkout", "-B", "e2e-commit", "FETCH_HEAD"]);
       writeFileSync(`${work}/${body.path}`, body.text);
       run(work, ["add", "-A"]);

@@ -193,7 +193,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   // An answer to something the factory asked is not a follow-up, so the limit does not apply to it.
   // The session is still there and waits for an answer to its question.
   const asking = goal.status === "running" && goal.question !== undefined && goal.question.answer === undefined;
-  const canReply = asking || (REPLYABLE.includes(goal.status) && goal.waitingFor !== "budget" && (!atLimit || goal.status === "waiting"));
+  const canReply = !goal.reviewOnly && (asking || (REPLYABLE.includes(goal.status) && goal.waitingFor !== "budget" && (!atLimit || goal.status === "waiting")));
   const [draft, setDraft] = useState("");
   const [save, setSave] = useState(false);
   const [instruction, setInstruction] = useState("");
@@ -334,7 +334,9 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
           disabled={!canReply || sending}
           aria-label="Reply"
           placeholder={
-            asking
+            goal.reviewOnly
+              ? "This pull request is only reviewed: no session changes its branch. Use Review again above"
+              : asking
               ? "Answer the agent's question; the session is waiting for it"
               : goal.status === "waiting"
               ? "Your answer goes to the next session on this task"
