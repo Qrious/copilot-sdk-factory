@@ -4,12 +4,14 @@ import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
 import { Catalog, MemoryCatalogStore, PgCatalogStore, type CatalogStore } from "./catalog.ts";
-import { BrokerTickets, BrokerWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
+import { BrokerTickets, BrokerWorkItems, SimulatedWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
 const dev = process.env.FACTORY_DEV === "1";
 const config = loadConfig();
+// Dev mode writes nowhere, so drafting a work item can be tried on the board without switching it on.
+if (dev && !config.azureDevOps.tickets.create) config.azureDevOps.tickets.create = { project: config.azureDevOps.tickets.project ?? "Tickets", type: "Product Backlog Item", assign: true };
 
 let store: Store;
 let launcher: Launcher;
@@ -43,8 +45,8 @@ const tickets = new TicketBoard(dev ? new SimulatedTickets() : new BrokerTickets
 const factory = new Factory(config, store, launcher, signingKey, {
   pullRequests,
   prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,
-  // In dev mode there is no Azure DevOps to write on.
-  ...(dev ? {} : { workItems: new BrokerWorkItems(requireEnv("BROKER_INTERNAL_URL"), internalKey) }),
+  // In dev mode there is no Azure DevOps to write on: a stand-in takes the writes.
+  workItems: dev ? new SimulatedWorkItems() : new BrokerWorkItems(requireEnv("BROKER_INTERNAL_URL"), internalKey),
 });
 if (simulated) simulated.factory = factory;
 

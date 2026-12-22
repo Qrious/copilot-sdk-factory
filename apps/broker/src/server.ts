@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, changeFolder, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
+import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
@@ -21,6 +21,8 @@ export interface BrokerOptions {
   copilotToken: string;
   /** Replaceable in tests. */
   openPullRequest?: typeof createDraftPullRequest;
+  findPullRequest?: typeof findOpenPullRequest;
+  newWorkItem?: typeof createWorkItem;
   pullRequestState?: typeof getPullRequestState;
   comment?: typeof commentOnPullRequest;
   change?: typeof getChange;
@@ -46,6 +48,7 @@ export function sessionModel(config: FactoryConfig, picked: string | undefined):
 export function brokerServer(options: BrokerOptions): Server {
   const { config, signingKey, internalKey, apiUrl, adoPat, copilotToken } = options;
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
+  const findPullRequest = options.findPullRequest ?? findOpenPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
   const comment = options.comment ?? commentOnPullRequest;
   const change = options.change ?? getChange;
@@ -128,6 +131,21 @@ export function brokerServer(options: BrokerOptions): Server {
     }
 
     // Write-back: the API has a goal's work item follow the goal. Only when factory.yaml asks for it.
+    // A work item from a draft a person approved on the board. For the API alone, and only when factory.yaml says where such items go.
+    if (url.pathname === "/internal/work-items") {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      const where = config.azureDevOps.tickets.create;
+      if (!where) throw new HttpError(403, "Creating work items is off (azureDevOps.tickets.create in factory.yaml)");
+      // Checked again here, so that what is created has the shape a person was shown, whoever calls.
+      const read = readApproved(((await readJson(req)) as { item?: unknown } | undefined)?.item);
+      if (!read.item) throw new HttpError(400, read.problem ?? "No item to create");
+      try {
+        return sendJson(res, 200, await (options.newWorkItem ?? createWorkItem)(config.azureDevOps.organization, adoPat, where, read.item));
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
+      }
+    }
     const workItem = /^\/internal\/work-items\/(\d{1,10})$/.exec(url.pathname);
     if (workItem) {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
@@ -189,6 +207,9 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!upstreamPath) throw new HttpError(403, claims.review ? "A review session is read only: only git fetch is forwarded" : claims.plan ? "A plan session is read only: only git fetch is forwarded" : "Only git fetch and push are forwarded");
       // Only while its session runs: a token that outlives its session must not push after the review.
       const goal = await running(claims);
+      // A goal may continue on a branch a person named, but never on the branches every task starts from.
+      const repo = repoFor(claims);
+      if (upstreamPath === "/git-receive-pack" && (goal.branch === repo.defaultBranch || goal.branch === repo.baseBranch)) throw new HttpError(403, `A session never pushes to ${goal.branch}`);
       // A push goes to the goal's own branch and nowhere else.
       return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath, goal.branch);
     }
@@ -212,6 +233,8 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/session" && req.method === "GET") {
       const repo = repoFor(claims);
       const goal = await running(claims);
+      // Where this goal's sessions start and what its change is compared with: the repository's branches, or the one a person picked for the task.
+      const between = branchesFor(repo, goal);
       const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
       // A reviewer gets the task, the change and the rule: not the owner's instructions to the author, and not the repositories alongside.
       const instructions = goal.review ? { text: "", files: [] } : withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
@@ -221,7 +244,9 @@ export function brokerServer(options: BrokerOptions): Server {
       if ((claims.plan === true) !== (goal.plan !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a plan session");
       const assignment: Assignment = {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
-        repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
+        repoId: repo.id, defaultBranch: between.defaultBranch, ...(between.baseBranch ? { baseBranch: between.baseBranch } : {}),
+        ...(between.defaultBranch !== repo.defaultBranch ? { rulesBranch: repo.defaultBranch } : {}),
+        ...(goal.sameBranch ? { existingBranch: true } : {}),
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
         alongside: goal.review ? [] : repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
         ...(repo.run && !goal.review && !goal.plan ? { run: repo.run } : {}),
@@ -282,7 +307,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const goalNow = await running(claims);
       let verified: VerifiedChange;
       try {
-        verified = await change(config.azureDevOps.organization, repoFor(claims), adoPat, goalNow.branch, Array.isArray(report?.verdicts) ? report.verdicts.slice(0, 2) : []);
+        verified = await change(config.azureDevOps.organization, branchesFor(repoFor(claims), goalNow), adoPat, goalNow.branch, Array.isArray(report?.verdicts) ? report.verdicts.slice(0, 2) : []);
       } catch (error) {
         verified = { problem: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
       }
@@ -314,7 +339,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (pushedGoal) {
         try {
           const wanted = pushedGoal.openspec?.changeId;
-          const delivered = await change(config.azureDevOps.organization, repoFor(claims), adoPat, pushedGoal.branch, [], wanted);
+          const delivered = await change(config.azureDevOps.organization, branchesFor(repoFor(claims), pushedGoal), adoPat, pushedGoal.branch, [], wanted);
           const guarded = (delivered.files ?? []).flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
           if (guarded) refused = `The branch ${pushedGoal.branch} changes ${guarded.path}, and ${guarded.why}. ${pushedGoal.prId !== undefined ? "Its pull request now holds that change: look at it before anything else." : "No pull request was opened."}`;
           // A goal that is built from an OpenSpec change gets no pull request without it.
@@ -344,11 +369,13 @@ export function brokerServer(options: BrokerOptions): Server {
         const repo = repoFor(claims);
         const goal = pushedGoal;
         try {
-          const created = await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
+          // A branch a person named may have its pull request already: the commits show there, and no second one is opened.
+          const created = (goal.sameBranch ? await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch) : undefined) ?? await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
             // Linked to the work item it came from (and the item a task belongs to).
             workItemIds: [goal.workItemId, goal.parentWorkItemId].filter((id): id is number => id !== undefined),
             sourceBranch: goal.branch,
-            targetBranch: repo.defaultBranch,
+            // A task that started from a branch a person picked goes back into that branch, so the pull request holds its own commits only.
+            targetBranch: branchesFor(repo, goal).defaultBranch,
             title: goal.title,
             description: `${goal.description}\n\n---\n${report.summary}\n\nOpened by the Copilot factory (goal ${goal.id}, tier ${goal.tier}).`,
           });

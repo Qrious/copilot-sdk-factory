@@ -293,7 +293,7 @@ function darkness(width: number, height: number, lamps: XY[]): HTMLCanvasElement
   return canvas;
 }
 
-const POSE: Record<GoalStatus, "wait" | "paper" | "failed" | "ended"> = { queued: "wait", running: "wait", waiting: "wait", pr_open: "paper", failed: "failed", stopped: "ended", abandoned: "ended", no_changes: "ended", merged: "paper" };
+const POSE: Record<GoalStatus, "wait" | "paper" | "failed" | "ended"> = { queued: "wait", running: "wait", waiting: "wait", pr_open: "paper", failed: "failed", stopped: "ended", abandoned: "ended", no_changes: "ended", merged: "paper", drafted: "paper" };
 
 /** Draws one frame, in the screen's own pixels (the view scales the canvas). `f` counts frames, and is what moves. */
 export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: number) {

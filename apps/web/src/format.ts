@@ -10,6 +10,7 @@ export const STATUS: Record<GoalStatus, string> = {
   no_changes: "No changes",
   stopped: "Stopped",
   failed: "Failed",
+  drafted: "Work item created",
 };
 
 export function age(iso: string, now: number): string {

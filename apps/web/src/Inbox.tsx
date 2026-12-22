@@ -1,4 +1,6 @@
 import type { FactoryStatus, Goal } from "@cf/shared/types";
+import type { FactoryInfo } from "./api.ts";
+import { DraftCard } from "./Draft.tsx";
 import { useState } from "react";
 import { acceptPlan, decideBudget, sendFeedback } from "./api.ts";
 import { STATUS, age, safeLink } from "./format.ts";
@@ -9,6 +11,7 @@ export function waitingLine(goal: Goal): string {
   if (goal.status === "running" && goal.question) return "The agent is waiting for your answer now";
   if (goal.waitingFor === "plan" && goal.plan?.proposal) return "An OpenSpec proposal to accept";
   if (goal.waitingFor === "plan") return goal.plan?.state === "unclear" ? "The task is not clear yet" : "A plan to accept";
+  if (goal.waitingFor === "draft") return goal.draft?.item ? "A drafted work item to approve" : "No usable draft yet";
   if (goal.waitingFor === "question") return "The agent asked you something";
   if (goal.waitingFor === "budget") return "Its budget is used up";
   return "Waiting for you";
@@ -20,7 +23,7 @@ export function waitingLine(goal: Goal): string {
  * that ended without one, and a stop trigger; Phases 2 and 3 add the gates
  * (accepting a proposal or tasks) and parked permission requests.
  */
-export function Inbox({ goals, status, now, onOpen, onChanged }: { goals: Goal[]; status?: FactoryStatus; now: number; onOpen: (goalId: string) => void; onChanged?: () => void }) {
+export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: Goal[]; status?: FactoryStatus; now: number; info?: FactoryInfo; onOpen: (goalId: string) => void; onChanged?: () => void }) {
   const [busy, setBusy] = useState<string>();
   const [problem, setProblem] = useState<string>();
   // Comments people left on a pull request, which the agent has not been told yet.
@@ -101,6 +104,7 @@ export function Inbox({ goals, status, now, onOpen, onChanged }: { goals: Goal[]
                   <span className="muted">{goal.repoId} · {waitingLine(goal)} · {age(goal.updatedAt, now)}</span>
                   {goal.question && goal.question.answer === undefined && <div className="feedback-comments"><span className="pre">{goal.question.text}</span></div>}
                   {goal.waitingFor === "budget" && goal.budget?.reason && <div className="feedback-comments"><span>{goal.budget.reason[0]!.toUpperCase()}{goal.budget.reason.slice(1)}.</span></div>}
+                  {goal.waitingFor === "draft" && goal.draft && <DraftCard goal={goal} info={info} onChanged={onChanged} onReply={() => onOpen(goal.id)} />}
                   {goal.waitingFor === "plan" && goal.plan && (
                     <div className="feedback-comments">
                       {goal.plan.summary && <span>{goal.plan.summary}</span>}
@@ -137,7 +141,7 @@ export function Inbox({ goals, status, now, onOpen, onChanged }: { goals: Goal[]
                       <button disabled={busy === goal.id} onClick={() => void act(goal, true, "budget")}>Leave it</button>
                       <button disabled={busy === goal.id} onClick={() => void act(goal, false, "budget")}>Allow more</button>
                     </>
-                  ) : (
+                  ) : goal.waitingFor === "draft" ? null : (
                     <button disabled={busy === goal.id} onClick={() => onOpen(goal.id)}>{goal.plan?.state === "unclear" || goal.waitingFor !== "plan" ? "Answer" : "Change the plan"}</button>
                   )}
                   {goal.waitingFor === "plan" && (

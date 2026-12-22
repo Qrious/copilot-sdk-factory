@@ -1,0 +1,55 @@
+import type { FactoryInfo } from "./api";
+
+export interface Start {
+  branch: string;
+  same: boolean;
+}
+
+export const NO_START: Start = { branch: "", same: false };
+
+/** What goes to the API: nothing when the task starts where the repository's tasks always start. */
+export function startBody(start: Start): { startBranch?: string; sameBranch?: boolean } {
+  const branch = start.branch.trim();
+  return branch === "" ? {} : { startBranch: branch, ...(start.same ? { sameBranch: true } : {}) };
+}
+
+/**
+ * The branch a task starts from, and whether it goes on on that branch.
+ * Empty is the repository's own start: its default branch, or its base branch.
+ */
+export function StartBranch({ repo, value, onChange }: { repo: FactoryInfo["repos"][number] | undefined; value: Start; onChange: (start: Start) => void }) {
+  const usual = repo?.baseBranch ?? repo?.defaultBranch ?? "the default branch";
+  const branch = value.branch.trim();
+  const into = repo?.defaultBranch ?? "the default branch";
+  return (
+    <fieldset className="choice">
+      <legend>Start from</legend>
+      <input
+        value={value.branch}
+        onChange={(e) => onChange({ ...value, branch: e.target.value })}
+        placeholder={usual}
+        aria-label="Branch to start from"
+        spellCheck={false}
+        autoCapitalize="off"
+        maxLength={200}
+      />
+      {branch !== "" && (
+        <div className="segmented wide">
+          <button type="button" className={value.same ? "" : "on"} aria-pressed={!value.same} onClick={() => onChange({ ...value, same: false })}>
+            A branch of its own
+          </button>
+          <button type="button" className={value.same ? "on" : ""} aria-pressed={value.same} onClick={() => onChange({ ...value, same: true })}>
+            Continue on this branch
+          </button>
+        </div>
+      )}
+      <p className="field-hint">
+        {branch === ""
+          ? `Left empty, the task starts from ${usual} and gets a branch and a pull request of its own.`
+          : value.same
+            ? `The commits are added to ${branch} and show in its open pull request. When it has none, a draft is opened into ${into}.`
+            : `The task gets its own branch, cut from ${branch}, and a draft pull request into ${branch}.`}
+      </p>
+    </fieldset>
+  );
+}

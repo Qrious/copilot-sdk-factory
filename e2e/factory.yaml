@@ -7,6 +7,7 @@ azureDevOps:
     project: Tickets
     startTasks: true          # the e2e test starts a goal from a single task
     intake: { tag: factory-go }   # a ticket with this tag becomes a goal by itself
+    create: { project: Tickets }   # a draft a person approved becomes a Product Backlog Item there
     writeBack: { started: In Progress, merged: Done }   # and a goal's work item follows the goal
   feeds:
     - { project: Source, name: internal }   # the fake also has Source/secret, which is not listed

@@ -39,6 +39,10 @@ let delivered = ["src/export.ts"];
 let goalExtra: Record<string, unknown> = {};
 let changeSeen: { proposal: boolean; tasks: { done: number; total: number; open: string[] } } | undefined;
 const changeAsked: Array<string | undefined> = [];
+/** What the pull request and the change were aimed at, and the pull request a branch already has. */
+const targets: string[] = [];
+const comparedWith: string[] = [];
+let openAlready: { id: number; url: string; targetBranch: string } | undefined;
 /** One line of git's push request, as git frames it. */
 const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
 const OLD = "0".repeat(40);
@@ -64,11 +68,14 @@ before(async () => {
     apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
     openPullRequest: async (_org, repo, _pat, input) => {
       if (failPullRequest) throw new Error("TF401398: the source branch does not exist");
+      targets.push(input.targetBranch);
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
     tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
-    change: async (_org, _repo, _pat, _branch, _verdicts, openspecChange) => {
+    findPullRequest: async () => openAlready,
+    change: async (_org, repo, _pat, _branch, _verdicts, openspecChange) => {
       if (failChange) throw new Error("git fetch failed: could not reach the repository");
+      comparedWith.push(repo.defaultBranch);
       changeAsked.push(openspecChange);
       return { head: "0123456789abcdef", files: delivered.map((path) => ({ path, status: "M", test: false })), lines: 3, guards: [], checks: [], ...(changeSeen ? { openspec: changeSeen } : {}) };
     },
@@ -272,4 +279,86 @@ test("openspec: a goal that is built from a change gets a pull request only with
   await post({ outcome: "pushed", summary: "A goal without a change." });
   assert.equal(changeAsked.at(-1), undefined);
   assert.equal((results.at(-1) as { openspec?: unknown }).openspec, undefined);
+});
+
+test("start branch: a task on its own branch goes back into the branch it started from, and is compared with it", async () => {
+  const post = (body: unknown) => fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify(body) });
+  goalExtra = { startBranch: "feature/orders" };
+  try {
+    const assignment = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as { defaultBranch: string; baseBranch?: string; rulesBranch?: string; existingBranch?: boolean };
+    assert.deepEqual([assignment.defaultBranch, assignment.rulesBranch, assignment.existingBranch], ["feature/orders", "main", undefined]);
+    await post({ outcome: "pushed", summary: "Built on the feature." });
+    assert.equal(targets.at(-1), "feature/orders");
+    assert.equal(comparedWith.at(-1), "feature/orders");
+  } finally {
+    goalExtra = {};
+  }
+  const plain = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as { defaultBranch: string; rulesBranch?: string };
+  assert.deepEqual([plain.defaultBranch, plain.rulesBranch], ["main", undefined]);
+});
+
+test("start branch: a task that continues on a branch uses the pull request that branch has, and opens one into the default branch when it has none", async () => {
+  const post = (body: unknown) => fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify(body) });
+  goalExtra = { branch: "feature/orders", startBranch: "feature/orders", sameBranch: true };
+  try {
+    const assignment = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as { defaultBranch: string; branch: string; rulesBranch?: string; existingBranch?: boolean };
+    assert.deepEqual([assignment.branch, assignment.defaultBranch, assignment.rulesBranch, assignment.existingBranch], ["feature/orders", "main", undefined, true]);
+
+    const opened = targets.length;
+    openAlready = { id: 31, url: "https://dev.azure.com/contoso/Source%20A/_git/orders-api/pullrequest/31", targetBranch: "release/2" };
+    await post({ outcome: "pushed", summary: "Went on with it." });
+    assert.equal((results.at(-1) as { prId: number }).prId, 31);
+    assert.equal(targets.length, opened, "no second pull request");
+
+    openAlready = undefined;
+    await post({ outcome: "pushed", summary: "Went on with it." });
+    assert.equal((results.at(-1) as { prId: number }).prId, 7);
+    assert.equal(targets.at(-1), "main");
+    assert.equal(comparedWith.at(-1), "main");
+  } finally {
+    goalExtra = {};
+    openAlready = undefined;
+  }
+});
+
+test("start branch: a goal whose branch is the default branch is never pushed for, whatever the API says", async () => {
+  goalExtra = { branch: "main", startBranch: "main", sameBranch: true };
+  try {
+    const refused = await fetch(`${base}/git/orders-api/git-receive-pack`, { method: "POST", headers: { ...auth(), "content-type": "application/x-git-receive-pack-request" }, body: pkt(`${OLD} ${NEW} refs/heads/main\0report-status`) + "0000" });
+    assert.equal(refused.status, 403);
+    assert.match(((await refused.json()) as { error: string }).error, /never pushes to main/);
+  } finally {
+    goalExtra = {};
+  }
+});
+
+test("draft: the broker creates a work item for the API alone, only when factory.yaml says where, and checks the item itself", async () => {
+  const made: unknown[] = [];
+  const item = { title: "Export the orders list", description: "Sales managers want the orders they see as a file.", acceptanceCriteria: ["A download holds the rows shown"], outOfScope: [] };
+  const serve = async (yaml: string) => {
+    const server = brokerServer({
+      config: parseConfig(yaml), signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: "http://127.0.0.1:9",
+      newWorkItem: async (_org, _pat, where, given) => {
+        made.push([where, given]);
+        return { id: 77, url: "https://dev.azure.com/contoso/Tickets/_workitems/edit/77", assigned: true };
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/work-items` };
+  };
+  const send = (url: string, body: unknown, key = "internal") => fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const base = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
+  const on = await serve(`${base}  tickets: { project: Tickets, create: true }\n`);
+  const off = await serve(`${base}  tickets: { project: Tickets }\n`);
+  try {
+    assert.equal((await send(on.url, { item }, token())).status, 401, "a session token is not the internal key");
+    assert.equal((await send(off.url, { item })).status, 403);
+    assert.equal((await send(on.url, { item: { ...item, acceptanceCriteria: [] } })).status, 400);
+    const ok = await send(on.url, { item: { ...item, project: "Elsewhere", type: "Epic" }, project: "Elsewhere" });
+    assert.deepEqual(await ok.json(), { id: 77, url: "https://dev.azure.com/contoso/Tickets/_workitems/edit/77", assigned: true });
+    assert.deepEqual(made, [[{ project: "Tickets", type: "Product Backlog Item", assign: true }, item]], "where and what type come from factory.yaml, never from the request");
+  } finally {
+    on.server.close();
+    off.server.close();
+  }
 });

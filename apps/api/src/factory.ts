@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
-  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, NEW_PLAN, readStart, startText, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -26,6 +26,8 @@ export interface PullRequestSeen {
 /** Writes on a work item in Azure DevOps, through the broker, which holds the credential. */
 export interface WorkItemWriter {
   update(id: number, change: { state?: string; comment?: string }): Promise<void>;
+  /** Makes a work item of an item a person approved. Where and of which type is the broker's to say, from factory.yaml. */
+  create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }>;
 }
 
 export interface PullRequestWatcher {
@@ -54,7 +56,7 @@ export function conversation(events: SessionEvent[], whole = false): ChatTurn[] 
   for (const event of events) {
     // What the pull request said back reads to the next session like a reply: it is what the last session was asked.
     if (event.type === "person.message" || event.type === "feedback.sent") turns.push({ role: "person", text: event.text });
-    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|question\.asked)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
+    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|draft\.ready|question\.asked)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
   }
   // The newest reply is the follow-up message itself, given separately (unless the whole of it is asked for).
   if (!whole && turns.at(-1)?.role === "person") turns.pop();
@@ -174,6 +176,21 @@ export class Factory {
       const candidate = n === 2 && !taken.has(name) ? name : `${name}-${n}`;
       if (!taken.has(candidate)) return candidate;
     }
+  }
+
+  /**
+   * Where a task starts, as a person asked: nothing, a start branch, or a
+   * start branch to continue on. Continuing makes that branch the goal's own,
+   * so no other goal that is still going may have it.
+   */
+  private async startFor(body: Record<string, unknown>, repo: RepoConfig): Promise<StartChoice & { branch?: string }> {
+    const read = readStart(body, repo);
+    if ("problem" in read) throw new HttpError(400, read.problem);
+    const { choice } = read;
+    if (!choice.sameBranch) return choice;
+    const other = (await this.store.listGoals()).find((goal) => goal.repoId === repo.id && goal.branch === choice.startBranch && !["merged", "abandoned"].includes(goal.status));
+    if (other) throw new HttpError(409, `The task "${other.title}" already works on the branch ${choice.startBranch}. Reply to that task to go on with it, or remove it first`);
+    return { ...choice, branch: choice.startBranch };
   }
 
   /** The subscription's budget as a session last reported it. Not stored: the next session reports it again. */
@@ -353,17 +370,18 @@ export class Factory {
     const tier = (body.tier ?? "exploration") as Tier;
     if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
     const model = this.model(body.model);
+    const { branch: picked, ...start } = await this.startFor(body, repo);
 
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}),
+      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start,
       // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
-      ...this.firstStage(repo, tier), status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo, tier), status: "queued", branch: picked ?? (await this.branchFor({ goalId: id, title })), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
-    await this.record(id, [{ at: now, type: "factory.queued", text: "Task queued" }]);
+    await this.record(id, [{ at: now, type: "factory.queued", text: ["Task queued", startText(goal)].filter(Boolean).join(". ") }]);
     void this.tick();
     return goal;
   }
@@ -389,6 +407,7 @@ export class Factory {
     if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 4000) : "";
     const model = this.model(body.model);
+    const { branch: picked, ...start } = await this.startFor(body, repo);
 
     const section = (heading: string, html?: string) => (html ? [`## ${heading}`, "", htmlToText(html), ""] : []);
     const lines = [
@@ -415,14 +434,14 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}),
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start,
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
-      ...this.firstStage(repo, tier), status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo, tier), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
-    await this.record(id, [{ at: now, type: "factory.queued", text: `Started from ${ticket.type} ${ticket.id}` }]);
+    await this.record(id, [{ at: now, type: "factory.queued", text: [`Started from ${ticket.type} ${ticket.id}`, startText(goal)].filter(Boolean).join(". ") }]);
     void this.tick();
     return goal;
   }
@@ -449,17 +468,104 @@ export class Factory {
     return goal;
   }
 
+  /** Whether a goal is still on its way to a work item: its sessions draft, they build nothing. */
+  private drafting(goal: Goal): boolean {
+    return goal.draft !== undefined && goal.draft.state !== "created";
+  }
+
+  /**
+   * A request someone sent, to make a backlog item of. A session that only
+   * reads drafts the item; nothing is written anywhere until a person approves
+   * the draft (`approveDraft`).
+   */
+  async createDraft(input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    if (!this.config.azureDevOps.tickets.create) throw new HttpError(403, "Drafting work items is off. Set azureDevOps.tickets.create in factory.yaml to switch it on");
+    const request = typeof body.request === "string" ? body.request.trim() : "";
+    if (request.length < 20 || request.length > 20_000) throw new HttpError(400, "Paste the request: 20 to 20,000 characters");
+    const repoId = typeof body.repoId === "string" ? body.repoId : "";
+    const repo = findRepo(this.config, repoId);
+    if (!repo) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
+    const model = this.model(body.model);
+    const id = newGoalId();
+    const now = new Date().toISOString();
+    const title = requestTitle(request);
+    const goal: Goal = {
+      id, title, description: request, source: "request", repoId, tier: repo.tier.default, ...(model ? { model } : {}),
+      stage: "design", plan: { ...NEW_PLAN }, draft: { request, state: "drafting", questions: [] },
+      status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
+    };
+    await this.store.createGoal(goal);
+    this.publish({ kind: "goal", goal });
+    await this.record(id, [{ at: now, type: "factory.queued", text: "A request, to draft a work item from. Nothing is created until you approve the draft" }]);
+    void this.tick();
+    return goal;
+  }
+
+  /** Goals whose work item is being created right now, so that two clicks do not make two. */
+  private creating = new Set<string>();
+
+  /**
+   * A person approved a draft, as they edited it: the work item is created
+   * from exactly that text, and the goal either ends there or goes on as a
+   * goal started from that work item.
+   */
+  async approveDraft(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    const settings = this.config.azureDevOps.tickets.create;
+    if (!settings || !this.workItems) throw new HttpError(403, "Drafting work items is off. Set azureDevOps.tickets.create in factory.yaml to switch it on");
+    if (!goal.draft || goal.status !== "waiting" || goal.waitingFor !== "draft") throw new HttpError(409, "No draft is waiting for you on this goal");
+    const read = readApproved(body.item);
+    if (!read.item) throw new HttpError(400, read.problem ?? "The item cannot be created as it is");
+    const item = read.item;
+    const start = body.start === true;
+    const repo = findRepo(this.config, goal.repoId);
+    if (!repo) throw new HttpError(400, `No repository "${goal.repoId}" in factory.yaml`);
+    const tier = (body.tier ?? goal.tier) as Tier;
+    if (!TIERS.includes(tier)) throw new HttpError(400, `Tier must be one of ${TIERS.join(", ")}`);
+    if (this.creating.has(goalId)) throw new HttpError(409, "The work item is being created");
+    this.creating.add(goalId);
+    try {
+      let created: { id: number; url: string; assigned: boolean };
+      try {
+        created = await this.workItems.create(item);
+      } catch (error) {
+        throw new HttpError(502, `The work item was not created: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const at = new Date().toISOString();
+      const draft = { ...goal.draft, state: "created" as const, item, questions: [], problem: undefined, workItemId: created.id, workItemUrl: created.url };
+      const made: Partial<Goal> = { draft, title: item.title, workItemId: created.id, workItemUrl: created.url, workItemType: settings.type, waitingFor: undefined };
+      const patch: Partial<Goal> = start
+        // From here it is a goal from a work item like any other: the approved text is the task.
+        ? { ...made, source: "ticket", description: draftText(item), tier, plan: undefined, ...this.firstStage(repo, tier), status: "queued", branch: await this.branchFor({ goalId, title: item.title, workItemId: created.id, workItemType: settings.type }) }
+        : { ...made, status: "drafted", stage: "design", plan: { ...(goal.plan ?? NEW_PLAN), state: "accepted" } };
+      const updated = (await this.update(goalId, patch)) ?? goal;
+      await this.record(goalId, [{
+        at, type: "draft.created",
+        text: `${settings.type} ${created.id} was created in ${settings.project} from the draft you approved${created.assigned ? ", assigned to you" : settings.assign ? ", not assigned: who the access token belongs to could not be read" : ""}. ${start ? "The task starts from it." : "Nothing was started; start it from the ticket list when you want it built."}`,
+        data: { workItemId: created.id, url: created.url },
+      }]);
+      void this.tick();
+      return updated;
+    } finally {
+      this.creating.delete(goalId);
+    }
+  }
+
   async goalForSession(goalId: string): Promise<GoalForSession> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     const base = {
-      id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, prUrl: goal.prUrl, prId: goal.prId,
+      id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, ...(goal.startBranch ? { startBranch: goal.startBranch } : {}), ...(goal.sameBranch ? { sameBranch: true } : {}), prUrl: goal.prUrl, prId: goal.prId,
       workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}),
       // Only the session that is running now is served by the broker.
       ...(goal.status === "running" && goal.sessions !== undefined ? { session: goal.sessions } : {}),
     };
     const reviewed = reviewOn(this.config, findRepo(this.config, goal.repoId));
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
+    if (isPlan(goal) && this.drafting(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), draft: true } };
     if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), ...(this.needsChange(goal) ? { openspec: true } : {}) } };
     if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
     if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
@@ -517,7 +623,10 @@ export class Factory {
     // Saved first, so the follow-up session already gets it.
     if (instruction.length >= 2) await this.saveInstruction({ repoId: goal.repoId, text: instruction, goalId });
     let next: Partial<Goal> = { status: "queued", stage: "build", followUp: text, waitingFor: undefined, question: undefined };
-    if (goal.status === "waiting" && goal.waitingFor === "plan" && goal.plan) {
+    if (goal.status === "waiting" && goal.waitingFor === "draft" && goal.draft) {
+      // An answer to the draft's questions, or a remark on it: the request is looked at again with it.
+      next = { status: "queued", stage: "design", waitingFor: undefined, plan: { ...(goal.plan ?? NEW_PLAN), state: "queued" }, draft: { ...goal.draft, state: "drafting" } };
+    } else if (goal.status === "waiting" && goal.waitingFor === "plan" && goal.plan) {
       // An answer to the planner's questions, or a remark on its plan: the task is looked at again with it,
       // until the checks are used up; then it is built with what is known.
       // A goal built from an OpenSpec change cannot be built without a proposal, so it is always looked at again.
@@ -939,6 +1048,16 @@ export class Factory {
     this.sameSession(goal, session);
     const at = new Date().toISOString();
     const round = goal.plan.round + 1;
+    if (this.drafting(goal) && goal.draft) {
+      // A drafting session answers with a draft, never with a plan, and nothing follows by itself: it waits for a person.
+      const drafted = typeof body.problem === "string" && body.problem ? { questions: [], problem: body.problem.slice(0, 400) } : readDraft(typeof body.answer === "string" ? body.answer.slice(0, 60_000) : undefined);
+      const draft = { ...goal.draft, state: "ready" as const, questions: drafted.questions, problem: drafted.problem, ...(drafted.item ? { item: drafted.item } : {}) };
+      const updated = (await this.update(goalId, { status: "waiting", waitingFor: "draft", stage: "design", draft, plan: { ...goal.plan, state: drafted.item ? "ready" : "unclear", round }, ...(drafted.item ? { title: drafted.item.title } : {}) })) ?? goal;
+      await this.record(goalId, [drafted.item
+        ? { at, type: "draft.ready", text: draftText(drafted.item, drafted.questions), data: { round, criteria: drafted.item.acceptanceCriteria.length, questions: drafted.questions.length } }
+        : { at, type: "draft.problem", text: `No usable draft: ${drafted.problem}. Reply to have the request looked at again${goal.draft.item ? "; the earlier draft is still there" : ""}.` }]);
+      return updated;
+    }
     const needs = this.needsChange(goal);
     const read = typeof body.problem === "string" && body.problem ? { problem: body.problem.slice(0, 400) } : readPlan(typeof body.answer === "string" ? body.answer.slice(0, 60_000) : undefined, { proposal: needs });
     let plan: Plan;
@@ -1029,6 +1148,7 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "No plan is waiting for you on this goal");
+    if (this.drafting(goal)) throw new HttpError(409, "This goal drafts a work item; approve the draft instead");
     const unclear = goal.plan.state === "unclear";
     const needs = this.needsChange(goal);
     if (needs && !goal.plan.proposal) throw new HttpError(409, "This goal is built from an OpenSpec change, and there is no proposal yet. Answer the questions, so that the task is looked at again.");

@@ -12,6 +12,8 @@ import { Metrics } from "./Metrics.tsx";
 import { Office } from "./Office.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
+import { NewDraft } from "./Draft.tsx";
+import { NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const VIEWS = [
@@ -110,6 +112,7 @@ export function App() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [drafting, setDrafting] = useState(false);
   const [office, setOffice] = useState(readOffice);
   const showOffice = (value: boolean) => {
     setOffice(value);
@@ -229,6 +232,11 @@ export function App() {
               Pause
             </button>
           )}
+          {info?.tickets.create && (
+            <button onClick={() => setDrafting(true)} title={`Paste a request and have a ${info.tickets.create.type} drafted from it`}>
+              Draft a ticket
+            </button>
+          )}
           <button className="primary" onClick={() => setCreating(true)} disabled={!info}>
             New task
           </button>
@@ -268,6 +276,7 @@ export function App() {
 
       {view === "inbox" && (
         <Inbox
+          info={info}
           goals={goals.filter((goal) => !goal.removedAt)}
           status={status}
           now={now}
@@ -365,6 +374,17 @@ export function App() {
         )}
       </main>}
 
+      {drafting && info && (
+        <NewDraft
+          info={info}
+          onClose={() => setDrafting(false)}
+          onCreated={(goal) => {
+            setDrafting(false);
+            setSelectedId(goal.id);
+            reload();
+          }}
+        />
+      )}
       {creating && info && (
         <NewTask
           info={info}
@@ -529,6 +549,15 @@ function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onRemove,
           <dd>{goal.repoId}</dd>
           <dt>Tier</dt>
           <dd>{goal.tier}</dd>
+          {goal.startBranch && (
+            <>
+              <dt>Started from</dt>
+              <dd>
+                <code>{goal.startBranch}</code>
+                {goal.sameBranch ? ", and continues on it" : ", on a branch of its own"}
+              </dd>
+            </>
+          )}
           <dt>Model</dt>
           <dd><code>{goal.model ?? models.default}</code>{goal.model ? "" : " (the factory's default)"}</dd>
           <dt>Branch</dt>
@@ -572,6 +601,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
   const [description, setDescription] = useState("");
   const [tier, setTier] = useState<Tier>("exploration");
   const [model, setModel] = useState(info.models.default);
+  const [start, setStart] = useState<Start>(NO_START);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -583,7 +613,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}) }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });
@@ -611,6 +641,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} minLength={10} required />
         </label>
         <ModelCards models={info.models} value={model} onChange={setModel} />
+        <StartBranch repo={info.repos.find((repo) => repo.id === repoId)} value={start} onChange={setStart} />
         <fieldset className="choice">
           <legend>Tier</legend>
           <div className="segmented wide">

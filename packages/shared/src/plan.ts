@@ -56,7 +56,7 @@ const strings = (value: unknown, max: number): string[] | undefined =>
     : undefined;
 
 /** The last fenced JSON block of an answer, parsed; or the whole answer when it is JSON by itself. */
-function lastJson(text: string): unknown {
+export function lastJson(text: string): unknown {
   const blocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]!);
   for (const candidate of [...blocks.reverse(), text]) {
     try {

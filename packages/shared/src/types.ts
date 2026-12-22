@@ -1,6 +1,7 @@
 // Types shared by the API, the broker, the runner and the web app.
 import type { GoalFeedback } from "./feedback.ts";
 import type { GoalOpenSpec, SessionOpenSpec } from "./openspec.ts";
+import type { GoalDraft } from "./draft.ts";
 import type { Plan } from "./plan.ts";
 import type { Question } from "./question.ts";
 import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
@@ -17,20 +18,24 @@ export type Tier = (typeof TIERS)[number];
  * what became of the pull request in Azure DevOps; `stopped` means a person
  * stopped the session.
  */
-export type GoalStatus = "queued" | "running" | "waiting" | "pr_open" | "merged" | "abandoned" | "no_changes" | "stopped" | "failed";
+/** `drafted`: the goal was to draft a work item, the item was created, and nothing was started from it here. */
+export type GoalStatus = "queued" | "running" | "waiting" | "pr_open" | "merged" | "abandoned" | "no_changes" | "stopped" | "failed" | "drafted";
 
 /** What a waiting goal waits for: a plan to accept or questions about the task, a question the agent parked, or more budget. */
-export type WaitingFor = "plan" | "question" | "budget";
+export type WaitingFor = "plan" | "question" | "budget" | "draft";
 
 /** Statuses a goal does not leave. */
-export const FINAL_STATUSES: readonly GoalStatus[] = ["merged", "abandoned", "no_changes", "stopped", "failed"];
+export const FINAL_STATUSES: readonly GoalStatus[] = ["merged", "abandoned", "no_changes", "stopped", "failed", "drafted"];
 
 export interface Goal {
   id: string;
   title: string;
   description: string;
   /** `adhoc` until ticket intake exists (Phase 2). */
-  source: "adhoc" | "ticket";
+  /** `request`: a request someone sent, of which a work item is being drafted (see draft.ts). */
+  source: "adhoc" | "ticket" | "request";
+  /** The work item this goal drafts, until it is created. */
+  draft?: GoalDraft;
   /** The work item the goal was started from. */
   workItemId?: number;
   /** Its type (Product Backlog Item, Bug, Task, ...). */
@@ -44,6 +49,10 @@ export interface Goal {
   stage: Stage;
   status: GoalStatus;
   branch: string;
+  /** The branch a person picked to start from, when not the repository's own (see startBranch.ts). */
+  startBranch?: string;
+  /** The work goes onto `startBranch` itself, and into its pull request, instead of a branch of the goal's own. */
+  sameBranch?: boolean;
   /** The model this goal's sessions run with. Absent: the factory's default (sessions.model). */
   model?: string;
   prUrl?: string;
@@ -127,6 +136,10 @@ export interface Assignment {
   /** Where the session starts, when not defaultBranch; only the agent's commits are moved onto defaultBranch. */
   baseBranch?: string;
   branch: string;
+  /** The goal's branch was there before the goal: the first session checks it out instead of making it. */
+  existingBranch?: boolean;
+  /** The repository's real default branch, when `defaultBranch` is a start branch a person picked. A reviewer takes the repository's own rules from here. */
+  rulesBranch?: string;
   /** Path on the broker that proxies this session's repository. */
   gitPath: string;
   /** The folder the repository is cloned into, under the work folder. */
@@ -155,7 +168,8 @@ export interface Assignment {
   /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
   questions?: { max: number; waitMinutes: number };
   /** Set when this session is the readiness check: it reads the task and the code and reports a plan or questions; it changes nothing. */
-  plan?: { round: number; history: ChatTurn[]; openspec?: boolean };
+  /** With `draft`, the session drafts a work item from a request instead of planning a task (see draft.ts). */
+  plan?: { round: number; history: ChatTurn[]; openspec?: boolean; draft?: boolean };
   /** Set when a plan was accepted: what the session builds, in the planner's words, and what a person answered on the way. */
   planned?: { text: string; history: ChatTurn[] };
   /** Set when the goal is built from an OpenSpec change. */
@@ -224,7 +238,7 @@ export interface DotnetFormat {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
   followUp?: FollowUp;
   /** The number of the session that is running for the goal now, when one is. A token for another session is refused. */
   session?: number;

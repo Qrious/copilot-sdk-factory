@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -100,4 +100,57 @@ test("write-back: a state and a comment go to the work item as one JSON patch, t
   await assert.rejects(updateWorkItem(org, "not-a-real-pat", 104, { state: "Nope" }), /did not update work item 104 \(400\): TF401320/);
   answer([["/_apis/wit/workitems/104", "<html>Sign in</html>", 203]]);
   await assert.rejects(updateWorkItem(org, "not-a-real-pat", 104, { state: "Done" }), /rejected the access token/);
+});
+
+test("the open pull request of a branch: the oldest one for exactly that branch, with where it goes; none is none", async () => {
+  const asked = answer([["/pullrequests?", { value: [
+    { pullRequestId: 44, sourceRefName: "refs/heads/feature/orders", targetRefName: "refs/heads/main" },
+    { pullRequestId: 31, sourceRefName: "refs/heads/feature/orders", targetRefName: "refs/heads/release/2" },
+    { pullRequestId: 12, sourceRefName: "refs/heads/feature/orders-two", targetRefName: "refs/heads/main" },
+  ] }]]);
+  assert.deepEqual(await findOpenPullRequest(org, repo, "pat", "feature/orders"), { id: 31, url: "https://dev.azure.com/contoso/Source%20A/_git/orders-api/pullrequest/31", targetBranch: "release/2" });
+  assert.match(asked[0]!.url, /searchCriteria\.sourceRefName=refs%2Fheads%2Ffeature%2Forders&searchCriteria\.status=active/);
+  assert.equal(asked[0]!.init.redirect, "error");
+  answer([["/pullrequests?", { value: [] }]]);
+  assert.equal(await findOpenPullRequest(org, repo, "pat", "feature/orders"), undefined);
+  answer([["/pullrequests?", "no", 500]]);
+  await assert.rejects(findOpenPullRequest(org, repo, "pat", "feature/orders"), /did not list the pull requests of feature\/orders \(500\)/);
+});
+
+const draft = { title: "Export <orders>", description: "First paragraph\nwith a line.\n\nSecond & last.", acceptanceCriteria: ["Shows \"rows\"", "<script>alert(1)</script>"], outOfScope: ["Excel"] };
+
+test("a draft becomes a work item's HTML with every character of it escaped", () => {
+  assert.deepEqual(draftHtml(draft), {
+    description: "<p>First paragraph<br>with a line.</p><p>Second &amp; last.</p><p><b>Out of scope</b></p><ul><li>Excel</li></ul>",
+    acceptance: "<ul><li>Shows &quot;rows&quot;</li><li>&lt;script&gt;alert(1)&lt;/script&gt;</li></ul>",
+  });
+  assert.equal(draftHtml({ ...draft, outOfScope: [] }).description, "<p>First paragraph<br>with a line.</p><p>Second &amp; last.</p>");
+});
+
+test("creating a work item: one JSON patch to the configured project and type, assigned to the token's owner when that can be read", async () => {
+  const asked = answer([["/_apis/connectionData", { authenticatedUser: { providerDisplayName: "Robin", properties: { Account: { $value: "robin@contoso.example" } } } }], ["/_apis/wit/workitems/$User%20Story", { id: 812 }]]);
+  const created = await createWorkItem(org, "pat", { project: "Tickets A", type: "User Story", assign: true }, draft);
+  assert.deepEqual(created, { id: 812, url: "https://dev.azure.com/contoso/Tickets%20A/_workitems/edit/812", assigned: true });
+  const post = asked.find((call) => call.init.method === "POST")!;
+  assert.equal(post.url, "https://dev.azure.com/contoso/Tickets%20A/_apis/wit/workitems/$User%20Story?api-version=7.1");
+  assert.equal((post.init.headers as Record<string, string>)["content-type"], "application/json-patch+json");
+  assert.equal(post.init.redirect, "error");
+  assert.deepEqual((JSON.parse(String(post.init.body)) as Array<{ path: string; value: string }>).map((change) => [change.path, change.value]), [
+    ["/fields/System.Title", "Export <orders>"],
+    ["/fields/System.Description", draftHtml(draft).description],
+    ["/fields/Microsoft.VSTS.Common.AcceptanceCriteria", draftHtml(draft).acceptance],
+    ["/fields/System.AssignedTo", "robin@contoso.example"],
+  ]);
+
+  // Not asked to assign: nobody is looked up. An owner that cannot be read: created all the same, and said.
+  const plain = answer([["/_apis/wit/workitems/", { id: 813 }]]);
+  assert.equal((await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false }, draft)).assigned, false);
+  assert.equal(plain.length, 1);
+  answer([["/_apis/connectionData", "no", 500], ["/_apis/wit/workitems/", { id: 814 }]]);
+  assert.deepEqual([(await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: true }, draft)).id, (await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: true }, draft)).assigned], [814, false]);
+
+  answer([["/_apis/wit/workitems/", { message: "VS402323: Work item type Story does not exist in project Tickets." }, 400]]);
+  await assert.rejects(createWorkItem(org, "pat", { project: "Tickets", type: "Story", assign: false }, draft), /did not create the Story in Tickets \(400\): VS402323/);
+  answer([["/_apis/wit/workitems/", "<html>Sign in</html>", 203]]);
+  await assert.rejects(createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false }, draft), /rejected the access token.*Work Items \(read and write\) scope/);
 });

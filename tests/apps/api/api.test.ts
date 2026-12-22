@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseConfig, verifySessionToken, type Goal, type PrFeedback, type TicketDetail } from "@cf/shared";
+import { computeMetrics, parseConfig, verifySessionToken, type Goal, type PrFeedback, type TicketDetail } from "@cf/shared";
 import { Factory, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { podEvent } from "../../../apps/api/src/server.ts";
@@ -1085,7 +1085,7 @@ test("write-back: the work item follows its goal, each moment once, and a failed
   const store = new MemoryStore();
   const written: Array<[number, { state?: string; comment?: string }]> = [];
   let fail = false;
-  const workItems = { update: async (id: number, change: { state?: string; comment?: string }) => { if (fail) throw new Error("TF401320: no such state"); written.push([id, change]); } };
+  const workItems = { update: async (id: number, change: { state?: string; comment?: string }) => { if (fail) throw new Error("TF401320: no such state"); written.push([id, change]); }, create: async () => ({ id: 1, url: "https://dev.azure.com/contoso/Tickets/_workitems/edit/1", assigned: true }) };
   let prState: "active" | "completed" = "active";
   const pullRequests = { state: async () => ({ state: prState }) };
   const factory = new Factory(withIntake, store, new FakeLauncher(), "key", { workItems, pullRequests, prCheckMs: 0 });
@@ -1244,4 +1244,121 @@ test("openspec: a critical proposal waits for a person; without a usable proposa
     await factory.finishPlan(routine.id, { problem: "the planner did not finish in 10 minutes" });
   }
   assert.equal((await store.getGoal(routine.id))!.status, "waiting");
+});
+
+test("start branch: a task can start from a branch a person picks, on its own branch or on that branch itself", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(config, store, new FakeLauncher(), "key");
+  const usual = await factory.createAdhocGoal({ ...task, startBranch: "main" });
+  assert.deepEqual([usual.startBranch, usual.sameBranch], [undefined, undefined], "the default branch is no choice");
+
+  const own = await factory.createAdhocGoal({ ...task, startBranch: "feature/orders" });
+  assert.equal(own.startBranch, "feature/orders");
+  assert.notEqual(own.branch, "feature/orders", "it gets a branch of its own");
+  assert.match((await store.listEvents(own.id))[0]!.text, /Task queued\. Starts from feature\/orders; its pull request goes into feature\/orders/);
+  await factory.tick();
+  assert.deepEqual((({ startBranch, sameBranch, branch }) => ({ startBranch, sameBranch, branch }))(await factory.goalForSession(own.id)), { startBranch: "feature/orders", sameBranch: undefined, branch: own.branch });
+
+  const same = await factory.createAdhocGoal({ ...task, startBranch: "feature/orders", sameBranch: true });
+  assert.deepEqual([same.branch, same.sameBranch], ["feature/orders", true], "the branch is the goal's branch");
+  await factory.tick();
+  assert.equal((await factory.goalForSession(same.id)).sameBranch, true);
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "feature/orders", sameBranch: true }), /already works on the branch feature\/orders/);
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "main", sameBranch: true }), /never pushes to main/);
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "not a branch" }), /is not a branch name/);
+  // Another goal's own branch is not taken by naming it.
+  assert.notEqual((await factory.createAdhocGoal({ ...task, startBranch: own.branch })).branch, own.branch);
+});
+
+const withCreate = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets, create: { type: User Story } }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5 }
+`);
+const request = "Subject: Orders as a file\n\nHi, could the sales managers get the orders they see as a file for a spreadsheet? Thanks.";
+const drafted = { title: "Export the orders list as CSV", description: "Sales managers want the orders they see as a file for a spreadsheet.", acceptanceCriteria: ["A download holds the rows the filter shows"], outOfScope: ["Excel files"] };
+const draftAnswer = (value: unknown) => ({ answer: `\`\`\`json\n${JSON.stringify(value)}\n\`\`\`` });
+function draftFactory(fail = false) {
+  const store = new MemoryStore();
+  const created: unknown[] = [];
+  const workItems = {
+    update: async () => {},
+    create: async (item: unknown) => {
+      if (fail) throw new Error("Azure DevOps did not create the User Story in Tickets (400): VS402323");
+      created.push(item);
+      return { id: 500 + created.length, url: `https://dev.azure.com/contoso/Tickets/_workitems/edit/${500 + created.length}`, assigned: true };
+    },
+  };
+  return { store, created, factory: new Factory(withCreate, store, new FakeLauncher(), "key", { workItems }) };
+}
+
+test("draft: a request is drafted by a read-only session, waits for a person, and is drafted again on a reply", async () => {
+  const { store, created, factory } = draftFactory();
+  const goal = await factory.createDraft({ repoId: "orders-api", request });
+  assert.deepEqual([goal.source, goal.stage, goal.title, goal.draft?.state], ["request", "design", "Orders as a file", "drafting"]);
+  await factory.tick();
+  const session = await factory.goalForSession(goal.id);
+  assert.deepEqual(session.plan, { round: 1, history: [], draft: true }, "a plan session, told to draft");
+  assert.equal(session.description, request);
+  await assert.rejects(factory.finish(goal.id, { outcome: "pushed", summary: "x" }), /plan session is running/, "it cannot end in a result");
+
+  const waiting = await factory.finishPlan(goal.id, draftAnswer({ ...drafted, questions: ["Which separator?"] }));
+  assert.deepEqual([waiting.status, waiting.waitingFor, waiting.title, waiting.draft?.state], ["waiting", "draft", drafted.title, "ready"]);
+  assert.deepEqual(waiting.draft?.questions, ["Which separator?"]);
+  assert.equal(created.length, 0, "nothing is created by a draft");
+  await assert.rejects(factory.acceptPlan(goal.id), /No plan is waiting/);
+
+  assert.equal((await factory.reply(goal.id, { text: "A point. And call it an export." })).draft?.state, "drafting");
+  await factory.tick();
+  const again = await factory.goalForSession(goal.id);
+  assert.equal(again.plan?.round, 2);
+  assert.deepEqual(again.plan?.history.map((turn) => turn.role), ["agent", "person"], "the earlier draft and the answer go to the next session");
+  // A session that gives nothing usable keeps the earlier draft for the person.
+  const kept = await factory.finishPlan(goal.id, { problem: "the session did not finish in 10 minutes" });
+  assert.deepEqual([kept.status, kept.draft?.problem, kept.draft?.item?.title], ["waiting", "the session did not finish in 10 minutes", drafted.title]);
+  assert.equal((await store.getGoal(goal.id))!.autoSessions, 2, "drafting sessions are the factory's own, not follow-ups");
+});
+
+test("draft: approving creates the work item from the text the person sent, once, and ends the goal or starts it", async () => {
+  const { store, created, factory } = draftFactory();
+  const ready = async () => {
+    const goal = await factory.createDraft({ repoId: "orders-api", request });
+    await factory.tick();
+    await factory.finishPlan(goal.id, draftAnswer(drafted));
+    return goal;
+  };
+  const one = await ready();
+  await assert.rejects(factory.approveDraft(one.id, { item: { ...drafted, acceptanceCriteria: [] } }), /at least one acceptance criterion/);
+  const edited = { ...drafted, title: "Orders list: CSV export", acceptanceCriteria: ["Edited by a person"] };
+  const [first, second] = await Promise.allSettled([factory.approveDraft(one.id, { item: edited }), factory.approveDraft(one.id, { item: edited })]);
+  assert.equal(first.status, "fulfilled");
+  assert.equal(second.status, "rejected", "a second click does not make a second work item");
+  assert.deepEqual(created, [edited], "the person's text, not the session's");
+  const done = (await store.getGoal(one.id))!;
+  assert.deepEqual([done.status, done.title, done.workItemId, done.workItemType, done.draft?.state], ["drafted", "Orders list: CSV export", 501, "User Story", "created"]);
+  assert.match((await store.listEvents(one.id)).at(-1)!.text, /^User Story 501 was created in Tickets from the draft you approved, assigned to you\. Nothing was started/);
+  await assert.rejects(factory.approveDraft(one.id, { item: edited }), /No draft is waiting/);
+
+  const two = await ready();
+  const started = await factory.approveDraft(two.id, { item: drafted, start: true, tier: "routine" });
+  assert.deepEqual([started.status, started.stage, started.source, started.tier, started.workItemId, started.plan], ["queued", "build", "ticket", "routine", 502, undefined]);
+  assert.match(started.description, /^Export the orders list as CSV\n\n[\s\S]*Acceptance criteria:\n- A download holds/, "the approved text is the task");
+  await factory.tick();
+  const build = await factory.goalForSession(two.id);
+  assert.deepEqual([build.plan, build.workItemId], [undefined, 502], "a build session now, linked to the work item");
+  assert.equal(computeMetrics(await store.listGoals(), []).outcomes.active, 1, "a request that only became a work item is not counted as a task");
+});
+
+test("draft: off unless factory.yaml says where work items go; a refusal by Azure DevOps leaves the draft waiting", async () => {
+  const off = new Factory(config, new MemoryStore(), new FakeLauncher(), "key");
+  await assert.rejects(off.createDraft({ repoId: "orders-api", request }), /Drafting work items is off.*azureDevOps\.tickets\.create/);
+  const { store, factory } = draftFactory(true);
+  await assert.rejects(factory.createDraft({ repoId: "orders-api", request: "too short" }), /Paste the request/);
+  const goal = await factory.createDraft({ repoId: "orders-api", request });
+  await factory.tick();
+  await factory.finishPlan(goal.id, draftAnswer(drafted));
+  await assert.rejects(factory.approveDraft(goal.id, { item: drafted }), /The work item was not created: Azure DevOps did not create the User Story in Tickets \(400\): VS402323/);
+  assert.deepEqual([(await store.getGoal(goal.id))!.status, (await store.getGoal(goal.id))!.waitingFor], ["waiting", "draft"]);
 });

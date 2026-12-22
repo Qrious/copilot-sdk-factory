@@ -238,3 +238,41 @@ test("workspace: a goal's first session refuses a branch that is already on the 
   const { workRoot, workspace } = session(srv, a, 1);
   await assert.rejects(prepare(a, srv.url, workRoot, workspace), /feature\/7-export already exists.*did not make it/s);
 });
+
+test("workspace: a task that starts from a picked branch is cut from it, and holds its commits", async () => {
+  const srv = server();
+  const a = assignment({ defaultBranch: "linux", rulesBranch: "main" });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  assert.equal(prepared.base, "linux");
+  writeFileSync(join(workspace, "new.txt"), "new\n");
+  sh(workspace, "add", "-A");
+  sh(workspace, "commit", "-m", "On the feature");
+  assert.deepEqual(await deliver(a, workspace, prepared), { commits: 1, pushed: true });
+  assert.deepEqual(log(srv.url, "linux..factory/g1-task"), ["On the feature"], "against its start branch, the branch holds the task's commit only");
+});
+
+test("workspace: a task that continues on a branch adds its commits to that branch, from the first session on", async () => {
+  const srv = server();
+  const a = assignment({ branch: "linux", existingBranch: true });
+  const { workRoot, workspace } = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  assert.equal(sh(workspace, "rev-parse", "--abbrev-ref", "HEAD"), "linux");
+  assert.ok(files(srv.url, "linux").includes("LINUX_ONLY.md"));
+  assert.deepEqual(await deliver(a, workspace, prepared), { commits: 0, pushed: false }, "what was on the branch already is not this session's work");
+  writeFileSync(join(workspace, "more.txt"), "more\n");
+  sh(workspace, "add", "-A");
+  sh(workspace, "commit", "-m", "Went on");
+  assert.deepEqual(await deliver(a, workspace, prepared), { commits: 1, pushed: true });
+  assert.deepEqual(log(srv.url, "linux").slice(0, 2), ["Went on", "Linux support"], "on top of what was there");
+});
+
+test("workspace: a start branch that is not on the server is said in plain words", async () => {
+  const srv = server();
+  const gone = assignment({ defaultBranch: "feature/typo" });
+  const one = session(srv, gone, 1);
+  await assert.rejects(prepare(gone, srv.url, one.workRoot, one.workspace), /The branch feature\/typo is not in r, so the session could not start from it/);
+  const same = assignment({ branch: "feature/typo", existingBranch: true });
+  const two = session(srv, same, 2);
+  await assert.rejects(prepare(same, srv.url, two.workRoot, two.workspace), /The branch feature\/typo is not in r, so the session could not continue on it/);
+});

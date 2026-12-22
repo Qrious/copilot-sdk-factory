@@ -292,6 +292,13 @@ button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .suggestion-actions { display: flex; flex-direction: column; gap: 0.35rem; }
 .waiting-note { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; margin: 0 0 0.5rem; padding: 0.5rem 0.7rem; border: 1px solid var(--warn); border-radius: 10px; font-size: 0.88rem; }
 .feedback-comments > .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-card { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; max-width: 46rem; }
+.draft-card label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; }
+.draft-card textarea, .draft-card input { width: 100%; font-weight: 400; padding: 0.5rem 0.7rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.draft-card textarea { resize: vertical; }
+.draft-card select { padding: 0.4rem 0.6rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.draft-actions .muted { margin-left: auto; font-size: 0.82rem; }
 .plan-list { margin: 0.2rem 0 0; padding-left: 1.2rem; font-size: 0.88rem; display: flex; flex-direction: column; gap: 0.15rem; }
 .inbox-card { padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
 .inbox-card.bad { border-color: var(--bad); }

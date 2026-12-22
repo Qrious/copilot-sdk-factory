@@ -149,7 +149,7 @@ export async function askForVerdict(reviewer: Reviewer, prompt: (nonce: string) 
 
 export async function runReview(assignment: Assignment, broker: Broker, cloneUrl: string, workRoot: string, workspace: string, settings: Array<[string, string]>, reviewer: Reviewer): Promise<ReviewReport> {
   const review = assignment.review!;
-  const { head, from } = await prepareReview(assignment, cloneUrl, workRoot, workspace, settings);
+  const { head, from, rules: rulesFrom } = await prepareReview(assignment, cloneUrl, workRoot, workspace, settings);
   broker.event("runner.clone", `Cloned ${assignment.repoId} at ${assignment.branch} (${head.slice(0, 10)}) to review it, read only`);
 
   const range = [`${from}..${head}`];
@@ -169,7 +169,7 @@ export async function runReview(assignment: Assignment, broker: Broker, cloneUrl
   writeFileSync(`${packet}/change.diff`, patch);
   writeFileSync(`${packet}/author-summary.md`, `${review.authorSummary || "The author left no summary."}\n`);
   // The repository's own rules come from where the branch left the default branch, never from the revision under review.
-  const rules = await rulesAt(workspace, from);
+  const rules = await rulesAt(workspace, rulesFrom);
   if (rules !== undefined) writeFileSync(`${packet}/repository-rules.md`, rules);
   broker.event("review.start", `Review round ${review.round}: ${files.length} file${files.length === 1 ? "" : "s"}, ${lines} line${lines === 1 ? "" : "s"}${review.findings.length ? `, ${review.findings.length} finding${review.findings.length === 1 ? "" : "s"} open from before` : ""}`);
 

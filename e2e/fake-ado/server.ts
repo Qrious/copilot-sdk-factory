@@ -311,7 +311,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const body = JSON.parse(await readBody(req)) as { tag?: string };
         item["System.Tags"] = [item["System.Tags"], body.tag].filter(Boolean).join("; ");
       }
-      return json(res, 200, { state: item["System.State"], tags: item["System.Tags"] ?? "", history: history[Number(parts[2])] ?? [] });
+      return json(res, 200, { state: item["System.State"], tags: item["System.Tags"] ?? "", history: history[Number(parts[2])] ?? [], fields: item });
     }
     if (parts[1] === "wiql" && req.method === "GET") return json(res, 200, { query: lastWiql });
     // /_e2e/tree/<project>/<repo>/<branch...>: the branch's files, and its commits since main.
@@ -342,6 +342,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const sourceSha = run(gitDir(pr.project, pr.repository), ["rev-parse", pr.sourceRefName]).trim();
       builds.unshift({ id: 100 + builds.length, project: pr.project, pullRequestId: pr.pullRequestId, result: body.result ?? "failed", sourceSha, error: body.error ?? "a test failed" });
       return json(res, 200, builds[0]);
+    }
+    // A pull request a person opened themselves, for a branch a task then continues on.
+    if (parts[1] === "prs" && parts[2] === "open" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as { project: string; repository: string; source: string; target: string };
+      const opened: PullRequest = { sourceRefName: `refs/heads/${body.source}`, targetRefName: `refs/heads/${body.target}`, title: "Opened by a person", description: "", isDraft: false, pullRequestId: pullRequests.length + 1, project: body.project, repository: body.repository, status: "active" } as PullRequest;
+      pullRequests.push(opened);
+      return json(res, 201, opened);
     }
     if (parts[1] === "prs" && pr && parts[3] === "complete" && req.method === "POST") {
       pr.status = "completed";
@@ -384,6 +391,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       else item[op.path.replace("/fields/", "")] = op.value;
     }
     return json(res, 200, { id: Number(parts[4]) });
+  }
+  if (parts[1] === "_apis" && parts[2] === "connectionData") return json(res, 200, { authenticatedUser: { providerDisplayName: "E2E User", properties: { Account: { $type: "System.String", $value: "e2e.user@example.invalid" } } } });
+  // Creating a work item: POST /{org}/{project}/_apis/wit/workitems/${type}, a JSON patch of fields.
+  if (parts[2] === "_apis" && parts[3] === "wit" && parts[4]?.toLowerCase() === "workitems" && parts[5]?.startsWith("$") && req.method === "POST") {
+    if (!String(req.headers["content-type"]).includes("application/json-patch+json")) return json(res, 415, { message: "a work item is created with a JSON patch" });
+    const patch = JSON.parse(await readBody(req)) as Array<{ op: string; path: string; value: unknown }>;
+    const type = decodeURIComponent(parts[5].slice(1));
+    if (type !== "Product Backlog Item") return json(res, 400, { message: `VS402323: Work item type ${type} does not exist in project ${decodeURIComponent(parts[1]!)}.` });
+    const id = Math.max(...Object.keys(WORK_ITEMS).map(Number)) + 1;
+    const fields: Record<string, unknown> = { "System.WorkItemType": type, "System.State": "New", "System.TeamProject": decodeURIComponent(parts[1]!), "System.Tags": "" };
+    for (const change of patch) fields[change.path.replace("/fields/", "")] = change.path === "/fields/System.AssignedTo" ? { displayName: "E2E User", uniqueName: change.value } : change.value;
+    (WORK_ITEMS as Record<number, Record<string, unknown>>)[id] = fields;
+    return json(res, 200, { id, fields });
   }
   // Organization-level work item calls: not tied to a project.
   if (parts[1] === "_apis" && parts[2] === "wit" && req.method === "POST") {
@@ -465,6 +485,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const pr: PullRequest = { ...body, pullRequestId: pullRequests.length + 1, project, repository, status: "active" };
       pullRequests.push(pr);
       return json(res, 201, pr);
+    }
+    // The open pull requests of one branch (searchCriteria.sourceRefName, searchCriteria.status=active).
+    if (req.method === "GET" && rest.length === 4) {
+      const source = url.searchParams.get("searchCriteria.sourceRefName");
+      return json(res, 200, { value: pullRequests.filter((p) => p.repository === repository && p.status === "active" && (!source || p.sourceRefName === source)) });
     }
     if (req.method === "POST" && rest.length === 6 && rest[5] === "threads") {
       const pr = pullRequests.find((p) => p.pullRequestId === Number(rest[4]) && p.repository === repository);

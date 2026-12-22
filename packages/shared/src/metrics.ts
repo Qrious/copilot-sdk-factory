@@ -106,6 +106,8 @@ export function failureCause(summary: string): string {
 const round = (value: number | undefined, digits = 1) => (value === undefined ? undefined : Math.round(value * 10 ** digits) / 10 ** digits);
 
 export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new Date(), weeks = 8): Metrics {
+  // A request that only became a work item is not a task the factory built: it is counted nowhere.
+  goals = goals.filter((goal) => goal.source !== "request");
   const to = now.getTime();
   const firstWeek = new Date(`${weekOf(new Date(to - (weeks - 1) * 7 * 24 * HOUR).toISOString())}T00:00:00Z`).getTime();
   const inPeriod = (iso: string) => Date.parse(iso) >= firstWeek && Date.parse(iso) <= to;
@@ -248,7 +250,7 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
     }
     if (goal.status === "failed") repo.failed += 1;
 
-    const key = { merged: "merged", abandoned: "abandoned", failed: "failed", no_changes: "noChanges", stopped: "stopped", pr_open: "inReview", running: "active", queued: "active", waiting: "active" } as const;
+    const key = { merged: "merged", abandoned: "abandoned", failed: "failed", no_changes: "noChanges", stopped: "stopped", pr_open: "inReview", running: "active", queued: "active", waiting: "active", drafted: "active" } as const;
     outcomes[key[goal.status]] += 1;
   }
 

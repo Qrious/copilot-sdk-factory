@@ -109,7 +109,9 @@ export function prompt(assignment: Assignment): string {
   const lines = [
     base
       ? `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}", which starts from "${base}". "${base}" carries what the code needs to build and run here. Only your own commits go into the pull request, which targets "${assignment.defaultBranch}".`
-      : `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}" (cut from "${assignment.defaultBranch}").`,
+      : assignment.existingBranch
+        ? `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}". That branch was there before this task and holds other people's commits: you continue on it. Add your commits on top. Never rewrite, squash, rebase or force-push what is already on it.`
+        : `You are working in a clone of the repository "${assignment.repoId}", on the branch "${assignment.branch}" (cut from "${assignment.defaultBranch}").`,
     "",
     `# Task: ${assignment.title}`,
     "",
@@ -239,7 +241,7 @@ export type NextTurn = string | { text: string; minutes?: number; replaces?: boo
 export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: (said: string) => Promise<NextTurn | undefined>, reviewer?: ReviewerRun): Promise<SessionOutcome> {
   const policy: Policy = reviewer
     ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true, ...(reviewer.role ? { role: reviewer.role } : {}) }
-    : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
+    : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch, ...(assignment.existingBranch ? { keepHistory: true } : {}) };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
   let lastMessage = "";

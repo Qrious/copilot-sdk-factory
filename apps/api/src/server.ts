@@ -113,6 +113,10 @@ export function publicServer(options: PublicServerOptions): Server {
 
     const budgetMatch = /^\/api\/goals\/([a-z0-9]+)\/budget$/.exec(path);
     if (budgetMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.decideBudget(budgetMatch[1]!, await readJson(req)) });
+    // A request to draft a work item from, and the approval of its draft: the one step that creates the work item.
+    if (path === "/api/drafts" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createDraft(await readJson(req)) });
+    const draftMatch = /^\/api\/goals\/([a-z0-9]+)\/draft\/approve$/.exec(path);
+    if (draftMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.approveDraft(draftMatch[1]!, await readJson(req)) });
     const planMatch = /^\/api\/goals\/([a-z0-9]+)\/plan\/accept$/.exec(path);
     if (planMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.acceptPlan(planMatch[1]!) });
     const feedbackMatch = /^\/api\/goals\/([a-z0-9]+)\/feedback$/.exec(path);
@@ -141,7 +145,7 @@ export function publicServer(options: PublicServerOptions): Server {
         feeds: config.azureDevOps.feeds,
         models: { default: config.sessions.model, offered: offeredModels(config) },
         branchName: { ...(await factory.branchPattern()), placeholders: BRANCH_PLACEHOLDERS },
-        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes },
+        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes, ...(config.azureDevOps.tickets.create ? { create: { project: config.azureDevOps.tickets.create.project, type: config.azureDevOps.tickets.create.type } } : {}) },
         status: await factory.status(),
       });
     }

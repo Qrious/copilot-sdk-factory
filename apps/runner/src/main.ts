@@ -108,7 +108,7 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   const prepared = await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth);
   broker.event("runner.clone", assignment.baseBranch
     ? `Cloned ${assignment.repoId} from ${assignment.baseBranch}; only this goal's commits will go to ${assignment.defaultBranch}`
-    : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists || assignment.fix ? ` and continued ${assignment.branch}` : ` and created ${assignment.branch}`}`);
+    : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists || assignment.fix ? ` and continued ${assignment.branch}` : assignment.existingBranch ? ` and continued on ${assignment.branch}, which was there already` : ` and created ${assignment.branch} from ${assignment.defaultBranch}`}`);
   for (const repo of await cloneAlongside(assignment, brokerUrl, workRoot, auth)) {
     broker.event(repo.error ? "runner.error" : "runner.clone", repo.error ? `Could not clone ${repo.name} alongside: ${repo.error}` : `Cloned ${repo.name} alongside, read only, into ${repo.path}`);
   }
@@ -134,7 +134,7 @@ async function run(assignment: Assignment): Promise<SessionResult> {
     finished = true;
     if (!assignment.dotnetFormat) return;
     try {
-      const formatted = await runDotnetFormat(assignment.dotnetFormat, workRoot, workspace, `origin/${prepared.base}`);
+      const formatted = await runDotnetFormat(assignment.dotnetFormat, workRoot, workspace, assignment.existingBranch ? prepared.startHead : `origin/${prepared.base}`);
       if (formatted.problem) broker.event("runner.format", `dotnet format did not run: ${formatted.problem}. The change is delivered as the session left it.`);
       else if (formatted.files > 0) broker.event("runner.format", formatted.changed.length > 0 ? `dotnet format changed ${formatted.changed.length} of the ${formatted.files} files this goal touched (${formatted.changed.slice(0, 8).join(", ")}); committed` : `dotnet format had nothing to change in the ${formatted.files} files this goal touched`);
     } catch (error) {

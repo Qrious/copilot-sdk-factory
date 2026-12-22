@@ -4,6 +4,14 @@ azureDevOps:
   tickets:                      # the board's Plan column lists these, from every project in the organization
     project: Tickets            # where new PBIs go (used later in Phase 2); optional
     timeZone: UTC               # whose "today" decides the current sprint, e.g. Europe/London
+    # Drafting work items: paste a request on the board, a read-only session
+    # drafts the item, and when you approve the draft the factory creates it
+    # here. Left out: nothing is ever created. The access token then needs
+    # the Work Items (read and write) scope.
+    # create:
+    #   project: Tickets          # left out: tickets.project
+    #   type: Product Backlog Item   # or User Story, Issue: a type your process has
+    #   assign: true              # assign it to the token's owner, so that it shows in your list
     # Tickets of yours with this tag become goals by themselves, at each
     # fetch of the list. The repository comes from the tag ("factory:orders-api"),
     # else from `repo` here, else it is the only one. Each work item is taken

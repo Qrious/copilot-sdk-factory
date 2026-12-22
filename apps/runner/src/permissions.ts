@@ -31,6 +31,8 @@ export interface Policy {
   scratch: string[];
   /** False when the runner pushes at the end instead (a repository with a base branch). */
   pushAllowed?: boolean;
+  /** The branch holds other people's commits (a goal that continues on a branch a person named): a push that replaces them is refused. */
+  keepHistory?: boolean;
   /** The MCP servers the session was configured with (from the board). */
   mcpServers?: string[];
   /** A review session: it reads the workspace and its scratch folders, and changes nothing. */
@@ -114,6 +116,9 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (parts.length === 0) return deny("hard-deny", "empty command");
       for (const part of parts) {
         for (const [pattern, reason] of NEVER) if (pattern.test(part)) return deny("hard-deny", reason);
+        if (policy.keepHistory && /^git\s+(.*\s)?push\b.*(\s(--force\S*|-[A-Za-z]*f[A-Za-z]*|--mirror|--delete|-d)(\s|$)|\s\+\S|\s:\S)/.test(part)) {
+          return deny("hard-deny", "this branch was there before the task and holds other people's commits; add commits on top and push without force");
+        }
         if (policy.pushAllowed === false && /^git\s+(.*\s)?push\b/.test(part)) {
           return deny("hard-deny", "commit only; the factory pushes when the session ends, because only your commits (not the base branch's) go into the pull request");
         }

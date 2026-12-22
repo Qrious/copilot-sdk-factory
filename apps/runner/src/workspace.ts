@@ -45,15 +45,27 @@ const remote = (branch: string) => `+refs/heads/${branch}:refs/remotes/origin/${
  */
 export async function prepare(assignment: Assignment, cloneUrl: string, workRoot: string, workspace: string, settings: Array<[string, string]> = []): Promise<Prepared> {
   const base = assignment.baseBranch ?? assignment.defaultBranch;
-  await git(workRoot, [...settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "clone", "--depth", DEPTH, "--branch", base, cloneUrl, workspace]);
+  try {
+    await git(workRoot, [...settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "clone", "--depth", DEPTH, "--branch", base, cloneUrl, workspace]);
+  } catch (error) {
+    // A start branch is typed by a person; say so when it is not there, instead of git's own words only.
+    if (/Remote branch .* not found/i.test(error instanceof Error ? error.message : String(error))) throw new Error(`The branch ${base} is not in ${assignment.repoId}, so the session could not start from it. Check the name and start the task again.`);
+    throw error;
+  }
   for (const [key, value] of settings) await git(workspace, ["config", key, value]);
   await git(workspace, ["config", "user.name", assignment.commitName]);
   await git(workspace, ["config", "user.email", assignment.commitEmail]);
   if (assignment.baseBranch) await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.defaultBranch)]);
 
   // An answer to a review continues the branch the review looked at.
-  if (assignment.followUp?.branchExists || assignment.fix) {
-    await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.branch)]);
+  // So does a goal that continues on a branch a person named: it was there before the goal.
+  if (assignment.followUp?.branchExists || assignment.fix || assignment.existingBranch) {
+    try {
+      await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.branch)]);
+    } catch (error) {
+      if (!assignment.existingBranch || assignment.followUp?.branchExists || assignment.fix) throw error;
+      throw new Error(`The branch ${assignment.branch} is not in ${assignment.repoId}, so the session could not continue on it. Check the name and start the task again.`);
+    }
     if (!assignment.baseBranch) {
       await git(workspace, ["checkout", "-b", assignment.branch, `origin/${assignment.branch}`]);
     } else {
@@ -86,7 +98,7 @@ export async function prepare(assignment: Assignment, cloneUrl: string, workRoot
  * checked out without a local branch, and the commit it left the default
  * branch at. The change under review is everything between the two.
  */
-export async function prepareReview(assignment: Assignment, cloneUrl: string, workRoot: string, workspace: string, settings: Array<[string, string]> = []): Promise<{ head: string; from: string }> {
+export async function prepareReview(assignment: Assignment, cloneUrl: string, workRoot: string, workspace: string, settings: Array<[string, string]> = []): Promise<{ head: string; from: string; rules: string }> {
   await git(workRoot, [...settings.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "clone", "--depth", DEPTH, "--branch", assignment.defaultBranch, cloneUrl, workspace]);
   for (const [key, value] of settings) await git(workspace, ["config", key, value]);
   await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.branch)]);
@@ -103,7 +115,14 @@ export async function prepareReview(assignment: Assignment, cloneUrl: string, wo
       throw new Error(`Could not find where ${assignment.branch} left ${assignment.defaultBranch}, so there is no change to review`);
     });
   }
-  return { head, from };
+  // The repository's own review rules come from the commit the change left its target at. When that target is a branch a
+  // person picked for the task, they come from the repository's real default branch: a start branch may hold anything.
+  let rules = from;
+  if (assignment.rulesBranch) {
+    await git(workspace, ["fetch", "--depth", "1", "origin", remote(assignment.rulesBranch)]);
+    rules = (await git(workspace, ["rev-parse", `origin/${assignment.rulesBranch}`])).stdout.trim();
+  }
+  return { head, from, rules };
 }
 
 /** Commits what the session left uncommitted, so a stopped session's work is not lost with its pod. */

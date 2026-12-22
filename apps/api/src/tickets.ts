@@ -1,4 +1,4 @@
-import { HttpError, log, type Ticket, type TicketDetail, type TicketList } from "@cf/shared";
+import { HttpError, log, type DraftItem, type Ticket, type TicketDetail, type TicketList } from "@cf/shared";
 
 export interface TicketSource {
   list(): Promise<Ticket[]>;
@@ -61,6 +61,25 @@ export class BrokerWorkItems {
       const body = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(body.error ?? `the broker answered ${response.status}`);
     }
+  }
+
+  async create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }> {
+    const response = await fetch(`${this.url}/internal/work-items`, {
+      method: "POST", headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" }, body: JSON.stringify({ item }), signal: AbortSignal.timeout(60_000),
+    });
+    const body = (await response.json().catch(() => ({}))) as { id?: number; url?: string; assigned?: boolean; error?: string };
+    if (!response.ok || !Number.isInteger(body.id) || typeof body.url !== "string") throw new Error(body.error ?? `the broker answered ${response.status}`);
+    return { id: body.id!, url: body.url, assigned: body.assigned === true };
+  }
+}
+
+/** Dev mode's stand-in: nothing is written anywhere, and a made-up number comes back. */
+export class SimulatedWorkItems {
+  private next = 9001;
+  async update(): Promise<void> {}
+  async create(): Promise<{ id: number; url: string; assigned: boolean }> {
+    const id = this.next++;
+    return { id, url: `https://dev.azure.com/your-org/Tickets/_workitems/edit/${id}`, assigned: true };
   }
 }
 

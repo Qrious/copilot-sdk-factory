@@ -87,6 +87,8 @@ export interface TicketsConfig {
   intake?: { tag: string; repo?: string; tier?: Tier };
   /** What the factory writes on a goal's work item as the goal moves. Absent: nothing. */
   writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean };
+  /** Work items the factory may create from a draft a person approved: where, of which type, and whether assigned to the PAT's owner. Absent: none. */
+  create?: { project: string; type: string; assign: boolean };
 }
 
 /** Every ticket assigned to the PAT's owner that is not finished, in any project. */
@@ -317,6 +319,15 @@ export function parseConfig(text: string): FactoryConfig {
     if (tier !== undefined && !(TIERS as readonly string[]).includes(tier)) throw new ConfigError(`azureDevOps.tickets.intake.tier must be one of ${TIERS.join(", ")}`);
     intake = { tag, ...(repo ? { repo } : {}), ...(tier ? { tier: tier as Tier } : {}) };
   }
+  let create: TicketsConfig["create"];
+  if (tickets.create !== undefined && tickets.create !== null && tickets.create !== false) {
+    const raw = tickets.create === true ? {} : obj(tickets.create, "azureDevOps.tickets.create");
+    const project = (optStr(raw.project, "azureDevOps.tickets.create.project") ?? ticketProject ?? "").trim();
+    if (!project) throw new ConfigError("azureDevOps.tickets.create needs a project to create work items in: set azureDevOps.tickets.create.project or azureDevOps.tickets.project");
+    const type = (optStr(raw.type, "azureDevOps.tickets.create.type") ?? "Product Backlog Item").trim();
+    if (type.length === 0 || type.length > 60 || /[\/$?#%]/.test(type)) throw new ConfigError("azureDevOps.tickets.create.type must be a work item type name, such as Product Backlog Item or User Story");
+    create = { project, type, assign: raw.assign === undefined ? true : flag(raw.assign, "azureDevOps.tickets.create.assign") };
+  }
   let writeBack: TicketsConfig["writeBack"];
   if (tickets.writeBack !== undefined && tickets.writeBack !== null) {
     const raw = obj(tickets.writeBack, "azureDevOps.tickets.writeBack");
@@ -394,7 +405,7 @@ export function parseConfig(text: string): FactoryConfig {
   return {
     azureDevOps: {
       organization, organizationName, packagesUrl,
-      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}) }, repos, feeds: feedList,
+      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}), ...(create ? { create } : {}) }, repos, feeds: feedList,
     },
     sessions: {
       maxConcurrent,

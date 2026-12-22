@@ -1,4 +1,4 @@
-import { OWN_COMMENT, type BuildFailure, type PrBuild, type PrComment, type PrFeedback, type PullRequestState, type RepoConfig } from "@cf/shared";
+import { OWN_COMMENT, type BuildFailure, type DraftItem, type PrBuild, type PrComment, type PrFeedback, type PullRequestState, type RepoConfig } from "@cf/shared";
 
 function basic(pat: string): string {
   return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
@@ -63,6 +63,22 @@ export async function createDraftPullRequest(organization: string, repo: RepoCon
 }
 
 /**
+ * The open pull request a branch already has, if any: the oldest one, and the
+ * branch it goes into. For a goal that continues on a branch a person named.
+ */
+export async function findOpenPullRequest(organization: string, repo: RepoConfig, pat: string, sourceBranch: string): Promise<(CreatedPullRequest & { targetBranch: string }) | undefined> {
+  const url = `${pullRequestsApi(organization, repo)}?searchCriteria.sourceRefName=${encodeURIComponent(`refs/heads/${sourceBranch}`)}&searchCriteria.status=active&api-version=7.1`;
+  const response = await fetch(url, { headers: { authorization: basic(pat), accept: "application/json" }, signal: AbortSignal.timeout(30_000), redirect: "error" });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (!response.ok) throw new Error(`Azure DevOps did not list the pull requests of ${sourceBranch} (${response.status})`);
+  const found = ((await response.json()) as { value?: Array<{ pullRequestId?: number; sourceRefName?: string; targetRefName?: string }> }).value ?? [];
+  // The answer is checked again here: the search is Azure DevOps's, the branch is ours.
+  const own = found.filter((pr) => Number.isInteger(pr.pullRequestId) && pr.sourceRefName === `refs/heads/${sourceBranch}`).sort((a, b) => a.pullRequestId! - b.pullRequestId!)[0];
+  if (!own) return undefined;
+  return { id: own.pullRequestId!, url: `${repoGitUrl(organization, repo)}/pullrequest/${own.pullRequestId}`, targetBranch: String(own.targetRefName ?? "").replace(/^refs\/heads\//, "") };
+}
+
+/**
  * Adds a comment thread to a pull request. `open` leaves the thread active,
  * for something that still needs doing; otherwise it is posted closed, as a note.
  * It is a comment only: the factory never votes on a pull request.
@@ -102,7 +118,55 @@ export async function getPullRequestState(organization: string, repo: RepoConfig
   throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
 }
 
+
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Who the access token belongs to, as Azure DevOps names them for an assignment. Undefined when it cannot be read. */
+async function tokenOwner(organization: string, pat: string): Promise<string | undefined> {
+  try {
+    const response = await fetch(`${organization}/_apis/connectionData?api-version=7.1-preview`, { headers: { authorization: basic(pat), accept: "application/json" }, signal: AbortSignal.timeout(15_000), redirect: "error" });
+    if (!response.ok) return undefined;
+    const user = ((await response.json()) as { authenticatedUser?: { providerDisplayName?: unknown; properties?: { Account?: { $value?: unknown } } } }).authenticatedUser;
+    const account = user?.properties?.Account?.$value;
+    if (typeof account === "string" && account.trim()) return account.trim();
+    return typeof user?.providerDisplayName === "string" && user.providerDisplayName.trim() ? user.providerDisplayName.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A draft's text as the HTML a work item's fields hold: every character of it escaped, with paragraphs and lists only. */
+export function draftHtml(item: DraftItem): { description: string; acceptance: string } {
+  const paragraphs = item.description.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean).map((part) => `<p>${escapeHtml(part).replace(/\n/g, "<br>")}</p>`);
+  const items = (entries: string[]) => `<ul>${entries.map((entry) => `<li>${escapeHtml(entry)}</li>`).join("")}</ul>`;
+  const scope = item.outOfScope.length > 0 ? [`<p><b>Out of scope</b></p>${items(item.outOfScope)}`] : [];
+  return { description: [...paragraphs, ...scope].join(""), acceptance: items(item.acceptanceCriteria) };
+}
+
+/**
+ * Creates a work item from a draft a person approved on the board. It is the
+ * only place the factory makes a work item, and it takes the place and the
+ * type from factory.yaml, never from the request.
+ */
+export async function createWorkItem(organization: string, pat: string, where: { project: string; type: string; assign: boolean }, item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }> {
+  const html = draftHtml(item);
+  const owner = where.assign ? await tokenOwner(organization, pat) : undefined;
+  const patch = [
+    { op: "add", path: "/fields/System.Title", value: item.title.slice(0, 255) },
+    { op: "add", path: "/fields/System.Description", value: html.description },
+    { op: "add", path: "/fields/Microsoft.VSTS.Common.AcceptanceCriteria", value: html.acceptance },
+    ...(owner ? [{ op: "add", path: "/fields/System.AssignedTo", value: owner }] : []),
+  ];
+  const address = `${organization}/${encodeURIComponent(where.project)}/_apis/wit/workitems/${"$"}${encodeURIComponent(where.type)}?api-version=7.1`;
+  const response = await fetch(address, {
+    method: "POST", headers: { authorization: basic(pat), "content-type": "application/json-patch+json", accept: "application/json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(30_000), redirect: "error",
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED.replace("Code scope", "Work Items (read and write) scope"));
+  const body = (await response.json().catch(() => ({}))) as { id?: unknown; message?: string };
+  // A type or a field the project's process does not have is said by Azure DevOps in its own words.
+  if (!response.ok || !Number.isInteger(body.id)) throw new Error(`Azure DevOps did not create the ${where.type} in ${where.project} (${response.status})${body.message ? `: ${body.message.slice(0, 300)}` : ""}`);
+  return { id: body.id as number, url: `${organization}/${encodeURIComponent(where.project)}/_workitems/edit/${body.id}`, assigned: owner !== undefined };
+}
 
 /**
  * Write-back: sets a work item's state, adds a comment to its history, or

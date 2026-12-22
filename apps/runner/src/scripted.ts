@@ -250,6 +250,17 @@ export function scriptedPlanner(assignment: Assignment, workspace: string, broke
       }
     }
     const answered = assignment.plan!.history.some((turn) => turn.role === "person");
+    // A request to draft a work item from: a draft with one open question, and without it once a person has answered.
+    if (assignment.plan!.draft) {
+      if (!prompt.includes("# The request, as it was received")) throw new Error("the session was not told to draft a work item");
+      return `Scripted draft.\n\n\`\`\`json\n${JSON.stringify({
+        title: "Export the orders list as CSV",
+        description: "Sales managers want the orders they see in the list as a file they can open in a spreadsheet.\n\nThe list is in the orders module; the export follows its filters. <script>alert(1)</script>",
+        acceptanceCriteria: ["A download of the list holds the rows the filter shows", ...(answered ? ["Amounts are written with a decimal point"] : [])],
+        outOfScope: ["Excel files"],
+        questions: answered ? [] : ["Which decimal separator should amounts have?"],
+      })}\n\`\`\``;
+    }
     // What the planner drafts when the goal is built from an OpenSpec change: two tasks and one requirement.
     const proposal = assignment.plan!.openspec ? {
       proposal: {

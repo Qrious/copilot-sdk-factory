@@ -182,6 +182,14 @@ This is the useful core of the Plan and Design stages without the whole OpenSpec
 
 The same `waiting` status carries the other things a person is asked: a question the agent parked, and a goal whose budget is used up.
 
+### Drafting a work item from a request
+
+Intake by tag takes tickets that exist; this makes one. A request a person pastes is drafted into a backlog item by a session with a plan token, so it is read only and can report nothing but its answer. The API reads the draft (`readDraft`) and holds it for a person. Only the approval creates anything: the API takes the item as the person sent it (`readApproved`), and the broker creates the work item for the API alone, where `tickets.create` says. That is the one place text a model had a hand in reaches a work item, and it gets there as text a person approved, escaped. The goal then ends as `drafted`, or goes on as a goal from that work item.
+
+### A start branch per task
+
+A person can start a task from a branch other than the repository's own start, in two ways. On a branch of its own, the start branch takes the default branch's place for that goal: the clone, the pull request's target and what the change is compared with (`branchesFor`). Or on the start branch itself, which then is the goal's branch: the first session checks it out instead of making it, and the broker uses the pull request the branch already has before it opens one. The choice is made on the control side and the broker still forwards a push only to the goal's one branch, never the default or base branch. The repository's own review rules still come from the real default branch, since a start branch can hold anything.
+
 ### dotnet format by the runner
 
 Formatting is deterministic, so the runner does it, not the agent: `dotnet format` on the files the goal changed, after the session and before delivery, as a commit of its own. The `.editorconfig` may come from a repository alongside, so that one shared style serves many repositories without being copied into them.

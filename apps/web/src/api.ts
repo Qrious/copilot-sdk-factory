@@ -13,7 +13,8 @@ export interface FactoryInfo {
   models: { default: string; offered: string[] };
   /** How goals' branches are named: the pattern in use, factory.yaml's, and the placeholders a pattern may hold. */
   branchName: { pattern: string; default: string; placeholders: Array<{ name: string; meaning: string }> };
-  tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[] };
+  /** `create`: drafting work items is on, and where they go. */
+  tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[]; create?: { project: string; type: string } };
   status: FactoryStatus;
 }
 
@@ -46,6 +47,8 @@ export interface NewTask {
   repoId: string;
   tier: Tier;
   model?: string;
+  startBranch?: string;
+  sameBranch?: boolean;
 }
 
 export const createTask = async (task: NewTask) =>
@@ -73,6 +76,9 @@ export const saveInstruction = (repoId: string, text: string) => post<{ instruct
 export const decideBudget = async (id: string, allow: boolean) => (await post<{ goal: Goal }>(`/api/goals/${id}/budget`, { allow })).goal;
 
 /** Build a waiting plan as it stands. */
+export const createDraft = async (body: { repoId: string; request: string; model?: string }) => (await post<{ goal: Goal }>("/api/drafts", body)).goal;
+export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean; tier: Tier }) =>
+  (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
 
 /** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
@@ -88,7 +94,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string }) =>
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.

@@ -271,6 +271,7 @@ wrong value stops the services at start with a message that names the key.
 | `openspec.tasksPerSession` | `0` | The most tasks one session takes; `0` for all of them |
 | `openspec.maxSessions` | `5` | How often the factory goes on by itself while tasks are open |
 | `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
+| `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`) and `assign` (default `true`): where a draft you approved is created as a work item (see Drafting a ticket from a request) |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
 | `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
@@ -372,6 +373,68 @@ give twice belongs there.
 Click a ticket in the Plan column to read it (description, acceptance
 criteria, repro steps, discussion) in a window over the board, without leaving
 for Azure DevOps.
+
+### Drafting a ticket from a request
+
+Someone mails you a request. With `azureDevOps.tickets.create` set, "Draft a
+ticket" on the board takes the text as you got it and turns it into a backlog
+item shaped for the factory.
+
+1. **You paste the request** and pick the repository it concerns. The whole
+   text goes to the model, so take out what it should not see.
+2. **A session that only reads drafts the item.** It looks at the request and
+   at the code and answers with a title, a description (what is wanted, for
+   whom, why, and which part of the code), acceptance criteria that can each
+   be checked from outside, what is out of scope, and the questions the
+   request leaves open. It is the same kind of session as the readiness check:
+   the broker forwards only fetch for it and takes no result from it.
+3. **The draft waits in the Inbox.** Every part of it can be edited there. A
+   reply (an answer to its questions, or a correction) has the request looked
+   at again with it.
+4. **Approving creates the work item**, from the text that is in the fields
+   at that moment: "Create the item" stops there, and it shows up in your
+   ticket list; "Create and start" also starts a goal from it, with the
+   approved text as the task and the pull request linked to the new item.
+
+Nothing is written to Azure DevOps before step 4, and nothing a session wrote
+gets there without a person having approved that text. The broker creates the
+item for the API alone, in the project and of the type `factory.yaml` names,
+with the text escaped; a session token cannot ask for it. The access token
+needs the Work Items (read and write) scope.
+
+The acceptance criteria go into the field Scrum's Product Backlog Item has
+(`Microsoft.VSTS.Common.AcceptanceCriteria`). A process whose type lacks that
+field refuses the item, and the board shows Azure DevOps's own message. A
+request that holds several changes is drafted as the first one, with the rest
+named as out of scope; drafting them as separate items is not built.
+
+### The branch a task starts from
+
+A task starts from the repository's default branch (or its `baseBranch`) and
+gets a branch and a draft pull request of its own. When you start a task or a
+ticket you can name another branch under "Start from", and choose how it goes
+on:
+
+- **A branch of its own.** The task's branch is cut from the branch you named,
+  and its draft pull request goes into that branch, so it holds this task's
+  commits only. Use it to stack work on a feature branch that is not merged
+  yet. The AI review compares the change with that branch.
+- **Continue on this branch.** The commits are added on top of the branch you
+  named and pushed to it. They show in the open pull request that branch has;
+  when it has none, a draft is opened into the default branch. Replies and
+  follow-ups go on the same way. The AI review and the factory's own checks
+  compare the branch with the default branch, so they see everything on it,
+  not this task's commits alone.
+
+A task with a start branch leaves the repository's `baseBranch` out: it starts
+where you said and nothing is moved afterwards. The factory never continues on
+the default branch or the base branch, and not on a branch another task that
+is still going works on. The agent is told to add commits and never rewrite
+what is on a branch that was there before it, and a forced push there is
+refused by rule; the broker itself cannot tell a forced push from another, so
+protect a branch in Azure DevOps when that matters. A branch name that is not
+in the repository fails the first session with a message that says so; the
+board does not list branches.
 
 ### AI review
 
@@ -706,6 +769,21 @@ with the scripted agent, which asks through the same runner code and gets its
 answer while the session waits. Not seen with a real model: whether it ends a
 turn with the question block as told, and how often it asks. The parked path
 (no answer in time) is covered by unit tests only.
+
+Drafting a ticket is covered by unit tests and by the end-to-end test with a
+scripted session: a request was drafted, drafted again after a reply, and the
+approved text became a work item in the stand-in, escaped and assigned.
+Creating a work item has not been tried against Azure DevOps: the call, the
+acceptance criteria field and reading who the token belongs to (for the
+assignment) are written from its REST reference. How good a draft a real
+model writes from a real email is not known either.
+
+The start branch is covered by unit tests and by the end-to-end test with a
+scripted agent: a task cut from a picked branch got a pull request into that
+branch, and a second task continued on that branch and its commit showed in a
+pull request opened there by hand, with no second one opened. Not tried
+against Azure DevOps: the search for a branch's open pull request is written
+from its REST reference and has only met the test's stand-in.
 
 The OpenSpec flow and dotnet format are covered by unit tests and by the
 end-to-end test with a scripted planner and agent: the change was written,

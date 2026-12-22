@@ -55,6 +55,20 @@ export class SimulatedLauncher implements Launcher {
     ];
     steps.forEach(([type, text], i) => timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1000)));
     const asked = (goal.plan?.round ?? 0) > 0;
+    if (goal.draft && goal.draft.state !== "created") {
+      const draft = {
+        title: goal.title.slice(0, 100),
+        description: "Whoever sent the request wants this in the orders list, so that they no longer do it by hand (simulated draft).\n\nIt concerns the export module, src/export.ts, and the list's filters.",
+        acceptanceCriteria: ["The list offers the new option to everyone who can open the list", "What comes out holds exactly the rows the filter shows", ...(asked ? ["Amounts are written with a decimal point"] : []), "Existing exports are unchanged"],
+        outOfScope: ["Other lists than orders"],
+        questions: asked ? [] : ["Which decimal separator should amounts have? The draft assumes a point."],
+      };
+      timers.push(setTimeout(() => {
+        this.active.delete(goal.id);
+        void this.factory?.finishPlan(goal.id, { answer: `\`\`\`json\n${JSON.stringify(draft)}\n\`\`\`` }).catch(() => {});
+      }, (steps.length + 1) * 1000));
+      return;
+    }
     const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
       ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"] }
       : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };

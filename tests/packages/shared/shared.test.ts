@@ -206,3 +206,14 @@ test("config: a goal's budget has no limits unless given, and each must be posit
   assert.throws(() => parseConfig(yaml + "goalBudget: { tokens: 1.5 }\n"), /goalBudget.tokens must be a whole number/);
   assert.throws(() => parseConfig(yaml + "goalBudget: { cost: -1 }\n"), /goalBudget.cost must be a positive number/);
 });
+
+test("config: tickets.create says where a drafted work item goes, and is off when left out", () => {
+  const withTickets = (tickets: string) => parseConfig(`azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: ${tickets}\n  repos: [{ id: r, project: P, repository: r }]\n`).azureDevOps.tickets;
+  assert.equal(withTickets("{ project: Tickets }").create, undefined);
+  assert.equal(withTickets("{ project: Tickets, create: false }").create, undefined);
+  assert.deepEqual(withTickets("{ project: Tickets, create: true }").create, { project: "Tickets", type: "Product Backlog Item", assign: true });
+  assert.deepEqual(withTickets("{ create: { project: Backlog, type: User Story, assign: false } }").create, { project: "Backlog", type: "User Story", assign: false });
+  assert.throws(() => withTickets("{ create: true }"), /azureDevOps\.tickets\.create needs a project/);
+  assert.throws(() => withTickets("{ project: Tickets, create: { type: \"a/b\" } }"), /azureDevOps\.tickets\.create\.type must be a work item type name/);
+  assert.throws(() => withTickets("{ project: Tickets, create: { assign: maybe } }"), /azureDevOps\.tickets\.create\.assign/);
+});

@@ -134,3 +134,12 @@ test("the paths only a person changes include the review's own rules", () => {
   for (const path of ["AGENTS.md", "REVIEW.md", "src/orders/AGENTS.md", "apps/web/CLAUDE.md", ".github/workflows/ci.yml", "azure-pipelines.yml", "openspec/specs/orders/spec.md", ".github/skills/x/SKILL.md"]) assert.ok(protectedPath(path), path);
   for (const path of ["src/export.ts", "docs/REVIEW.md", "README.md", "docs/MY-AGENTS.md"]) assert.equal(protectedPath(path), undefined, path);
 });
+
+test("on a branch that was there before the task, a push that replaces or removes commits is refused", () => {
+  const p = { workspace: "/work/repo", tier: "exploration" as const, commands: {}, scratch: ["/tmp"], pushAllowed: true, keepHistory: true };
+  for (const command of ["git push --force origin feature/x", "git push -f origin feature/x", "git push --force-with-lease", "git push -uf origin feature/x", "git push origin +feature/x", "git push origin :feature/x", "git push --delete origin feature/x", "git add -A && git push --force"]) {
+    assert.deepEqual([decide({ kind: "shell", command }, p).verdict, decide({ kind: "shell", command }, p).rung], ["deny", "hard-deny"], command);
+  }
+  for (const command of ["git push -u origin feature/x", "git push origin feature/x", "git push"]) assert.equal(decide({ kind: "shell", command }, p).verdict, "allow", command);
+  assert.equal(decide({ kind: "shell", command: "git push --force origin factory/abc" }, { ...p, keepHistory: false }).verdict, "allow", "a goal's own branch is its own");
+});

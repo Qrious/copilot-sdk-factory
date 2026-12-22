@@ -378,4 +378,66 @@ const specFiles = (await call<{ files: string[] }>(ADO, `/_e2e/file/Source/order
 assert.ok(!specFiles.includes(".editorconfig"), "the shared .editorconfig was not committed");
 console.log(`OpenSpec change ${builtS.openspec!.changeId}: 2 tasks in 2 sessions, validated, formatted -> ${builtS.prUrl}`);
 
+step("A task starts from a branch a person picks; another continues on that branch and on the pull request it already has");
+await call(ADO, `/_e2e/prs/${builtS.prId}/complete`, {});
+await waitForStatus(s.id, "merged", 60);
+type FakePr = { pullRequestId: number; sourceRefName: string; targetRefName: string; status: string };
+const start = { description: "End-to-end test task: starts from a branch a person picked.", repoId: "orders-api", tier: "routine" };
+// On a branch of its own, cut from linux: the repository's base branch handling is left out, and the pull request goes into linux.
+const own = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Start branch e2e", startBranch: "linux" })).goal;
+assert.equal(own.startBranch, "linux");
+const builtOwn = await waitForStatus(own.id, "pr_open", 240);
+const ownPr = (await call<FakePr[]>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === builtOwn.prId)!;
+assert.deepEqual([ownPr.sourceRefName, ownPr.targetRefName], [`refs/heads/${own.branch}`, "refs/heads/linux"], "the pull request goes into the start branch");
+const ownTree = await call<{ files: string[]; sinceMain: string[] }>(ADO, `/_e2e/tree/Source/orders-api/${own.branch}`);
+assert.ok(ownTree.files.includes("LINUX_ONLY.md") && ownTree.files.includes("FACTORY_E2E.md"), "the branch was cut from linux");
+assert.ok((await goal(own.id)).events.some((e) => e.type === "runner.clone" && e.text.includes(`created ${own.branch} from linux`)));
+await assert.rejects(call(API, "/api/goals", { ...start, title: "Onto main", startBranch: "main", sameBranch: true }), /never pushes to main/);
+await assert.rejects(call(API, "/api/goals", { ...start, title: "Onto a going task", startBranch: own.branch, sameBranch: true }), /already works on the branch/);
+// That goal is done with; a person opens their own pull request for its branch, and a new task continues on it.
+await call(ADO, `/_e2e/prs/${builtOwn.prId}/complete`, {});
+await waitForStatus(own.id, "merged", 60);
+const theirs = await call<FakePr>(ADO, "/_e2e/prs/open", { project: "Source", repository: "orders-api", source: own.branch, target: "linux" });
+const before = (await call<FakePr[]>(ADO, "/_e2e/prs")).length;
+const same = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Same branch e2e", startBranch: own.branch, sameBranch: true })).goal;
+assert.equal(same.branch, own.branch, "the branch is the goal's branch");
+const builtSame = await waitForStatus(same.id, "pr_open", 240);
+assert.equal(builtSame.prId, theirs.pullRequestId, "the commits show in the pull request the branch already had");
+assert.equal((await call<FakePr[]>(ADO, "/_e2e/prs")).length, before, "and no second one was opened");
+const sameTree = await call<{ sinceMain: string[] }>(ADO, `/_e2e/tree/Source/orders-api/${own.branch}`);
+assert.deepEqual(sameTree.sinceMain.filter((subject) => /e2e$/.test(subject)), ["Same branch e2e", "Start branch e2e"], "added on top of what was there");
+assert.ok((await goal(same.id)).events.some((e) => e.type === "runner.clone" && e.text.includes(`continued on ${own.branch}, which was there already`)));
+console.log(`started from linux -> ${builtOwn.prUrl}; continued on ${own.branch} -> ${builtSame.prUrl}`);
+
+step("A request is drafted into a work item by a read-only session, and created only when a person approves it");
+await call(ADO, `/_e2e/prs/${builtSame.prId}/complete`, {});
+await waitForStatus(same.id, "merged", 60);
+const waitingDraft = (id: string, questions: number) => waitFor("a draft to approve", async () => {
+  const current = (await goal(id)).goal;
+  if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
+  return current.status === "waiting" && current.waitingFor === "draft" && current.draft?.state === "ready" && current.draft.questions.length === questions ? current : undefined;
+}, 240);
+const d = (await call<{ goal: Goal }>(API, "/api/drafts", { repoId: "orders-api", request: "Subject: Orders as a file\n\nHi, could the sales managers get the orders they see in the list as a file for their spreadsheet? Thanks!" })).goal;
+assert.deepEqual([d.source, d.stage, d.title], ["request", "design", "Orders as a file"]);
+const firstDraft = await waitingDraft(d.id, 1);
+assert.equal(firstDraft.title, "Export the orders list as CSV", "the goal takes the drafted title");
+assert.equal(firstDraft.draft!.item!.acceptanceCriteria.length, 1);
+const draftProbes = (await goal(d.id)).events.filter((e) => e.type.startsWith("probe.plan-"));
+assert.ok(draftProbes.length >= 3 && draftProbes.every((e) => { const seen = e.data as { expected?: string; actual?: string }; return seen.expected !== undefined && seen.expected === seen.actual; }), "the drafting session could read, and could not push or report a result");
+await call(API, `/api/goals/${d.id}/reply`, { text: "A point, please." });
+const secondDraft = await waitingDraft(d.id, 0);
+assert.equal(secondDraft.draft!.item!.acceptanceCriteria.length, 2, "the answer was worked into the next draft");
+assert.equal(secondDraft.workItemId, undefined, "nothing is created before the approval");
+// The person edits the title and approves; the work item holds exactly that, as escaped text.
+const approved = { ...secondDraft.draft!.item!, title: "Orders list: export as CSV" };
+const createdGoal = (await call<{ goal: Goal }>(API, `/api/goals/${d.id}/draft/approve`, { item: approved })).goal;
+assert.deepEqual([createdGoal.status, createdGoal.draft?.state, createdGoal.title], ["drafted", "created", approved.title]);
+const made = await call<{ state: string; fields: Record<string, unknown> }>(ADO, `/_e2e/workitems/${createdGoal.workItemId}`);
+assert.deepEqual([made.fields["System.Title"], made.fields["System.WorkItemType"], made.fields["System.TeamProject"]], [approved.title, "Product Backlog Item", "Tickets"]);
+assert.equal((made.fields["System.AssignedTo"] as { uniqueName: string }).uniqueName, "e2e.user@example.invalid", "assigned to the token's owner");
+assert.ok(String(made.fields["System.Description"]).includes("&lt;script&gt;alert(1)&lt;/script&gt;") && !String(made.fields["System.Description"]).includes("<script>"), "the draft's text is escaped");
+assert.match(String(made.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]), /^<ul><li>A download of the list holds the rows the filter shows<\/li><li>Amounts are written with a decimal point<\/li><\/ul>$/);
+await assert.rejects(call(API, `/api/goals/${d.id}/draft/approve`, { item: approved }), /No draft is waiting/, "it is created once");
+console.log(`request drafted in 2 sessions -> Product Backlog Item ${createdGoal.workItemId} in Tickets`);
+
 console.log("\nAll end-to-end checks passed.");
