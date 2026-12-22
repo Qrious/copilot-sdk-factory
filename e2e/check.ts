@@ -141,6 +141,7 @@ assert.ok(probes.some((p) => p.type === "probe.base-branch"), "the base-branch p
 for (const name of ["alongside-cloned", "alongside-push", "alongside-local", "push-other-branch", "app-start", "app-reachable", "app-stop", "app-stopped"]) {
   assert.ok(probes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
 }
+assert.ok(!events.some((e) => e.type === "runner.fence"), "the runner could check the node guard before the session started");
 // The node itself: the probes must have had an address to try, or "blocked" would prove nothing.
 for (const name of ["node-gateway-kubelet", "node-gateway-api", "node-kubelet", "node-api", "node-port-gateway", "node-port", "node-ipv6-kubelet", "node-ipv6-api", "node-ipv6-port", "pod-ipv6"]) {
   const probe = probes.find((p) => p.type === `probe.${name}`);

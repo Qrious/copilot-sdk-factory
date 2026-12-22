@@ -21,8 +21,9 @@
 #    (30000 to 32767, TCP and UDP) on the node's own addresses is let through
 #    before any policy is looked at. Measured: every other port of the node
 #    was refused, and a program on the node listening on 31000 answered. The
-#    guard drops new connections from the pod network to the node's own
-#    addresses in that range. Nothing in the factory uses a node port.
+#    guard drops new connections that come in from the pod network's bridge
+#    to the node's own addresses in that range, whatever source address they
+#    carry. Nothing in the factory uses a node port.
 #
 # Both rules are in the mangle table's PREROUTING chain, which a packet passes
 # before kube-router's rules and before a node port is translated. They hold
@@ -32,12 +33,15 @@
 #
 # The pod runs in the node's network namespace as root with NET_ADMIN and
 # nothing else (no other capability, no host files, no service account token,
-# a read-only root). The rules stay when the pod stops; they go with a reboot,
-# and the pod puts them back and checks them every 30 seconds.
+# a read-only root). NET_ADMIN there is authority over the node's firewall
+# and routing, so who may create pods in cf-node matters: nothing in the
+# factory has a role in that namespace, and the image is the one built on
+# this machine. The rules stay when the pod stops; they go with a reboot,
+# and the pod puts them back and checks them every 30 seconds. A session that
+# starts before they are back notices and stops (apps/runner/src/fence.ts).
 #
-# POD_CIDR and NODE_PORTS are k3s's defaults (--cluster-cidr and
-# --service-node-port-range), and POD_BRIDGE is the bridge k3s's flannel makes.
-# Keep them in step when you change those.
+# NODE_PORTS is k3s's default (--service-node-port-range), and POD_BRIDGE is
+# the bridge k3s's flannel makes. Keep them in step when you change those.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -67,7 +71,6 @@ spec:
           image: copilot-factory/control:dev
           imagePullPolicy: IfNotPresent
           env:
-            - { name: POD_CIDR, value: 10.42.0.0/16 }
             - { name: NODE_PORTS, value: "30000:32767" }
             - { name: POD_BRIDGE, value: cni0 }
           command:
@@ -88,7 +91,7 @@ spec:
                 v4 -N CF-NODE-GUARD 2>/dev/null || true
                 ensure v4 CF-NODE-GUARD -p tcp --dport "$NODE_PORTS" -j DROP
                 ensure v4 CF-NODE-GUARD -p udp --dport "$NODE_PORTS" -j DROP
-                first v4 -s "$POD_CIDR" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
+                first v4 -i "$POD_BRIDGE" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
                 touch /run/guard-ready
                 sleep 30 & wait $!
               done
@@ -99,8 +102,11 @@ spec:
                 - -c
                 - >-
                   test -f /run/guard-ready
+                  && [ "$(cat /proc/sys/net/bridge/bridge-nf-call-ip6tables)" = 1 ]
                   && ip6tables -w 5 -t mangle -C PREROUTING -i "$POD_BRIDGE" -j DROP
-                  && iptables -w 5 -t mangle -C PREROUTING -s "$POD_CIDR" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
+                  && iptables -w 5 -t mangle -C PREROUTING -i "$POD_BRIDGE" -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CF-NODE-GUARD
+                  && iptables -w 5 -t mangle -C CF-NODE-GUARD -p tcp --dport "$NODE_PORTS" -j DROP
+                  && iptables -w 5 -t mangle -C CF-NODE-GUARD -p udp --dport "$NODE_PORTS" -j DROP
             periodSeconds: 10
           resources:
             requests: { memory: 16Mi, cpu: 10m }

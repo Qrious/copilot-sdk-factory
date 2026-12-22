@@ -198,6 +198,8 @@ export function brokerServer(options: BrokerOptions): Server {
     if (mcp) {
       // A reviewer gets the repository and the rule, and no tools of the author's.
       if (readOnly) throw new HttpError(403, claims.review ? "A review session has no MCP servers" : "A plan session has no MCP servers");
+      // Refused before anything is asked of the API.
+      if (mcp[2] !== undefined || url.search !== "") throw new HttpError(400, "An MCP server is reached at its one address: nothing can be added to the path, and no query");
       // Only while its session runs, like git: a token that outlives its session reaches no server.
       await running(claims);
       const server = (await catalogFor(claims.repoId)).mcpServers.find((s) => s.id === mcp[1] && s.transport === "http");

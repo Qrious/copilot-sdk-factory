@@ -181,6 +181,49 @@ test("oauth: a state is used up by a callback that fails, too: too late, or refu
   await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state: refused, code: "x" })), /not one the factory started/);
 });
 
+test("oauth: what is written after waiting on the sign-in server goes onto the record as it is then", async () => {
+  // A fetch that lets the test act while a token request is under way.
+  const w = world();
+  let during: (() => Promise<void>) | undefined;
+  const flow = new McpOAuthFlow({
+    now: w.flow.now,
+    fetch: async (url, init) => {
+      if (url.endsWith("/token") && during) {
+        const act = during;
+        during = undefined;
+        await act();
+      }
+      return w.fetch(url, init);
+    },
+  });
+  const store = new MemoryCatalogStore();
+  const catalog = new Catalog(config, store, flow);
+  const server = await catalog.saveServer({ name: "tracker", transport: "http", url: SERVER, auth: "oauth" });
+  const signIn = async () => new URL(await catalog.startSignIn(server.id, "http://localhost:8080")).searchParams.get("state")!;
+  await catalog.finishSignIn(new URLSearchParams({ state: await signIn(), code: "c" }));
+
+  // Switched off while its token is renewed: the renewal keeps the switch, and the broker gets no server.
+  w.advance(58 * 60_000);
+  during = async () => void (await catalog.saveServer({ enabled: false }, server.id));
+  assert.deepEqual((await catalog.forRepo("orders-api")).mcpServers, []);
+  const stored = (await store.listServers())[0]!;
+  assert.equal(stored.enabled, false, "the renewal did not switch it back on");
+  assert.equal(stored.oauth?.accessToken, "access-2", "the renewed token was kept all the same");
+  await catalog.saveServer({ enabled: true }, server.id);
+
+  // Signed out while its token is renewed: the renewal does not sign it back in.
+  w.advance(58 * 60_000);
+  during = async () => void (await catalog.signOut(server.id));
+  assert.deepEqual((await catalog.forRepo("orders-api")).mcpServers, []);
+  assert.equal((await store.listServers())[0]!.oauth?.accessToken, undefined);
+
+  // Deleted while a sign-in's code is traded: the sign-in is not kept, and the server does not come back.
+  const state = await signIn();
+  during = () => catalog.deleteServer(server.id);
+  await assert.rejects(catalog.finishSignIn(new URLSearchParams({ state, code: "c" })), /changed while you were signing in/);
+  assert.deepEqual(await store.listServers(), []);
+});
+
 test("oauth: discovery never follows a redirect, and talks https only", async () => {
   // Every address answers with a redirect to plain http; a client that followed it would ask there.
   const asked: Array<{ url: string; redirect: string | undefined }> = [];

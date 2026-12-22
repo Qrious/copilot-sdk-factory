@@ -30,6 +30,14 @@ export interface CatalogStore {
    * two callbacks with the same state, only one gets it.
    */
   claimSignIn(state: string): Promise<McpServer | undefined>;
+  /**
+   * Changes one server in one step: `change` gets the record as it is stored
+   * now and returns the new one, or undefined to leave it. For what is
+   * written after waiting on another server (a token exchange, a renewal),
+   * so it cannot put back a record that was edited, switched off or deleted
+   * in the meantime. Returns what was stored, or undefined.
+   */
+  updateServer(id: string, change: (current: McpServer) => McpServer | undefined): Promise<McpServer | undefined>;
 }
 
 export class MemoryCatalogStore implements CatalogStore {
@@ -61,6 +69,13 @@ export class MemoryCatalogStore implements CatalogStore {
     const { pending: _p, ...settled } = server.oauth;
     this.servers.set(server.id, { ...server, oauth: settled });
     return structuredClone(server);
+  }
+  async updateServer(id: string, change: (current: McpServer) => McpServer | undefined): Promise<McpServer | undefined> {
+    const current = this.servers.get(id);
+    const next = current && change(structuredClone(current));
+    if (!next) return undefined;
+    this.servers.set(id, structuredClone(next));
+    return next;
   }
 }
 
@@ -101,6 +116,22 @@ export class PgCatalogStore implements CatalogStore {
       [state],
     );
     return result.rows[0]?.data;
+  }
+  async updateServer(id: string, change: (current: McpServer) => McpServer | undefined): Promise<McpServer | undefined> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const current = (await client.query<{ data: McpServer }>("select data from catalog_mcp_servers where id = $1 for update", [id])).rows[0]?.data;
+      const next = current && change(current);
+      if (next) await client.query("update catalog_mcp_servers set data = $2 where id = $1", [id, next]);
+      await client.query("commit");
+      return next;
+    } catch (error) {
+      await client.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
 
@@ -145,12 +176,28 @@ export function view(server: McpServer): McpServerView {
   };
 }
 
+/** Whether two OAuth setups are for the same server and the same client. */
+const sameSetup = (a: McpOAuth, b: McpOAuth) => a.resource === b.resource && a.tokenEndpoint === b.tokenEndpoint && a.clientId === b.clientId;
+
+/** A stored OAuth setup with the tokens (or the lack of them) that an exchange or a renewal came to, and nothing else of its result. */
+function withTokens(current: McpOAuth, result: McpOAuth): McpOAuth {
+  const { accessToken: _a, refreshToken: _r, expiresAt: _e, problem: _q, signedInAt: _s, ...kept } = current;
+  return {
+    ...kept,
+    ...(result.accessToken ? { accessToken: result.accessToken } : {}),
+    ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
+    ...(result.expiresAt ? { expiresAt: result.expiresAt } : {}),
+    ...(result.problem ? { problem: result.problem } : {}),
+    ...(result.signedInAt ? { signedInAt: result.signedInAt } : {}),
+  };
+}
+
 export class Catalog {
   private config: FactoryConfig;
   private store: CatalogStore;
   private oauth: McpOAuthFlow;
   /** One token renewal per server at a time: a refresh token is often good for one use. */
-  private renewing = new Map<string, Promise<McpServer>>();
+  private renewing = new Map<string, Promise<McpServer | undefined>>();
 
   constructor(config: FactoryConfig, store: CatalogStore, oauth = new McpOAuthFlow()) {
     this.config = config;
@@ -364,9 +411,15 @@ export class Catalog {
     if (this.oauth.now() - Date.parse(server.oauth.pending.startedAt) > SIGN_IN_MS) throw new HttpError(400, "The sign-in took longer than ten minutes. Start again from the board.");
     const code = params.get("code");
     if (params.get("error") || !code) throw new HttpError(400, params.get("error") === "access_denied" ? "The sign-in was cancelled." : "The sign-in server reported a problem. Start again from the board.");
-    const oauth = await this.oauth.finish(server.oauth, code);
-    const saved = { ...server, oauth, updatedAt: new Date().toISOString() };
-    await this.store.putServer(saved);
+    const claimed = server.oauth;
+    const oauth = await this.oauth.finish(claimed, code);
+    // The exchange took a while. The tokens go onto the record as it is now, and only when it is still the
+    // setup this sign-in was started for: not onto one that was edited, signed in to again or deleted meanwhile.
+    const saved = await this.store.updateServer(server.id, (current) =>
+      authOf(current) === "oauth" && current.oauth && !current.oauth.pending && sameSetup(current.oauth, claimed)
+        ? { ...current, oauth: withTokens(current.oauth, oauth), updatedAt: new Date().toISOString() }
+        : undefined);
+    if (!saved) throw new HttpError(409, "The MCP server was changed while you were signing in, so this sign-in was not kept. Start again from the board.");
     return view(saved);
   }
 
@@ -379,19 +432,29 @@ export class Catalog {
     return view(saved);
   }
 
-  /** The server with a token that is good for a while yet, renewed and stored when it was about to run out. */
-  private fresh(server: McpServer & { oauth: McpOAuth }): Promise<McpServer> {
+  /**
+   * The server with a token that is good for a while yet, renewed and stored
+   * when it was about to run out. Undefined when the server was changed or
+   * removed while the renewal ran: it is then left out of this answer.
+   */
+  private fresh(server: McpServer & { oauth: McpOAuth }): Promise<McpServer | undefined> {
     if (!server.oauth.accessToken || !this.oauth.due(server.oauth)) return Promise.resolve(server);
     const running = this.renewing.get(server.id);
     if (running) return running;
     const renewal = (async () => {
       try {
-        const saved = { ...server, oauth: await this.oauth.refresh(server.oauth) };
-        await this.store.putServer(saved);
-        return saved;
-      } catch {
-        // The sign-in server could not be reached: the old token is used while it lasts.
-        return server;
+        let renewed: McpOAuth;
+        try {
+          renewed = await this.oauth.refresh(server.oauth);
+        } catch {
+          // The sign-in server could not be reached: the old token is used while it lasts.
+          return server;
+        }
+        // Only the tokens are written, onto the record as it is now, and only when it is still the same sign-in.
+        return await this.store.updateServer(server.id, (current) =>
+          authOf(current) === "oauth" && current.oauth && sameSetup(current.oauth, server.oauth) && current.oauth.refreshToken === server.oauth.refreshToken
+            ? { ...current, oauth: withTokens(current.oauth, renewed) }
+            : undefined);
       } finally {
         this.renewing.delete(server.id);
       }
@@ -420,8 +483,11 @@ export class Catalog {
         continue;
       }
       if (!setup) continue;
-      const { oauth } = await this.fresh({ ...server, oauth: setup });
-      if (oauth && this.oauth.usable(oauth)) mcpServers.push({ ...plain, headers: { Authorization: `Bearer ${oauth.accessToken}` } });
+      const now = await this.fresh({ ...server, oauth: setup });
+      // A renewal takes a while: what the record says after it decides, not what it said before.
+      if (!now || !now.enabled || !inScope(now.repos, repoId) || authOf(now) !== "oauth") continue;
+      const { oauth, ...current } = now;
+      if (oauth && this.oauth.usable(oauth)) mcpServers.push({ ...current, headers: { Authorization: `Bearer ${oauth.accessToken}` } });
     }
     return { skills: skills.filter((s) => s.enabled && inScope(s.repos, repoId)), mcpServers };
   }

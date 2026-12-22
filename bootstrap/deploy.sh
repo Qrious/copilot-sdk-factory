@@ -103,13 +103,14 @@ done
 echo "Local repositories in $local_repos: $local_count"
 
 kubectl kustomize deploy | sed "s#/var/lib/copilot-factory/local-repos#$local_repos#" | kubectl apply -f -
+# The node guard's firewall rules first (deploy/node-guard.yaml): without them a session
+# could reach the node and the other pods over IPv6, and the node's node port range.
+kubectl -n cf-node rollout restart daemonset/cf-node-guard
+kubectl -n cf-node rollout status daemonset/cf-node-guard --timeout=120s \
+  || { echo "error: the node guard did not come up, so its firewall rules may be missing. See: kubectl -n cf-node logs daemonset/cf-node-guard" >&2; exit 1; }
 # Pick up a changed factory.yaml, allowlist or credential.
 kubectl -n cf-control rollout restart deploy/cf-api deploy/cf-broker
 kubectl -n cf-egress rollout restart deploy/cf-egress
 kubectl -n cf-control rollout status deploy/cf-api deploy/cf-broker --timeout=180s
 kubectl -n cf-egress rollout status deploy/cf-egress --timeout=120s
-# The node guard's firewall rule (deploy/node-guard.yaml): without it a session could reach the node's node port range.
-kubectl -n cf-node rollout restart daemonset/cf-node-guard
-kubectl -n cf-node rollout status daemonset/cf-node-guard --timeout=120s \
-  || { echo "error: the node guard did not come up, so its firewall rule may be missing. See: kubectl -n cf-node logs daemonset/cf-node-guard" >&2; exit 1; }
 echo "Deployed. Run bootstrap/open.sh and open http://localhost:8080 in Windows."

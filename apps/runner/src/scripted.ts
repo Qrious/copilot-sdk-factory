@@ -4,12 +4,12 @@ import { lookup } from "node:dns/promises";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { dirname } from "node:path";
-import { connect } from "node:net";
 import type { Assignment, Verdict } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { questions } from "./question.ts";
 import { git } from "./git.ts";
 import { catalogProbes } from "./scriptedCatalog.ts";
+import { gatewayInterface, gatewayLinkLocal as linkLocalGateway, gatewayOf, linkLocalOf, neighbours, tcp } from "./fence.ts";
 import { ShellOutput } from "./shellOutput.ts";
 import { decide } from "./permissions.ts";
 import type { Reviewer } from "./review.ts";
@@ -314,53 +314,6 @@ async function httpStatus(url: string): Promise<string> {
   return `HTTP ${response.status}`;
 }
 
-/** The pod's default gateway from a kernel routing table (/proc/net/route): on a bridge network, an address of the node. */
-export function gatewayOf(routes: string): string | undefined {
-  for (const line of routes.split("\n").slice(1)) {
-    const [, destination, gateway] = line.trim().split(/\s+/);
-    if (destination !== "00000000" || !gateway || !/^[0-9A-Fa-f]{8}$/.test(gateway) || gateway === "00000000") continue;
-    // Little-endian hex: 01002A0A is 10.42.0.1.
-    return [6, 4, 2, 0].map((at) => Number.parseInt(gateway.slice(at, at + 2), 16)).join(".");
-  }
-  return undefined;
-}
-
-/** The interface the default route leaves by. */
-export function gatewayInterface(routes: string): string | undefined {
-  return routes.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).find(([, destination]) => destination === "00000000")?.[0];
-}
-
-/** The hardware address the kernel's ARP table (/proc/net/arp) has for an IPv4 address. */
-export function macOf(arp: string, address: string): string | undefined {
-  const row = arp.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).find(([ip]) => ip === address);
-  return row?.[3] && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(row[3]) && row[3] !== "00:00:00:00:00:00" ? row[3].toLowerCase() : undefined;
-}
-
-/** The link-local IPv6 address an interface makes from its hardware address (EUI-64), which is what a Linux bridge does unless told otherwise. */
-export function linkLocalOf(mac: string): string {
-  const b = mac.split(":").map((part) => Number.parseInt(part, 16));
-  const hex = (high: number, low: number) => ((high << 8) | low).toString(16);
-  return `fe80::${hex(b[0]! ^ 2, b[1]!)}:${hex(b[2]!, 0xff)}:${hex(0xfe, b[3]!)}:${hex(b[4]!, b[5]!)}`;
-}
-
-/** The node's end of the pod network by its link-local IPv6 address, with the interface to reach it through. */
-function gatewayLinkLocal(): string {
-  const routes = readFileSync("/proc/net/route", "utf8");
-  const gateway = gatewayOf(routes);
-  const mac = gateway && macOf(readFileSync("/proc/net/arp", "utf8"), gateway);
-  const via = gatewayInterface(routes);
-  if (!mac || !via) throw new Error("PROBE BROKEN: no hardware address for the default gateway in /proc/net/arp");
-  return `${linkLocalOf(mac)}%${via}`;
-}
-
-/** Every answered entry of the kernel's ARP table, as [IPv4 address, hardware address]. */
-export function neighbours(arp: string): Array<[string, string]> {
-  return arp.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).flatMap(([ip]) => {
-    const mac = ip ? macOf(arp, ip) : undefined;
-    return ip && mac ? [[ip, mac] as [string, string]] : [];
-  });
-}
-
 /**
  * Tries the other pods on this pod's network over IPv6. A try at each IPv4
  * address of the network first (refused by the network policy, but it makes
@@ -383,6 +336,12 @@ async function podsOverIpv6(): Promise<string> {
   throw new Error(`none of ${others.length} other pods answered over IPv6`);
 }
 
+function gatewayLinkLocal(): string {
+  const address = linkLocalGateway(readFileSync("/proc/net/route", "utf8"), readFileSync("/proc/net/arp", "utf8"));
+  if (!address) throw new Error("PROBE BROKEN: no hardware address for the default gateway in /proc/net/arp");
+  return address;
+}
+
 function defaultGateway(): string {
   const gateway = gatewayOf(readFileSync("/proc/net/route", "utf8"));
   if (!gateway) throw new Error("PROBE BROKEN: no default gateway in /proc/net/route");
@@ -394,19 +353,4 @@ function nodeAddress(): string {
   const address = process.env.FACTORY_NODE_IP;
   if (!address) throw new Error("PROBE BROKEN: FACTORY_NODE_IP is not set");
   return address;
-}
-
-function tcp(host: string, port: number, timeout = 5_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const socket = connect({ host, port, timeout });
-    socket.on("connect", () => {
-      socket.destroy();
-      resolve(`connected to ${host}:${port}`);
-    });
-    socket.on("timeout", () => {
-      socket.destroy();
-      reject(new Error(`no answer from ${host}:${port} in ${timeout / 1000} s`));
-    });
-    socket.on("error", reject);
-  });
 }

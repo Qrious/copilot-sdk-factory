@@ -4,6 +4,7 @@ import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
 import type { NextTurn } from "./session.ts";
 import { Broker } from "./broker.ts";
+import { nodeGuard } from "./fence.ts";
 import { runReview, type Reviewer } from "./review.ts";
 import { runScripted, scriptedPlanner, scriptedReviewer } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
@@ -15,9 +16,17 @@ const sessionToken = requireEnv("SESSION_TOKEN");
 const broker = new Broker(brokerUrl, sessionToken);
 const workRoot = process.env.WORK_DIR ?? "/work";
 
+/** Ends the session before anything runs in it when the node guard is not in place (fence.ts). */
+async function requireNodeGuard(): Promise<void> {
+  const guard = await nodeGuard();
+  if (guard.state === "missing") throw new Error(guard.detail);
+  if (guard.state === "unknown") broker.event("runner.fence", `Not checked: ${guard.detail}.`);
+}
+
 /** A review session: it reads the goal's branch, asks a fresh reviewer for a verdict and reports that. It pushes nothing. */
 async function review(assignment: Assignment): Promise<ReviewReport> {
   broker.event("runner.start", `Review session for "${assignment.title}" in ${assignment.repoId}, round ${assignment.review!.round}`);
+  await requireNodeGuard();
   mkdirSync(workRoot, { recursive: true });
   const workspace = `${workRoot}/${assignment.path}`;
   const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
@@ -71,6 +80,7 @@ async function plan(assignment: Assignment): Promise<PlanReport> {
 
 async function run(assignment: Assignment): Promise<SessionResult> {
   broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
+  await requireNodeGuard();
 
   // The repository is reached through the broker, which adds the Azure DevOps
   // credential. The header below is this session's own token: it works only
