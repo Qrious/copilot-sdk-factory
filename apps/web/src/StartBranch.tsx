@@ -13,6 +13,23 @@ export function startBody(start: Start): { startBranch?: string; sameBranch?: bo
   return branch === "" ? {} : { startBranch: branch, ...(start.same ? { sameBranch: true } : {}) };
 }
 
+/** The task's own switch for keeping its pull request mergeable and green without you. */
+export function AutoFix({ value, onChange }: { value: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <fieldset className="choice">
+      <label className="switch">
+        <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
+        Auto-fix its pull request
+      </label>
+      <p className="field-hint">
+        {value
+          ? "The factory watches the pull request. When it conflicts with its target the branch is rebased without a model, and an agent is asked only where that stops. A failed build starts a session that fixes it."
+          : "Off: a conflict or a failed build on the pull request waits for you."}
+      </p>
+    </fieldset>
+  );
+}
+
 /**
  * The branch a task starts from, and whether it goes on on that branch.
  * Empty is the repository's own start: its default branch, or its base branch.

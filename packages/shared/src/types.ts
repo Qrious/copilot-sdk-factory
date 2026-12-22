@@ -53,6 +53,13 @@ export interface Goal {
   startBranch?: string;
   /** The work goes onto `startBranch` itself, and into its pull request, instead of a branch of the goal's own. */
   sameBranch?: boolean;
+  /**
+   * Auto-fix, chosen when the task was started: the factory keeps the pull
+   * request mergeable and green by itself. A conflict with the target is
+   * rebased away by the runner (an agent only when that stops), and a failed
+   * build starts a session, whatever `feedback.builds` says.
+   */
+  autoFix?: boolean;
   /** The model this goal's sessions run with. Absent: the factory's default (sessions.model). */
   model?: string;
   prUrl?: string;
@@ -167,6 +174,8 @@ export interface Assignment {
   fix?: { round: number; findings: ReviewFinding[] };
   /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
   questions?: { max: number; waitMinutes: number };
+  /** Auto-fix: before anything else the runner puts the branch on top of `defaultBranch`. With `only`, no agent is asked unless that stops on a conflict. */
+  rebase?: { only: boolean };
   /** Set when this session is the readiness check: it reads the task and the code and reports a plan or questions; it changes nothing. */
   /** With `draft`, the session drafts a work item from a request instead of planning a task (see draft.ts). */
   plan?: { round: number; history: ChatTurn[]; openspec?: boolean; draft?: boolean };
@@ -245,6 +254,8 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" 
   /** Review is on for this goal's repository. */
   reviewed?: boolean;
   fix?: Assignment["fix"];
+  /** Auto-fix: this session starts with the runner's rebase (see Assignment.rebase). */
+  rebase?: Assignment["rebase"];
   /** This session is the readiness check. */
   plan?: Assignment["plan"];
   /** The accepted plan, for the session that builds it. */

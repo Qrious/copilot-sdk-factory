@@ -49,6 +49,7 @@ export interface NewTask {
   model?: string;
   startBranch?: string;
   sameBranch?: boolean;
+  autoFix?: boolean;
 }
 
 export const createTask = async (task: NewTask) =>
@@ -82,6 +83,7 @@ export const approveDraft = async (id: string, body: { item: { title: string; de
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
 
 /** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
+export const requestReview = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/review`, {})).goal;
 export const sendFeedback = async (id: string, dismiss = false) => (await post<{ goal: Goal }>(`/api/goals/${id}/feedback`, dismiss ? { dismiss: true } : {})).goal;
 
 /** A reply to a goal whose session has ended; it starts a follow-up session. */
@@ -94,7 +96,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean }) =>
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; autoFix?: boolean }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.

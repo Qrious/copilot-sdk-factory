@@ -272,6 +272,7 @@ wrong value stops the services at start with a message that names the key.
 | `openspec.maxSessions` | `5` | How often the factory goes on by itself while tasks are open |
 | `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
 | `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`) and `assign` (default `true`): where a draft you approved is created as a work item (see Drafting a ticket from a request) |
+| `pullRequests.footer` | `Opened by the Copilot factory (goal {goal}, tier {tier}).` | What goes under the description of a pull request the factory opens. Placeholders: `{goal}`, `{tier}`, `{repo}`, `{branch}`, `{model}`, `{workItem}` (`AB#123`, or nothing). May be several lines; `""` for none. A long description is cut before the footer, not the footer |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
 | `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
@@ -468,6 +469,17 @@ If that fails too, or the review pod is lost, the review is held for you; it
 never counts against the change. A reply of yours to a held review starts a
 follow-up session as usual, and the rounds begin again after it.
 
+You can also ask for a review yourself. A goal with an open pull request has
+a button in its detail panel: "Request a review" when it has none (review is
+off for the repository, or it never got one), and "Review again" otherwise,
+for instance after a pass that was held because the branch changed, or after
+you pushed a commit of your own. It starts the same separate, read-only
+session on the pull request as it is now, counted from round one with no
+findings carried over, and what follows is the same as for any review:
+findings go back to the author, within `review.maxRounds`. It is not offered
+while a session runs. This button is covered by a unit test and was tried on
+the dev board with a simulated review; it is not part of the end-to-end test.
+
 ### The readiness check
 
 A vague ticket is where a session gets wasted: the agent guesses, builds the
@@ -648,6 +660,44 @@ prefer `ask` on a repository where people you do not know can comment.
 Reading builds needs **Build (read)** on the PAT. Without it the comments are
 still read, and the broker's log says the builds were not.
 
+### Auto-fix, per task
+
+Both start forms (New task, and starting a ticket) have a switch, "Auto-fix
+its pull request". It is off by default and belongs to that one task. With it
+on, the factory keeps the task's pull request mergeable and green by itself:
+
+- **A conflict with the target branch.** The broker reads from Azure DevOps
+  whether the pull request can still be merged. When it cannot, a session
+  starts in which the runner itself rebases the task's branch onto the target
+  as it is now and pushes the result. That is plain git, with no model: when
+  the rebase goes through, no agent is asked anything, and the board says so.
+  Only where a commit does not apply is the agent given a turn, told which
+  files are in conflict and what the target changed. The runner takes every
+  step of the rebase and the agent resolves the text; if conflicts are left,
+  the rebase is given up and the branch stays as it was.
+- **A failed build.** It starts a session as under "Feedback from the pull
+  request", for this task even when `feedback.builds` is off. The runner
+  rebases first, since a build can fail on what the target has changed since.
+
+The rebase rewrites the task's branch, so the push replaces it, and only if
+the branch is still at the commit the rebase started from: a commit somebody
+pushed meanwhile is never overwritten. Each conflict is acted on once for the
+commit the branch is at, and these sessions count against
+`feedback.maxSessions` like the others. Nothing is merged or approved, and a
+passed AI review is held again because the branch changed.
+
+Where it does not rebase:
+
+- A task that continues on a branch that was there before it (`sameBranch`):
+  that history is not the factory's to rewrite. An agent session merges the
+  target into the branch instead and pushes without force.
+- A repository with a `baseBranch`, for a task without its own start branch:
+  the conflict is noted on the goal once and waits for you. Reply to the goal
+  and the session moves its commits onto the default branch again.
+
+People's comments on the pull request are not part of auto-fix. They follow
+`feedback.comments`.
+
 ### Tiers
 
 **Tiers** decide what the agent may do beyond the rules. `exploration` allows
@@ -777,6 +827,16 @@ Creating a work item has not been tried against Azure DevOps: the call, the
 acceptance criteria field and reading who the token belongs to (for the
 assignment) are written from its REST reference. How good a draft a real
 model writes from a real email is not known either.
+
+Auto-fix is covered by unit tests (a clean rebase, one that stops and is
+resolved, one that is given up, a branch that moved meanwhile) and by the
+end-to-end test with a scripted agent: a commit landed on the target, the
+pull request was marked as conflicting, and the runner rebased the branch and
+pushed it with no agent turn. The agent's turn at a conflict has only run in
+unit tests with the resolution written by the test, not with a model. Not
+tried against Azure DevOps: that a pull request's `mergeStatus` reads
+`conflicts` is from its REST reference, and how soon it says so after the
+target moves is not known.
 
 The start branch is covered by unit tests and by the end-to-end test with a
 scripted agent: a task cut from a picked branch got a pull request into that

@@ -12,15 +12,15 @@ export class BrokerPullRequests implements PullRequestWatcher {
   }
 
   async state(goal: Goal): Promise<PullRequestSeen> {
-    const response = await fetch(`${this.url}/internal/pull-requests/${goal.repoId}/${goal.prId}`, {
+    const response = await fetch(`${this.url}/internal/pull-requests/${goal.repoId}/${goal.prId}${goal.autoFix ? "?builds=1" : ""}`, {
       headers: { authorization: `Bearer ${this.internalKey}` },
       signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`The broker answered ${response.status}: ${text.slice(0, 200)}`);
-    const seen = JSON.parse(text) as { state: PullRequestState; head?: unknown; feedback?: PrFeedback; feedbackProblem?: unknown };
+    const seen = JSON.parse(text) as { state: PullRequestState; conflicts?: unknown; head?: unknown; feedback?: PrFeedback; feedbackProblem?: unknown };
     return {
-      state: seen.state, ...(typeof seen.head === "string" ? { head: seen.head } : {}),
+      state: seen.state, ...(typeof seen.head === "string" ? { head: seen.head } : {}), ...(seen.conflicts === true ? { conflicts: true } : {}),
       ...(seen.feedback ? { feedback: seen.feedback } : {}), ...(typeof seen.feedbackProblem === "string" ? { feedbackProblem: seen.feedbackProblem } : {}),
     };
   }

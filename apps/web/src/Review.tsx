@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { Goal } from "@cf/shared/types";
+import { requestReview } from "./api.ts";
 import { findingLabel } from "@cf/shared/review";
 import { answerText, reviewLine } from "./review.ts";
 
@@ -13,10 +15,44 @@ export function ReviewChip({ goal }: { goal: Goal }) {
  * The review in a goal's detail panel: what was decided, why, and the open
  * findings as the reviewer wrote them. Text from a reviewer is shown as text.
  */
+/** Asks for a review of the pull request as it is now: the first one, or a fresh one. */
+function AskReview({ goal }: { goal: Goal }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (goal.status !== "pr_open") return null;
+  const ask = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await requestReview(goal.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="review-ask">
+      <button type="button" className="small" disabled={busy} onClick={ask} title="A separate, read-only AI session reviews the pull request as it is now. It approves and merges nothing.">
+        {goal.review ? "Review again" : "Request a review"}
+      </button>
+      {error && <span className="bad">{error}</span>}
+    </div>
+  );
+}
+
 export function ReviewPanel({ goal }: { goal: Goal }) {
   const review = goal.review;
   const line = reviewLine(goal);
-  if (!review || !line) return null;
+  if (!review || !line) {
+    if (goal.status !== "pr_open") return null;
+    return (
+      <section className="review-panel" aria-label="Review">
+        <div className="review-head"><span className="muted">No AI review of this pull request yet.</span></div>
+        <AskReview goal={goal} />
+      </section>
+    );
+  }
   return (
     <section className={`review-panel ${line.tone}`} aria-label="Review">
       <div className="review-head">
@@ -39,6 +75,7 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
       )}
       {review.state === "held" && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
       {review.state === "passed" && <p className="muted hint">This is a check by a separate AI session, not an approval. The pull request is still a draft for you to review.</p>}
+      <AskReview goal={goal} />
     </section>
   );
 }

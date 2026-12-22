@@ -86,6 +86,8 @@ export class SimulatedLauncher implements Launcher {
     if (goal.plan?.state === "queued") return this.plan(goal, timers);
     if (goal.stage === "review" && goal.review?.state === "queued") return this.review(goal, timers);
     // The author answering a review: it fixes the first finding and disputes the rest.
+    // Auto-fix: the runner's own rebase, with no agent in the session.
+    const rebaseOnly = goal.feedback?.running === true && goal.feedback.rebase?.only === true;
     const fixing = goal.review?.state === "changes_requested" && !goal.followUp ? goal.review.findings : undefined;
     // A shell command whose output arrives while it runs, as a real session reports it.
     const call = { toolCallId: `sim-${goal.id}` };
@@ -97,6 +99,12 @@ export class SimulatedLauncher implements Launcher {
           ["permission.allow", "write tests/example.test.ts"],
           ["assistant.message", "Added a test for the filtered export. I left the import order as it is: the linter puts it that way."],
           ["runner.push", `Pushed ${goal.branch} (simulated)`],
+        ]
+      : rebaseOnly
+      ? [
+          ["runner.clone", `Cloned ${goal.repoId} and continued ${goal.branch} (simulated)`],
+          ["runner.rebase", `Rebased ${goal.branch} onto main without conflicts (1 commit); no agent was needed for it (simulated)`],
+          ["runner.push", `Pushed ${goal.branch}, rebased onto main (simulated)`],
         ]
       : goal.followUp
       ? [
@@ -125,9 +133,9 @@ export class SimulatedLauncher implements Launcher {
           ["runner.push", `Pushed ${goal.branch} (simulated)`],
         ];
     // What a real session reports about its model calls and the subscription, made up here.
-    this.left = Math.max(3, this.left - 1.3);
-    steps.splice(2, 0, ["assistant.usage", "", { inputTokens: 38_000, outputTokens: 2_400, cost: 1 }], ["session.quota", "", { unit: "requests", remainingPercent: this.left, available: Math.round(this.left * 15), entitled: 1500, resetAt: Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1) }]);
-    steps.splice(-1, 0, ["assistant.usage", "", { inputTokens: 61_000, outputTokens: 5_100, cost: 1 }]);
+    this.left = Math.max(3, this.left - (rebaseOnly ? 0 : 1.3));
+    if (!rebaseOnly) steps.splice(2, 0, ["assistant.usage", "", { inputTokens: 38_000, outputTokens: 2_400, cost: 1 }], ["session.quota", "", { unit: "requests", remainingPercent: this.left, available: Math.round(this.left * 15), entitled: 1500, resetAt: Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1) }]);
+    if (!rebaseOnly) steps.splice(-1, 0, ["assistant.usage", "", { inputTokens: 61_000, outputTokens: 5_100, cost: 1 }]);
     // A task that says "ask" has the simulated agent park a question; with no answer in 25 seconds the session ends and the goal waits.
     if (/\bask\b/i.test(goal.title) && !goal.followUp && !fixing) {
       timers.push(setTimeout(() => void this.factory?.ask(goal.id, { text: "Should the export include cancelled orders? The list shows them greyed out and the task does not say. By default I would leave them out." }).catch(() => {}), 2500));
@@ -161,6 +169,8 @@ export class SimulatedPullRequests implements PullRequestWatcher {
     // A made-up colleague's comment on every pull request, and a failed build on one whose title asks for it.
     return {
       state,
+      // A task with auto-fix meets one conflict with main, a little after its pull request opened.
+      ...(goal.autoFix && !goal.feedback?.handledConflicts?.length && Date.now() - Date.parse(goal.updatedAt) > 8_000 ? { head: "5e1f0a2b9c", conflicts: true } : {}),
       feedback: {
         comments: [{ id: "1:1", author: "A colleague (simulated)", text: "Can the export take a date range as well? Right now it always returns everything.", file: "src/export.ts", line: 12 }],
         builds: /build/i.test(goal.title) ? [{ id: 1, name: "pr-validation (simulated)", result: "failed", failures: [{ task: "Run tests", messages: ["ExportTests.Returns_rows_in_order failed: expected 3 rows, got 2"], log: "Failed ExportTests.Returns_rows_in_order\n  expected 3 rows, got 2" }] }] : [],

@@ -56,6 +56,14 @@ export interface GoalFeedback {
   sessions: number;
   /** The session that runs (or waits to) answers feedback. */
   running?: boolean;
+  /** Commits of the branch at which a conflict with the target was already acted on (auto-fix). */
+  handledConflicts?: string[];
+  /**
+   * The session that runs (or waits to) starts by putting the branch on top of
+   * its target, a step the runner takes by itself. `only`: there is nothing
+   * else to do, so no agent is asked unless the rebase stops on a conflict.
+   */
+  rebase?: { only: boolean };
   /** Set once the limit was reached, so that it is said once. */
   limitNoted?: boolean;
 }
@@ -111,7 +119,21 @@ export function feedbackMessage(build: PrBuild | undefined, comments: PrComment[
 }
 
 /** One line for the board about what the feedback session is for. */
-export function feedbackLine(build: PrBuild | undefined, comments: PrComment[]): string {
+export function feedbackLine(build: PrBuild | undefined, comments: PrComment[], conflict = false): string {
   const parts = [build ? `the failed build "${build.name}"` : "", comments.length > 0 ? `${comments.length} comment${comments.length === 1 ? "" : "s"} on the pull request` : ""].filter(Boolean);
-  return `A session answers ${parts.join(" and ")}`;
+  if (!conflict) return `A session answers ${parts.join(" and ")}`;
+  return `The pull request conflicts with its target: the factory rebases the branch${parts.length > 0 ? `, and a session answers ${parts.join(" and ")}` : ", and asks the agent only if that stops on a conflict"}`;
+}
+
+/**
+ * Auto-fix: what a session is told when the goal's pull request conflicts
+ * with the branch it goes into. The factory's own words, fixed. On a branch
+ * the goal made, the runner rebases first and the agent only sees this when
+ * there is more to do; on a branch that was there before the goal, the agent
+ * merges, because that history is not the goal's to rewrite.
+ */
+export function conflictMessage(target: string, keepHistory: boolean): string {
+  return keepHistory
+    ? `This is the factory, not a person: the pull request of this branch conflicts with "${target}". This branch was there before the task, so do not rebase it. Fetch "${target}" (git fetch origin ${target}), merge origin/${target} into the branch, resolve the conflicts so that both sides' intent holds, run the build and the tests, commit the merge and push without force.`
+    : `This is the factory, not a person: the pull request of this branch conflicted with "${target}". The factory puts the branch on top of "${target}" itself before you start; if that stopped on a conflict you are told which files below.`;
 }

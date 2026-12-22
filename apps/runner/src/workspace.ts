@@ -24,6 +24,8 @@ export interface Prepared {
   startHead: string;
   /** Where the session started. */
   base: string;
+  /** Set once the runner has put the branch on top of its target (auto-fix): the commit the branch was at on the server, which the push then replaces. */
+  rebasedFrom?: string;
 }
 
 export interface Delivered {
@@ -163,6 +165,76 @@ const lines = (text: string) => text.split("\n").map((line) => line.trim()).filt
 const unmerged = async (workspace: string) => lines((await git(workspace, ["diff", "--name-only", "--diff-filter=U"])).stdout);
 const midway = (workspace: string) => existsSync(`${workspace}/.git/rebase-merge`) || existsSync(`${workspace}/.git/rebase-apply`);
 
+/**
+ * Auto-fix: puts the goal's branch on top of the branch its pull request goes
+ * into, the way `git rebase` does, as a step the runner takes by itself. No
+ * agent is involved unless it stops on a conflict; then it is the same stop
+ * and go as a replay, and `continueReplay` takes the next steps.
+ *
+ * Only for a branch the goal made: it rewrites the branch, and the push that
+ * follows replaces what is on the server (`deliver`).
+ */
+export async function rebaseOnto(assignment: Assignment, workspace: string, prepared: Prepared): Promise<Replay> {
+  const target = `origin/${assignment.defaultBranch}`;
+  const original = (await git(workspace, ["rev-parse", "HEAD"])).stdout.trim();
+  const state: Replay = { original, commits: 0, state: "done", conflicts: [], resolved: [], differs: [] };
+  const fail = (detail: string): Replay => ({ ...state, state: "failed", detail });
+  if (assignment.baseBranch || assignment.existingBranch) return fail("The runner rebases only a branch the goal made, in a repository without a base branch.");
+  if ((await git(workspace, ["status", "--porcelain"])).stdout.trim() !== "") return fail("The clone has uncommitted changes.");
+  // The newest target, and enough of both histories to find where they part.
+  await git(workspace, ["fetch", "--depth", DEPTH, "origin", remote(assignment.defaultBranch)]);
+  const from = async () => (await git(workspace, ["merge-base", target, "HEAD"])).stdout.trim();
+  let fork: string;
+  try {
+    fork = await from();
+  } catch {
+    try {
+      await git(workspace, ["fetch", "--deepen", "2000", "origin", remote(assignment.defaultBranch), remote(assignment.branch)]);
+      fork = await from();
+    } catch {
+      return fail(`Could not find where ${assignment.branch} left ${assignment.defaultBranch}.`);
+    }
+  }
+  state.commits = Number((await git(workspace, ["rev-list", "--count", `${fork}..HEAD`])).stdout.trim());
+  // What the target changed since: a conflict is a change of the goal's against one of these.
+  state.differs = lines((await git(workspace, ["diff", "--name-only", fork, target])).stdout);
+  if (fork === (await git(workspace, ["rev-parse", target])).stdout.trim()) return state;
+  prepared.rebasedFrom = original;
+  try {
+    await git(workspace, ["rebase", "--onto", target, fork]);
+  } catch (error) {
+    await stopped(workspace, state, error);
+  }
+  return state;
+}
+
+/** Gives a rebase up and puts the branch back as it was on the server. */
+export async function abandonRebase(workspace: string, prepared: Prepared, state: Replay): Promise<void> {
+  if (midway(workspace)) await git(workspace, ["rebase", "--abort"]).catch(() => {});
+  await git(workspace, ["reset", "--hard", state.original]).catch(() => {});
+  delete prepared.rebasedFrom;
+}
+
+/** What the agent is told when the runner's rebase onto the pull request's target has stopped on conflicts. */
+export function rebasePrompt(assignment: Assignment, state: Replay, then = ""): string {
+  const target = assignment.defaultBranch;
+  const differs = state.differs.slice(0, 40);
+  return [
+    `This is the factory, not a person. The pull request of "${assignment.branch}" conflicts with "${target}", so the factory is putting your commits on top of "${target}" as it is now (a rebase), and one of them does not apply.`,
+    "",
+    "Files in conflict right now:",
+    ...state.conflicts.map((file) => `- ${file}`),
+    "",
+    ...(differs.length > 0 ? [`Files "${target}" changed since this branch left it${state.differs.length > differs.length ? " (the first 40)" : ""}:`, ...differs.map((file) => `- ${file}`), ""] : []),
+    "What to do:",
+    `1. Open each file in conflict. Between the markers, the first part is "${target}" as it is now and the second is your commit. Read what "${target}" changed there (git log -p origin/${target} -- <file>) before you choose.`,
+    "2. Write the text that keeps both: what your commit was for, on top of what the target now has. Remove every conflict marker. Do not drop the target's change to make yours fit.",
+    "3. Build and run the tests that cover those files, if the conflict was in code.",
+    "4. Stop there. Do not run git rebase, git commit, git add or git push yourself: the factory takes the next step when your turn ends, and it may stop again at a later commit.",
+    ...(then ? ["", "Once the rebase is through you are asked about the rest:", "", then.split("\n").map((line) => `> ${line}`).join("\n")] : []),
+  ].join("\n");
+}
+
 /** Starts the replay. Undefined when there is no base branch or nothing to move. */
 export async function replay(assignment: Assignment, workspace: string, prepared: Prepared): Promise<Replay | undefined> {
   if (!assignment.baseBranch) return undefined;
@@ -247,6 +319,21 @@ async function onlyOwnCommits(assignment: Assignment, workspace: string): Promis
 }
 
 export async function deliver(assignment: Assignment, workspace: string, prepared: Prepared, replayed?: Replay): Promise<Delivered> {
+  if (!assignment.baseBranch && prepared.rebasedFrom) {
+    // The runner rebased the branch (auto-fix), so the push replaces what the server has: only if it is still the
+    // commit the rebase started from, and never while a rebase is unfinished.
+    if (midway(workspace)) return { commits: 0, pushed: false, problem: "The rebase onto the target was not finished, so nothing was pushed." };
+    const head = (await git(workspace, ["rev-parse", "HEAD"])).stdout.trim();
+    if (head === prepared.rebasedFrom) return { commits: 0, pushed: false };
+    if (!(await git(workspace, ["merge-base", "--is-ancestor", `origin/${assignment.defaultBranch}`, "HEAD"]).then(() => true, () => false))) {
+      return { commits: 0, pushed: false, problem: `After the rebase the branch does not start from ${assignment.defaultBranch}, so nothing was pushed.` };
+    }
+    const commits = Number((await git(workspace, ["rev-list", "--count", `origin/${assignment.defaultBranch}..HEAD`])).stdout.trim());
+    // An agent that pushed the rebased branch itself has done this step already.
+    const there = (await git(workspace, ["ls-remote", "origin", `refs/heads/${assignment.branch}`])).stdout.trim().split(/\s+/)[0];
+    if (there !== head) await git(workspace, ["push", `--force-with-lease=refs/heads/${assignment.branch}:${prepared.rebasedFrom}`, "origin", `HEAD:refs/heads/${assignment.branch}`]);
+    return { commits, pushed: true, ...(replayed && replayed.resolved.length > 0 ? { resolved: replayed.resolved } : {}) };
+  }
   if (!assignment.baseBranch) {
     const commits = Number((await git(workspace, ["rev-list", "--count", `${prepared.startHead}..HEAD`])).stdout.trim());
     if (commits === 0) return { commits, pushed: false };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -153,4 +153,13 @@ test("creating a work item: one JSON patch to the configured project and type, a
   await assert.rejects(createWorkItem(org, "pat", { project: "Tickets", type: "Story", assign: false }, draft), /did not create the Story in Tickets \(400\): VS402323/);
   answer([["/_apis/wit/workitems/", "<html>Sign in</html>", 203]]);
   await assert.rejects(createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false }, draft), /rejected the access token.*Work Items \(read and write\) scope/);
+});
+
+test("a pull request's state says when Azure DevOps found it in conflict with its target, for an open one only", async () => {
+  answer([["/pullrequests/7", { status: "active", mergeStatus: "conflicts", lastMergeSourceCommit: { commitId: "abc" } }]]);
+  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc", conflicts: true });
+  answer([["/pullrequests/7", { status: "active", mergeStatus: "succeeded", lastMergeSourceCommit: { commitId: "abc" } }]]);
+  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc" });
+  answer([["/pullrequests/7", { status: "completed", mergeStatus: "conflicts" }]]);
+  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "completed" });
 });

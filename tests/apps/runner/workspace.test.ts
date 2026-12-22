@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Assignment } from "@cf/shared";
-import { commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt } from "../../../apps/runner/src/workspace.ts";
+import { abandonRebase, commitLeftovers, continueReplay, deliver, prepare, rebaseOnto, rebasePrompt, replay, resolvePrompt } from "../../../apps/runner/src/workspace.ts";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" }).toString().trim();
 
@@ -275,4 +275,104 @@ test("workspace: a start branch that is not on the server is said in plain words
   const same = assignment({ branch: "feature/typo", existingBranch: true });
   const two = session(srv, same, 2);
   await assert.rejects(prepare(same, srv.url, two.workRoot, two.workspace), /The branch feature\/typo is not in r, so the session could not continue on it/);
+});
+
+/** main gets a commit after the goal's branch left it: `file` with `text`. */
+function mainMoves(srv: { root: string; url: string }, file: string, text: string) {
+  const seed = join(srv.root, "seed");
+  sh(seed, "checkout", "main");
+  writeFileSync(join(seed, file), text);
+  sh(seed, "add", "-A");
+  sh(seed, "commit", "-m", `Main changes ${file}`);
+  sh(seed, "push", srv.url.replace("file://", ""), "main");
+}
+
+/** A goal's branch on the server with one commit that changes app.txt's second line. */
+async function goalBranch(srv: { root: string; url: string }) {
+  const a = assignment();
+  const first = session(srv, a, 1);
+  const prepared = await prepare(a, srv.url, first.workRoot, first.workspace);
+  writeFileSync(join(first.workspace, "app.txt"), "one\nTWO by the goal\nthree\n");
+  sh(first.workspace, "add", "-A");
+  sh(first.workspace, "commit", "-m", "The goal's change");
+  await deliver(a, first.workspace, prepared);
+  return a;
+}
+
+test("auto-fix: the runner rebases the goal's branch onto its target by itself, and the push replaces the branch", async () => {
+  const srv = server();
+  const a = { ...(await goalBranch(srv)), followUp: { message: "m", history: [], branchExists: true } };
+  mainMoves(srv, "other.txt", "from main\n");
+  const { workRoot, workspace } = session(srv, a, 2);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  const state = await rebaseOnto(a, workspace, prepared);
+  assert.deepEqual([state.state, state.commits, state.differs], ["done", 1, ["other.txt"]]);
+  assert.deepEqual(await deliver(a, workspace, prepared), { commits: 1, pushed: true });
+  assert.deepEqual(log(srv.url, "main..factory/g1-task"), ["The goal's change"]);
+  assert.ok(files(srv.url, "factory/g1-task").includes("other.txt"), "on top of the new main");
+
+  // Nothing to do when the branch is on top already: no rewrite, no push.
+  const again = session(srv, a, 3);
+  const preparedAgain = await prepare(a, srv.url, again.workRoot, again.workspace);
+  assert.equal((await rebaseOnto(a, again.workspace, preparedAgain)).state, "done");
+  assert.equal(preparedAgain.rebasedFrom, undefined);
+  assert.deepEqual(await deliver(a, again.workspace, preparedAgain), { commits: 0, pushed: false });
+});
+
+test("auto-fix: a rebase that stops on a conflict waits for it to be resolved, then goes on; the agent is told which files and what main changed", async () => {
+  const srv = server();
+  const a = { ...(await goalBranch(srv)), followUp: { message: "m", history: [], branchExists: true } };
+  mainMoves(srv, "app.txt", "one\nTWO by main\nthree\n");
+  const { workRoot, workspace } = session(srv, a, 2);
+  const prepared = await prepare(a, srv.url, workRoot, workspace);
+  const stopped = await rebaseOnto(a, workspace, prepared);
+  assert.deepEqual([stopped.state, stopped.conflicts], ["conflict", ["app.txt"]]);
+  const told = rebasePrompt(a, stopped, "Then fix the build.");
+  assert.match(told, /^This is the factory, not a person\./);
+  assert.match(told, /Files in conflict right now:\n- app\.txt/);
+  assert.match(told, /Do not run git rebase, git commit, git add or git push yourself/);
+  assert.match(told, /> Then fix the build\./);
+  assert.match((await deliver(a, workspace, prepared)).problem!, /not finished, so nothing was pushed/);
+  // Markers left in the file: not resolved.
+  assert.equal((await continueReplay(workspace, stopped)).state, "failed");
+  writeFileSync(join(workspace, "app.txt"), "one\nTWO by main and by the goal\nthree\n");
+  const done = await continueReplay(workspace, stopped);
+  assert.deepEqual([done.state, done.resolved], ["done", ["app.txt"]]);
+  assert.deepEqual(await deliver(a, workspace, prepared, done), { commits: 1, pushed: true, resolved: ["app.txt"] });
+  assert.equal(show(srv.url, "factory/g1-task", "app.txt"), "one\nTWO by main and by the goal\nthree\n");
+  assert.deepEqual(log(srv.url, "main..factory/g1-task"), ["The goal's change"]);
+});
+
+test("auto-fix: a rebase that is given up leaves the branch as it was, and a branch that moved meanwhile is not pushed over", async () => {
+  const srv = server();
+  const a = { ...(await goalBranch(srv)), followUp: { message: "m", history: [], branchExists: true } };
+  const before = log(srv.url, "factory/g1-task");
+  mainMoves(srv, "app.txt", "one\nTWO by main\nthree\n");
+  const one = session(srv, a, 2);
+  const prepared = await prepare(a, srv.url, one.workRoot, one.workspace);
+  const stopped = await rebaseOnto(a, one.workspace, prepared);
+  await abandonRebase(one.workspace, prepared, stopped);
+  assert.equal(sh(one.workspace, "rev-parse", "HEAD"), stopped.original);
+  assert.deepEqual(await deliver(a, one.workspace, prepared), { commits: 0, pushed: false });
+  assert.deepEqual(log(srv.url, "factory/g1-task"), before);
+
+  // Someone pushes to the goal's branch while the runner rebases: the lease refuses the push.
+  const other = server();
+  await goalBranch(other);
+  mainMoves(other, "other.txt", "x\n");
+  const two = session(other, a, 3);
+  const preparedTwo = await prepare(a, other.url, two.workRoot, two.workspace);
+  const seed = join(other.root, "seed");
+  sh(seed, "fetch", other.url.replace("file://", ""), "factory/g1-task");
+  sh(seed, "checkout", "-B", "theirs", "FETCH_HEAD");
+  writeFileSync(join(seed, "theirs.txt"), "t\n");
+  sh(seed, "add", "-A");
+  sh(seed, "commit", "-m", "Pushed by someone meanwhile");
+  sh(seed, "push", other.url.replace("file://", ""), "HEAD:refs/heads/factory/g1-task");
+  assert.equal((await rebaseOnto(a, two.workspace, preparedTwo)).state, "done");
+  await assert.rejects(deliver(a, two.workspace, preparedTwo), /stale info|rejected/);
+  assert.equal(log(other.url, "factory/g1-task")[0], "Pushed by someone meanwhile");
+
+  assert.match((await rebaseOnto(assignment({ baseBranch: "linux" }), two.workspace, preparedTwo)).detail!, /only a branch the goal made/);
+  assert.match((await rebaseOnto(assignment({ existingBranch: true }), two.workspace, preparedTwo)).detail!, /only a branch the goal made/);
 });

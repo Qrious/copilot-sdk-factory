@@ -154,6 +154,8 @@ interface PullRequest {
   description: string;
   isDraft: boolean;
   status: "active" | "completed" | "abandoned";
+  /** The source commit at which the merge was found to conflict (set by the test). */
+  conflictsAt?: string;
   /** Comment threads, as the broker posts a review's outcome. */
   threads?: Array<{ status: string; content: string; author?: string; filePath?: string; line?: number }>;
 }
@@ -343,6 +345,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       builds.unshift({ id: 100 + builds.length, project: pr.project, pullRequestId: pr.pullRequestId, result: body.result ?? "failed", sourceSha, error: body.error ?? "a test failed" });
       return json(res, 200, builds[0]);
     }
+    // Someone else's commit on a branch: /_e2e/commit, with project, repository, branch, path and text.
+    if (parts[1] === "commit" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as { project: string; repository: string; branch: string; path: string; text: string };
+      const dir = gitDir(body.project, body.repository);
+      const work = `/tmp/seed-${body.repository}`;
+      run(work, ["fetch", dir, `refs/heads/${body.branch}`]);
+      run(work, ["checkout", "-B", "e2e-commit", "FETCH_HEAD"]);
+      writeFileSync(`${work}/${body.path}`, body.text);
+      run(work, ["add", "-A"]);
+      run(work, ["-c", "user.name=Colleague", "-c", "user.email=colleague@e2e.invalid", "commit", "-m", `A colleague's change to ${body.path}`]);
+      run(work, ["push", dir, `HEAD:refs/heads/${body.branch}`]);
+      return json(res, 200, { ok: true });
+    }
+    // The pull request cannot be merged as its branch is now; it can again once the branch has moved.
+    if (parts[1] === "prs" && pr && parts[3] === "conflicts" && req.method === "POST") {
+      pr.conflictsAt = run(gitDir(pr.project, pr.repository), ["rev-parse", pr.sourceRefName]).trim();
+      return json(res, 200, pr);
+    }
     // A pull request a person opened themselves, for a branch a task then continues on.
     if (parts[1] === "prs" && parts[2] === "open" && req.method === "POST") {
       const body = JSON.parse(await readBody(req)) as { project: string; repository: string; source: string; target: string };
@@ -516,7 +536,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       } catch {
         // The branch is gone; the pull request is still there.
       }
-      return json(res, 200, { ...pr, ...(commitId ? { lastMergeSourceCommit: { commitId } } : {}) });
+      const mergeStatus = pr.conflictsAt !== undefined && pr.conflictsAt === commitId ? "conflicts" : "succeeded";
+      return json(res, 200, { ...pr, mergeStatus, ...(commitId ? { lastMergeSourceCommit: { commitId } } : {}) });
     }
   }
   json(res, 404, { message: "not found" });

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { DEFAULT_BRANCH_NAME, branchPatternProblem } from "./branchName.ts";
+import { DEFAULT_PR_FOOTER, prFooterProblem } from "./pullRequest.ts";
 import { TIERS, type DotnetFormat, type RepoCommands, type Tier } from "./types.ts";
 
 export interface RepoConfig {
@@ -196,6 +197,10 @@ export interface FactoryConfig {
    */
   goalBudget: { sessions?: number; tokens?: number; cost?: number };
   /** Questions an agent may park for a person in the middle of its work. */
+  pullRequests: {
+    /** What goes under the description of a pull request the factory opens, with placeholders (pullRequest.ts). Empty: nothing. */
+    footer: string;
+  };
   questions: {
     enabled: boolean;
     /** How many a session may ask. */
@@ -370,6 +375,12 @@ export function parseConfig(text: string): FactoryConfig {
     goalBudget[key] = limit;
   }
 
+  const pullRequests = root.pullRequests === undefined || root.pullRequests === null ? {} : obj(root.pullRequests, "pullRequests");
+  // An empty footer is a choice (no footer), so it is not read with the helper that refuses empty text.
+  if (pullRequests.footer !== undefined && pullRequests.footer !== null && typeof pullRequests.footer !== "string") throw new ConfigError("pullRequests.footer must be text");
+  const footer = (typeof pullRequests.footer === "string" ? pullRequests.footer : DEFAULT_PR_FOOTER).trim();
+  const footerProblem = prFooterProblem(footer);
+  if (footerProblem) throw new ConfigError(`pullRequests.footer ${footerProblem}`);
   const questions = root.questions === undefined || root.questions === null ? {} : obj(root.questions, "questions");
   const questionsMax = Number(questions.max ?? 2);
   if (!Number.isInteger(questionsMax) || questionsMax < 1 || questionsMax > 5) throw new ConfigError("questions.max must be a whole number from 1 to 5");
@@ -431,6 +442,7 @@ export function parseConfig(text: string): FactoryConfig {
       gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}),
     },
     goalBudget,
+    pullRequests: { footer },
     questions: { enabled: questions.enabled === undefined ? false : flag(questions.enabled, "questions.enabled"), max: questionsMax, waitMinutes: questionsWait },
     feedback: {
       builds: feedback.builds === undefined ? false : flag(feedback.builds, "feedback.builds"),

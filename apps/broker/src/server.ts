@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -107,7 +107,8 @@ export function brokerServer(options: BrokerOptions): Server {
       const seen = await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2]));
       const answer: Record<string, unknown> = typeof seen === "string" ? { state: seen } : { ...seen };
       // What the open pull request says back: its builds and people's comments, when the factory is set to bring them to the author.
-      const want = { builds: config.feedback.builds, comments: config.feedback.comments !== "off" };
+      // A task with auto-fix has its builds read whatever the factory-wide setting says; the API asks for that.
+      const want = { builds: config.feedback.builds || url.searchParams.get("builds") === "1", comments: config.feedback.comments !== "off" };
       if (answer.state === "active" && (want.builds || want.comments)) {
         const { feedback, problems } = await readFeedback(config.azureDevOps.organization, repo, adoPat, Number(pr[2]), want);
         answer.feedback = feedback;
@@ -255,6 +256,7 @@ export function brokerServer(options: BrokerOptions): Server {
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
         ...(goal.followUp ? { followUp: goal.followUp } : {}),
+        ...(goal.rebase && goal.followUp && !goal.review && !goal.plan ? { rebase: goal.rebase } : {}),
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
         ...(config.questions.enabled && !goal.review && !goal.plan ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
@@ -377,7 +379,7 @@ export function brokerServer(options: BrokerOptions): Server {
             // A task that started from a branch a person picked goes back into that branch, so the pull request holds its own commits only.
             targetBranch: branchesFor(repo, goal).defaultBranch,
             title: goal.title,
-            description: `${goal.description}\n\n---\n${report.summary}\n\nOpened by the Copilot factory (goal ${goal.id}, tier ${goal.tier}).`,
+            description: prDescription(goal.description, report.summary, prFooter(config.pullRequests.footer, goal, sessionModel(config, goal.model))),
           });
           report.prUrl = created.url;
           report.prId = created.id;

@@ -112,6 +112,15 @@ plan:
 #   tasksPerSession: 3            # the most tasks one session takes; 0 for all in one session
 #   maxSessions: 5                # how often the factory goes on by itself with open tasks
 
+# What the factory puts under the description of a pull request it opens,
+# after the task and the session's summary. Placeholders: {goal}, {tier},
+# {repo}, {branch}, {model}, {workItem} (AB#123, or nothing without one).
+# Several lines are fine; "" for no footer.
+# pullRequests:
+#   footer: |
+#     Opened by the Copilot factory (goal {goal}, tier {tier}, model {model}).
+#     Reviewed by a person before merge. {workItem}
+
 # The most one goal may use over all its sessions, reviews and the factory's
 # own sessions included. Checked before each session starts; a goal at a limit
 # is held in the Inbox until you allow it more or leave it. A limit left out

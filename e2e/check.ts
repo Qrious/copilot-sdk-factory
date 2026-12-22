@@ -384,7 +384,7 @@ await waitForStatus(s.id, "merged", 60);
 type FakePr = { pullRequestId: number; sourceRefName: string; targetRefName: string; status: string };
 const start = { description: "End-to-end test task: starts from a branch a person picked.", repoId: "orders-api", tier: "routine" };
 // On a branch of its own, cut from linux: the repository's base branch handling is left out, and the pull request goes into linux.
-const own = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Start branch e2e", startBranch: "linux" })).goal;
+const own = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Start branch e2e", startBranch: "linux", autoFix: true })).goal;
 assert.equal(own.startBranch, "linux");
 const builtOwn = await waitForStatus(own.id, "pr_open", 240);
 const ownPr = (await call<FakePr[]>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === builtOwn.prId)!;
@@ -392,6 +392,25 @@ assert.deepEqual([ownPr.sourceRefName, ownPr.targetRefName], [`refs/heads/${own.
 const ownTree = await call<{ files: string[]; sinceMain: string[] }>(ADO, `/_e2e/tree/Source/orders-api/${own.branch}`);
 assert.ok(ownTree.files.includes("LINUX_ONLY.md") && ownTree.files.includes("FACTORY_E2E.md"), "the branch was cut from linux");
 assert.ok((await goal(own.id)).events.some((e) => e.type === "runner.clone" && e.text.includes(`created ${own.branch} from linux`)));
+// Auto-fix: a colleague's commit lands on linux and the pull request no longer merges. The runner rebases the
+// branch by itself; no agent is asked, and the pull request has the colleague's file under the task's commit.
+await call(ADO, "/_e2e/commit", { project: "Source", repository: "orders-api", branch: "linux", path: "COLLEAGUE.md", text: "Someone else's change.\n" });
+await call(ADO, `/_e2e/prs/${builtOwn.prId}/conflicts`, {});
+const sessionsBefore = builtOwn.sessions ?? 1;
+const fixed = await waitFor("the runner to rebase the branch", async () => {
+  const current = (await goal(own.id)).goal;
+  if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
+  return current.status === "pr_open" && (current.sessions ?? 1) > sessionsBefore ? current : undefined;
+}, 240);
+const fixEvents = (await goal(own.id)).events;
+assert.ok(fixEvents.some((e) => e.type === "feedback.sent" && /conflicts with its target: the factory rebases the branch/.test(String((e.data as { line?: string }).line))), "the watcher started it");
+assert.ok(fixEvents.some((e) => e.type === "runner.rebase" && /Rebased .* onto linux without conflicts \(1 commit\); no agent was needed/.test(e.text)), fixEvents.filter((e) => e.type.startsWith("runner.")).map((e) => e.text).join(" | "));
+assert.match(fixed.summary ?? "", /The factory rebased .* onto linux by itself: 1 commit, no conflicts, no agent session/);
+assert.equal(fixed.prId, builtOwn.prId, "the same pull request");
+const rebasedTree = await call<{ files: string[]; sinceMain: string[] }>(ADO, `/_e2e/tree/Source/orders-api/${own.branch}`);
+assert.ok(rebasedTree.files.includes("COLLEAGUE.md") && rebasedTree.files.includes("FACTORY_E2E.md"), "the branch sits on the new linux");
+assert.deepEqual(rebasedTree.sinceMain.slice(0, 2), ["Start branch e2e", "A colleague's change to COLLEAGUE.md"], "the task's commit on top of the colleague's");
+assert.equal((await call<FakePr[]>(ADO, "/_e2e/prs")).filter((pr) => pr.sourceRefName === `refs/heads/${own.branch}`).length, 1);
 await assert.rejects(call(API, "/api/goals", { ...start, title: "Onto main", startBranch: "main", sameBranch: true }), /never pushes to main/);
 await assert.rejects(call(API, "/api/goals", { ...start, title: "Onto a going task", startBranch: own.branch, sameBranch: true }), /already works on the branch/);
 // That goal is done with; a person opens their own pull request for its branch, and a new task continues on it.

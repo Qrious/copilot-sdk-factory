@@ -100,6 +100,8 @@ export interface PullRequestSeen {
   state: PullRequestState;
   /** The commit the pull request's source branch is at. */
   head?: string;
+  /** Azure DevOps tried the merge and found conflicts with the target branch. */
+  conflicts?: boolean;
 }
 
 /** Whether a pull request is still open, was merged (`completed`) or was abandoned, and where its source branch is. */
@@ -112,9 +114,10 @@ export async function getPullRequestState(organization: string, repo: RepoConfig
   if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
   const text = await response.text();
   if (!response.ok) throw new Error(`Azure DevOps did not return pull request ${id} (${response.status}): ${text.slice(0, 200)}`);
-  const seen = JSON.parse(text) as { status?: string; lastMergeSourceCommit?: { commitId?: unknown } };
+  const seen = JSON.parse(text) as { status?: string; mergeStatus?: unknown; lastMergeSourceCommit?: { commitId?: unknown } };
   const head = seen.lastMergeSourceCommit?.commitId;
-  if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") return { state: seen.status, ...(typeof head === "string" ? { head } : {}) };
+  const conflicts = seen.status === "active" && seen.mergeStatus === "conflicts";
+  if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") return { state: seen.status, ...(typeof head === "string" ? { head } : {}), ...(conflicts ? { conflicts: true } : {}) };
   throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
 }
 

@@ -12,7 +12,7 @@ import { runScripted, scriptedPlanner, scriptedReviewer } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
 import { trustPackageSigning } from "./signingTrust.ts";
 import { dockerState, setUpApp, stopApp } from "./app.ts";
-import { REPLAY_STOPS, cloneAlongside, commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt, type Replay } from "./workspace.ts";
+import { REPLAY_STOPS, abandonRebase, cloneAlongside, commitLeftovers, continueReplay, deliver, prepare, rebaseOnto, rebasePrompt, replay, resolvePrompt, type Replay } from "./workspace.ts";
 
 const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
@@ -159,6 +159,40 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   // takes every step of the move itself and checks the result in deliver().
   let moving: Replay | undefined;
   let stops = 0;
+  // Auto-fix: the runner puts the branch on top of the pull request's target before anyone else touches it.
+  // Clean, and nothing else to do: no agent is asked at all. Stopped on a conflict: the agent's turn is about that.
+  let rebasing = false;
+  // The rebase once it is through with conflicts resolved, and what the session was for besides it.
+  let rebaseDone: Replay | undefined;
+  let afterRebase = "";
+  if (assignment.rebase && assignment.followUp) {
+    const rebased = await rebaseOnto(assignment, workspace, prepared);
+    const target = assignment.defaultBranch;
+    if (rebased.state === "failed") {
+      await abandonRebase(workspace, prepared, rebased);
+      broker.event("runner.rebase", `Could not rebase ${assignment.branch} onto ${target}: ${rebased.detail}`);
+      if (assignment.rebase.only) return { outcome: "no_changes", summary: `The factory could not rebase ${assignment.branch} onto ${target} by itself: ${rebased.detail} The pull request is as it was.` };
+    } else if (rebased.state === "done") {
+      const moved = prepared.rebasedFrom !== undefined;
+      broker.event("runner.rebase", moved ? `Rebased ${assignment.branch} onto ${target} without conflicts (${rebased.commits} commit${rebased.commits === 1 ? "" : "s"}); no agent was needed for it` : `${assignment.branch} is already on top of ${target}`);
+      if (assignment.rebase.only) {
+        const delivered = await deliver(assignment, workspace, prepared);
+        if (delivered.problem) return { outcome: "no_changes", summary: `${delivered.problem} The pull request is as it was.` };
+        if (delivered.pushed) broker.event("runner.push", `Pushed ${assignment.branch}, rebased onto ${target}`);
+        return delivered.pushed
+          ? { outcome: "pushed", summary: `The factory rebased ${assignment.branch} onto ${target} by itself: ${rebased.commits} commit${rebased.commits === 1 ? "" : "s"}, no conflicts, no agent session. The result was not built here; the pull request's own build says whether it holds.` }
+          : { outcome: "no_changes", summary: `${assignment.branch} is already on top of ${target}; there was nothing to rebase.` };
+      }
+    } else {
+      moving = rebased;
+      rebasing = true;
+      stops = 1;
+      broker.event("runner.rebase", `Rebasing ${assignment.branch} onto ${target} stopped on a conflict in ${rebased.conflicts.join(", ")}; asking the agent to resolve it`);
+      // The agent's turn starts with the conflict; what else the session was for comes after it.
+      afterRebase = assignment.rebase.only ? "" : assignment.followUp.message;
+      assignment.followUp = { ...assignment.followUp, message: rebasePrompt(assignment, rebased, afterRebase) };
+    }
+  }
   // A turn that ends with a question for the person: the session waits for the answer, within its time.
   const question = questions(assignment, broker);
   const afterTurn = async (said: string): Promise<NextTurn | undefined> => {
@@ -171,6 +205,21 @@ async function run(assignment: Assignment): Promise<SessionResult> {
         broker.event("runner.openspec", `openspec validate ${change.changeId} --strict does not pass; asking the agent to fix the change`);
         return fixPrompt(change.changeId, output);
       }
+    }
+    if (rebasing && moving) {
+      // The runner's own rebase, one stop at a time; when it is through, the session goes on as any other.
+      moving = await continueReplay(workspace, moving);
+      if (moving.state === "conflict" && ++stops <= REPLAY_STOPS) {
+        broker.event("runner.rebase", `The rebase stopped again, on a conflict in ${moving.conflicts.join(", ")}; asking the agent to resolve it`);
+        return rebasePrompt(assignment, moving);
+      }
+      if (moving.state !== "done") return undefined;
+      broker.event("runner.rebase", `Rebased ${assignment.branch} onto ${assignment.defaultBranch}; the agent resolved conflicts in ${moving.resolved.join(", ")}`);
+      // Through: from here the session is like any other, and gets what else it was started for.
+      rebaseDone = moving;
+      moving = undefined;
+      if (afterRebase) return `The rebase is through. Now the rest of what this session is for:\n\n${afterRebase}`;
+      return undefined;
     }
     if (!assignment.baseBranch) return undefined;
     if (!moving) {
@@ -203,7 +252,14 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   const answered = assignment.fix ? parseAnswers(outcome.summary, assignment.fix.findings, assignment.fix.round) : undefined;
   const answers = answered ? { answers: [...answered.answers].map(([id, answer]) => ({ id, kind: answer.kind, reason: answer.reason })) } : {};
   const summary = [(answered?.summary ?? outcome.summary) || "The session ended without a summary.", ...notes].join("\n\n");
-  const delivered = await deliver(assignment, workspace, prepared, moving);
+  // A rebase of the runner's that did not get through is given up: the branch stays as it was on the server.
+  if (rebasing && moving && moving.state !== "done") {
+    const why = moving.state === "conflict" ? `conflicts in ${moving.conflicts.join(", ")} were not resolved` : moving.detail ?? "it could not be finished";
+    await abandonRebase(workspace, prepared, moving);
+    broker.event("runner.rebase", `The rebase onto ${assignment.defaultBranch} was given up: ${why}`);
+    return { outcome: "no_changes", summary: `${summary}\n\nThe factory could not rebase ${assignment.branch} onto ${assignment.defaultBranch}: ${why}. Nothing was pushed, and the pull request is as it was.` };
+  }
+  const delivered = await deliver(assignment, workspace, prepared, moving ?? rebaseDone);
   if (delivered.problem) {
     broker.event("runner.conflict", delivered.problem);
     return { outcome: "failed", summary: `${summary}\n\n${delivered.problem}` };
@@ -213,6 +269,10 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   if (change && invalid) return { outcome: "failed", summary: `${summary.slice(0, 2500)}\n\nThe OpenSpec change ${change.changeId} does not pass \`openspec validate --strict\`, so no pull request follows. ${delivered.pushed ? `The work is on ${assignment.branch}. ` : ""}Reply to have a session fix it.\n\n${invalid.slice(0, 1000)}` };
   if (!delivered.pushed) return outcome.error ? { outcome: "failed", summary } : { outcome: "no_changes", summary, ...answers };
   if (!delivered.resolved) return { outcome: "pushed", summary, ...answers };
+  if (rebaseDone) {
+    const note = `Rebased onto ${assignment.defaultBranch} with conflicts in ${delivered.resolved.join(", ")}. The agent resolved them; look at those files in the pull request.`;
+    return { outcome: "pushed", summary: `${summary.slice(0, 3400)}\n\n${note}`, ...answers };
+  }
   // A reviewer has to know which files the agent adapted, and that nothing here could build them.
   const resolved = `Moved from ${assignment.baseBranch} to ${assignment.defaultBranch} with conflicts in ${delivered.resolved.join(", ")}. The agent resolved them; the result was not built or tested against ${assignment.defaultBranch}. Review those files.`;
   broker.event("runner.replay", resolved);

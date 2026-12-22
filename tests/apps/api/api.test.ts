@@ -1362,3 +1362,125 @@ test("draft: off unless factory.yaml says where work items go; a refusal by Azur
   await assert.rejects(factory.approveDraft(goal.id, { item: drafted }), /The work item was not created: Azure DevOps did not create the User Story in Tickets \(400\): VS402323/);
   assert.deepEqual([(await store.getGoal(goal.id))!.status, (await store.getGoal(goal.id))!.waitingFor], ["waiting", "draft"]);
 });
+
+/** A watcher that answers what the test sets: an open pull request at `head`, conflicting or not, with these builds. */
+function fixWatcher() {
+  const seen = { head: "aaa111", conflicts: false, builds: [] as PrFeedback["builds"] };
+  const pullRequests: PullRequestWatcher = { state: async () => ({ state: "active" as const, head: seen.head, conflicts: seen.conflicts, feedback: { builds: seen.builds, comments: [] } }) };
+  return { seen, pullRequests };
+}
+const plainRepo = (extra = "") => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api${extra} }]
+sessions: { maxConcurrent: 5 }
+`);
+async function openGoal(factory: Factory, input: Record<string, unknown>) {
+  const goal = await factory.createAdhocGoal({ ...task, ...input });
+  await factory.tick();
+  await factory.record(goal.id, [{ at: new Date().toISOString(), type: "runner.push", text: "Pushed" }]);
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/9", prId: 9 });
+  return goal;
+}
+
+test("auto-fix: a conflict on the pull request starts a session in which the runner rebases, once for each commit, and only for a task that asked", async () => {
+  const { seen, pullRequests } = fixWatcher();
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 0 });
+  const plain = await openGoal(factory, {});
+  const goal = await openGoal(factory, { autoFix: true });
+  assert.equal(goal.autoFix, true);
+  seen.conflicts = true;
+  await factory.tick();
+  assert.equal((await store.getGoal(plain.id))!.status, "pr_open", "a task without auto-fix is left alone");
+  const started = (await store.getGoal(goal.id))!;
+  assert.deepEqual([started.status === "queued" || started.status === "running", started.feedback?.rebase, started.feedback?.handledConflicts], [true, { only: true }, ["aaa111"]]);
+  assert.match(started.followUp!, /^This is the factory, not a person: the pull request of this branch conflicted with "main"\. The factory puts the branch on top of "main" itself/);
+  await factory.tick();
+  const session = await factory.goalForSession(goal.id);
+  assert.deepEqual(session.rebase, { only: true });
+  assert.equal(session.followUp?.branchExists, true);
+  const sent = (await store.listEvents(goal.id)).find((e) => e.type === "feedback.sent")!;
+  assert.match(String((sent.data as { line: string }).line), /conflicts with its target: the factory rebases the branch, and asks the agent only if that stops on a conflict/);
+
+  // The runner could not do it and nothing was pushed: the same commit is not tried again.
+  await factory.finish(goal.id, { outcome: "no_changes", summary: "Could not rebase." });
+  await factory.tick();
+  const after = (await store.getGoal(goal.id))!;
+  assert.deepEqual([after.status, after.feedback?.sessions, after.feedback?.running], ["pr_open", 1, false]);
+  assert.equal((await factory.goalForSession(goal.id)).rebase, undefined, "a later session does not rebase again by itself");
+  // The branch moved (a person pushed) and still conflicts: that is a new commit to act on.
+  seen.head = "bbb222";
+  await factory.tick();
+  assert.deepEqual((await store.getGoal(goal.id))!.feedback?.handledConflicts, ["aaa111", "bbb222"]);
+});
+
+test("auto-fix: a failed build is answered for the task even with feedback.builds off, and the runner rebases first", async () => {
+  const { seen, pullRequests } = fixWatcher();
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 0 });
+  const plain = await openGoal(factory, {});
+  const goal = await openGoal(factory, { autoFix: true });
+  seen.builds = [{ id: 41, name: "pr-validation", result: "failed", commit: "aaa111", failures: [{ task: "Run tests", messages: ["ExportTests failed"] }] }];
+  await factory.tick();
+  assert.equal((await store.getGoal(plain.id))!.status, "pr_open", "feedback.builds is off for the others");
+  const started = (await store.getGoal(goal.id))!;
+  assert.deepEqual(started.feedback?.rebase, { only: false }, "the agent is needed for the build either way");
+  assert.match(started.followUp!, /^This is feedback from the pull request[\s\S]*The build "pr-validation" failed/);
+  // A conflict and a failed build together: one session, the rebase first.
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Fixed", prUrl: "https://dev.azure.com/pr/9", prId: 9 });
+  seen.head = "ccc333";
+  seen.conflicts = true;
+  seen.builds = [{ id: 42, name: "pr-validation", result: "failed", commit: "ccc333", failures: [] }];
+  await factory.tick();
+  const both = (await store.getGoal(goal.id))!;
+  assert.match(both.followUp!, /^This is the factory, not a person: the pull request of this branch conflicted with "main"[\s\S]*\n\nThis is feedback from the pull request/);
+  assert.deepEqual([both.feedback?.rebase, both.feedback?.sessions], [{ only: false }, 2]);
+});
+
+test("auto-fix: on a branch that was there before the task the agent merges, and in a repository with a base branch a conflict waits for a person", async () => {
+  const { seen, pullRequests } = fixWatcher();
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 0 });
+  const same = await openGoal(factory, { autoFix: true, startBranch: "feature/orders", sameBranch: true });
+  const stacked = await openGoal(factory, { autoFix: true, startBranch: "feature/base" });
+  seen.conflicts = true;
+  await factory.tick();
+  const merging = (await store.getGoal(same.id))!;
+  assert.equal(merging.feedback?.rebase, undefined, "its history is not the goal's to rewrite");
+  assert.match(merging.followUp!, /do not rebase it\. Fetch "main"[\s\S]*merge origin\/main into the branch[\s\S]*push without force/);
+  assert.match((await store.getGoal(stacked.id))!.followUp!, /conflicted with "feature\/base"/, "a task on its own branch is rebased onto the branch it started from");
+
+  const based = new MemoryStore();
+  const withBase = new Factory(plainRepo(", baseBranch: linux"), based, new FakeLauncher(), "key", { pullRequests, prCheckMs: 0 });
+  const goal = await openGoal(withBase, { autoFix: true });
+  await withBase.tick();
+  await withBase.tick();
+  assert.equal((await based.getGoal(goal.id))!.status, "pr_open");
+  const said = (await based.listEvents(goal.id)).filter((e) => e.type === "feedback.conflict");
+  assert.equal(said.length, 1, "said once");
+  assert.match(said[0]!.text, /Auto-fix does not rebase in a repository with a base branch \(linux\)/);
+});
+
+test("a person can ask for a review of an open pull request: a first one where review is off, or a fresh one; not while a session runs", async () => {
+  const { pullRequests } = fixWatcher();
+  const store = new MemoryStore();
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 60_000 });
+  const goal = await factory.createAdhocGoal(task);
+  await assert.rejects(factory.requestReview(goal.id), /A session is still going/);
+  await factory.tick();
+  await factory.record(goal.id, [{ at: new Date().toISOString(), type: "runner.push", text: "Pushed" }]);
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/9", prId: 9 });
+  assert.equal((await store.getGoal(goal.id))!.review, undefined, "review is off for the repository");
+  const asked = await factory.requestReview(goal.id);
+  assert.deepEqual([asked.status, asked.stage, asked.review], ["queued", "review", { state: "queued", round: 0, findings: [] }]);
+  await assert.rejects(factory.requestReview(goal.id), /already waiting or running/);
+  await factory.tick();
+  const session = await factory.goalForSession(goal.id);
+  assert.deepEqual(session.review, { round: 1, findings: [], authorSummary: "Done" });
+  const events = (await store.listEvents(goal.id)).map((e) => e.type);
+  assert.ok(events.includes("review.requested") && events.includes("review.queued"));
+  await assert.rejects(factory.requestReview("nope"), /No such goal/);
+});

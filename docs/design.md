@@ -206,6 +206,14 @@ Phase 3 planned parked permission requests; the same shape serves a question. Th
 
 A person's corrections are the factory's best signal, and they are already in the event log. `packages/shared/src/learning.ts` reads three things from goals and events, storing nothing: corrections repeated across goals of a repository (suggested as a saved instruction), reviews a person overruled or that missed something (by finding class), and the corrected goals as eval cases. A replay of those cases against a changed prompt or rule is the missing half and belongs with the telemetry phase.
 
+### Auto-fix (a switch per task)
+
+A person switches it on when starting a task. The factory then answers two things about that task's pull request without being asked: a conflict with the target branch, and a failed build. The order is fixed: tooling first, a model only where tooling stops.
+
+The broker reads whether Azure DevOps could merge the pull request (`mergeStatus`); a pod is never asked. On a conflict the API starts a session marked `rebase`, and the runner rebases the goal's branch onto the target before any agent exists. A clean rebase is pushed and the session ends there. A rebase that stops hands the agent the files in conflict; the runner continues it after each turn, checks that no conflict marker is left, and gives it up otherwise, leaving the branch as it was. The push replaces the branch only if it is still at the commit the rebase started from, and it goes through the broker's usual check: the goal's own branch and nothing else.
+
+The rebase is for a branch the goal made. On a branch a person named to continue on, the agent merges the target instead and the rule against forced pushes stays. With a repository base branch the conflict waits for a person. Each conflict is acted on once per commit of the branch, and the sessions count against `feedback.maxSessions`, so the loop is bounded.
+
 ### Feedback from the pull request (built ahead of its phase)
 
 A pull request answers back in two ways, and a person should not have to carry either to the board by hand.

@@ -16,5 +16,6 @@ export * from "./intake.ts";
 export * from "./openspec.ts";
 export * from "./startBranch.ts";
 export * from "./draft.ts";
+export * from "./pullRequest.ts";
 export * from "./review.ts";
 export * from "./reviewRule.ts";

@@ -42,6 +42,7 @@ const changeAsked: Array<string | undefined> = [];
 /** What the pull request and the change were aimed at, and the pull request a branch already has. */
 const targets: string[] = [];
 const comparedWith: string[] = [];
+const descriptions: string[] = [];
 let openAlready: { id: number; url: string; targetBranch: string } | undefined;
 /** One line of git's push request, as git frames it. */
 const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
@@ -69,6 +70,7 @@ before(async () => {
     openPullRequest: async (_org, repo, _pat, input) => {
       if (failPullRequest) throw new Error("TF401398: the source branch does not exist");
       targets.push(input.targetBranch);
+      descriptions.push(input.description);
       return { id: 7, url: `https://dev.azure.com/contoso/${repo.project}/_git/${repo.repository}/pullrequest/7?from=${input.sourceBranch}` };
     },
     tickets: async () => [{ id: 1, title: "T", type: "Bug", state: "New", project: "P", areaPath: "P", iterationPath: "P", tags: [], changedAt: "", url: "https://x", matched: true, done: false }],
@@ -361,4 +363,9 @@ test("draft: the broker creates a work item for the API alone, only when factory
     on.server.close();
     off.server.close();
   }
+});
+
+test("the pull request's description ends with the configured footer, filled in for the goal", async () => {
+  await fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify({ outcome: "pushed", summary: "Added the export." }) });
+  assert.equal(descriptions.at(-1), "Details\n\n---\nAdded the export.\n\nOpened by the Copilot factory (goal g1, tier exploration).");
 });

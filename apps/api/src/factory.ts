@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, readStart, startText, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -14,6 +14,8 @@ export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: Sess
 /** Asks Azure DevOps (through the broker) what became of a pull request. */
 /** What a look at a goal's pull request found. */
 export interface PullRequestSeen {
+  /** Azure DevOps says the pull request cannot be merged as it is: it conflicts with its target. */
+  conflicts?: boolean;
   state: PullRequestState;
   /** The commit its source branch is at. */
   head?: string;
@@ -375,7 +377,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start,
+      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}),
       // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? (await this.branchFor({ goalId: id, title })), createdAt: now, updatedAt: now,
     };
@@ -434,7 +436,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start,
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
@@ -580,7 +582,8 @@ export class Factory {
       ...(pushed ? {} : { files: changeFiles(goal.openspec.changeId, goal, goal.plan.proposal, goal.plan.steps) }),
     } } : {};
     if (!goal.followUp) return { ...base, reviewed, ...planned, ...openspec };
-    return { ...base, reviewed, ...planned, ...openspec, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
+    const rebase = goal.feedback?.running && goal.feedback.rebase ? { rebase: goal.feedback.rebase } : {};
+    return { ...base, reviewed, ...planned, ...openspec, ...rebase, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") || goal.sameBranch === true } };
   }
 
   /**
@@ -774,6 +777,27 @@ export class Factory {
   }
 
   /**
+   * A person asks for a review of the pull request as it is now: the first
+   * one where review is off for the repository, or a fresh one after a pass,
+   * a hold or a push of their own. It is the same independent, read-only
+   * session as any review, counted from round one, and what follows it is
+   * the same too.
+   */
+  async requestReview(goalId: string): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status === "running" || goal.status === "queued") throw new HttpError(409, isReview(goal) ? "A review of this goal is already waiting or running" : "A session is still going; ask for a review once it has finished");
+    if (goal.status !== "pr_open" || goal.prId === undefined) throw new HttpError(409, `The goal is ${goal.status}; a review needs an open pull request`);
+    const at = new Date().toISOString();
+    const again = goal.review !== undefined;
+    const review: Review = { state: "queued", round: 0, findings: [] };
+    const updated = (await this.update(goalId, { status: "queued", stage: "review", review })) ?? goal;
+    await this.record(goalId, [{ at, type: "review.requested", text: again ? "You asked for the pull request to be reviewed again, as it is now" : "You asked for a review of the pull request" }, { at, type: "review.queued", text: "Waiting for a review session (round 1)" }]);
+    void this.tick();
+    return updated;
+  }
+
+  /**
    * A review session's report, relayed by the broker. The verdicts are checked
    * and judged here, on the control side. The answer is the comment for the
    * pull request, which the broker posts.
@@ -929,9 +953,11 @@ export class Factory {
       let state: PullRequestState;
       let head: string | undefined;
       let feedback: PrFeedback | undefined;
+      let conflicts = false;
       try {
         const seen = await this.pullRequests.state(goal);
         ({ state, head, feedback } = typeof seen === "string" ? { state: seen, head: undefined, feedback: undefined } : seen);
+        conflicts = typeof seen !== "string" && seen.conflicts === true;
       } catch (error) {
         log("pull request lookup failed", { goalId: goal.id, error: error instanceof Error ? error.message : String(error) });
         continue;
@@ -943,7 +969,7 @@ export class Factory {
           await this.update(goal.id, { review: { ...goal.review, state: "held", reason } });
           await this.record(goal.id, [{ at: new Date().toISOString(), type: "review.held", text: `Review held for you: ${reason}` }]);
         }
-        if (feedback) await this.takeFeedback(goal.id, head, feedback);
+        if (feedback || conflicts) await this.takeFeedback(goal.id, head, feedback ?? { builds: [], comments: [] }, conflicts);
         continue;
       }
       const status = state === "completed" ? "merged" : "abandoned";
@@ -959,7 +985,7 @@ export class Factory {
    * to send (or sent at once, when set so); a build that failed on the
    * current commit starts a session that fixes it.
    */
-  private async takeFeedback(goalId: string, head: string | undefined, seen: PrFeedback): Promise<void> {
+  private async takeFeedback(goalId: string, head: string | undefined, seen: PrFeedback, conflicts = false): Promise<void> {
     const goal = await this.store.getGoal(goalId);
     if (!goal || goal.status !== "pr_open") return;
     let state = goal.feedback ?? NO_FEEDBACK;
@@ -970,15 +996,30 @@ export class Factory {
       const list = fresh.map((c) => `- ${c.author || "A reviewer"}${c.file ? ` on ${c.file}` : ""}: ${c.text.replace(/\s+/g, " ").slice(0, 200)}`).join("\n");
       await this.record(goalId, [{ at: new Date().toISOString(), type: "feedback.comments", text: `${fresh.length} new comment${fresh.length === 1 ? "" : "s"} on the pull request\n\n${list}`, data: { comments: fresh.length } }]);
     }
-    const build = this.config.feedback.builds ? buildToFix(seen, state, head) : undefined;
+    // Auto-fix is the task's own switch: its failed builds are answered whatever the factory-wide setting says.
+    const build = this.config.feedback.builds || goal.autoFix ? buildToFix(seen, state, head) : undefined;
     const comments = this.config.feedback.comments === "auto" ? state.pending : [];
-    if (build || comments.length > 0) await this.startFeedback(goal, state, build, comments);
+    // A conflict is acted on once for each commit the branch is at.
+    let conflict: string | undefined;
+    if (goal.autoFix && conflicts && head && !(state.handledConflicts ?? []).includes(head)) {
+      const repo = findRepo(this.config, goal.repoId);
+      if (repo?.baseBranch && !goal.startBranch) {
+        // There the branch is rebuilt from the base branch every session; a rebase by the runner is not built for it.
+        state = { ...state, handledConflicts: [...(state.handledConflicts ?? []), head].slice(-20) };
+        await this.update(goalId, { feedback: state });
+        await this.record(goalId, [{ at: new Date().toISOString(), type: "feedback.conflict", text: `The pull request conflicts with ${repo.defaultBranch}. Auto-fix does not rebase in a repository with a base branch (${repo.baseBranch}); reply to the goal and the session's move onto ${repo.defaultBranch} is made again.` }]);
+      } else {
+        conflict = head;
+      }
+    }
+    if (build || comments.length > 0 || conflict) await this.startFeedback(goal, state, build, comments, conflict);
   }
 
   /** Starts the author's next session on what the pull request said back, unless the goal has had its share of those. */
-  private async startFeedback(goal: Goal, state: GoalFeedback, build: PrBuild | undefined, comments: PrComment[]): Promise<Goal> {
+  private async startFeedback(goal: Goal, state: GoalFeedback, build: PrBuild | undefined, comments: PrComment[], conflict?: string): Promise<Goal> {
     const at = new Date().toISOString();
     const handledBuilds = build ? [...state.handledBuilds, build.id].slice(-50) : state.handledBuilds;
+    if (conflict) state = { ...state, handledConflicts: [...(state.handledConflicts ?? []), conflict].slice(-20) };
     const max = this.config.feedback.maxSessions;
     if (state.sessions >= max) {
       // Said once, and the build is not looked at again: a person takes it from here.
@@ -987,10 +1028,16 @@ export class Factory {
       return updated;
     }
     const sent = new Set(comments.map((c) => c.id));
-    const message = feedbackMessage(build, comments);
-    const feedback: GoalFeedback = { ...state, handledBuilds, pending: state.pending.filter((c) => !sent.has(c.id)), sessions: state.sessions + 1, running: true, limitNoted: false };
+    const repo = findRepo(this.config, goal.repoId);
+    const target = repo ? branchesFor(repo, goal).defaultBranch : "the default branch";
+    // On a branch the goal made, the runner rebases before anything else: for a conflict, and with auto-fix also before
+    // a failed build is looked at, since a build can fail on what the target has since changed.
+    const rebases = (conflict !== undefined || (goal.autoFix === true && build !== undefined)) && !goal.sameBranch && !(repo?.baseBranch && !goal.startBranch);
+    const rest = build || comments.length > 0 ? feedbackMessage(build, comments) : "";
+    const message = [conflict ? conflictMessage(target, goal.sameBranch === true) : "", rest].filter(Boolean).join("\n\n");
+    const feedback: GoalFeedback = { ...state, handledBuilds, pending: state.pending.filter((c) => !sent.has(c.id)), sessions: state.sessions + 1, running: true, limitNoted: false, rebase: rebases ? { only: rest === "" } : undefined };
     const updated = (await this.update(goal.id, { status: "queued", stage: "build", followUp: message, feedback })) ?? goal;
-    await this.record(goal.id, [{ at, type: "feedback.sent", text: message, data: { ...(build ? { build: build.id } : {}), comments: comments.length, line: feedbackLine(build, comments) } }]);
+    await this.record(goal.id, [{ at, type: "feedback.sent", text: message, data: { ...(build ? { build: build.id } : {}), comments: comments.length, ...(conflict ? { conflict } : {}), line: feedbackLine(build, comments, conflict !== undefined) } }]);
     void this.tick();
     return updated;
   }
