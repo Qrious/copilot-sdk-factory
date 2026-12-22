@@ -72,7 +72,7 @@ fi
 
 if $new_credentials || ! exists cf-credentials; then
   echo "The two credentials are typed here and stored only as a Kubernetes Secret in cf-control."
-  echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read):"
+  echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read; Build read for feedback.builds):"
   read -rs ado_pat; echo
   echo "GitHub token for Copilot:"
   read -rs copilot_token; echo

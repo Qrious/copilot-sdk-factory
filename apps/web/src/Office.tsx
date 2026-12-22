@@ -167,6 +167,7 @@ export function Office({ goals, status, defaultModel, selectedId, now, onSelect 
       <p className="office-legend">
         <span><span className="status queued">Queued</span> in the lobby</span>
         <span><span className="status running">Session running</span> at a desk behind the glass</span>
+        <span><span className="status waiting">Waiting for you</span> in the lobby too</span>
         <span><span className="status pr_open">Pull request open</span> at a review desk</span>
         <span><span className="status failed">Failed</span>, stopped, abandoned or no changes: in the corridor</span>
         <span><span className="status merged">Merged</span> a trophy on the shelf</span>

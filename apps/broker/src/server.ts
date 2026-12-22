@@ -3,7 +3,7 @@ import {
   HttpError, REVIEW_RULE, alongsideName, bearer, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, getPullRequestState } from "./ado.ts";
+import { commentOnPullRequest, createDraftPullRequest, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
@@ -24,6 +24,8 @@ export interface BrokerOptions {
   pullRequestState?: typeof getPullRequestState;
   comment?: typeof commentOnPullRequest;
   change?: typeof getChange;
+  feedback?: typeof getPullRequestFeedback;
+  workItem?: typeof updateWorkItem;
   tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
   /** Where the private instructions are mounted (instructions/ in the repo). */
@@ -47,6 +49,7 @@ export function brokerServer(options: BrokerOptions): Server {
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
   const comment = options.comment ?? commentOnPullRequest;
   const change = options.change ?? getChange;
+  const readFeedback = options.feedback ?? getPullRequestFeedback;
   const tickets = options.tickets ?? ((cfg: FactoryConfig, pat: string) => listTickets(cfg, pat));
   const ticket = options.ticket ?? ((cfg: FactoryConfig, pat: string, id: number) => getTicket(cfg, pat, id));
 
@@ -106,7 +109,16 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = findRepo(config, pr[1]!);
       if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
       const seen = await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2]));
-      return sendJson(res, 200, typeof seen === "string" ? { state: seen } : seen);
+      const answer: Record<string, unknown> = typeof seen === "string" ? { state: seen } : { ...seen };
+      // What the open pull request says back: its builds and people's comments, when the factory is set to bring them to the author.
+      const want = { builds: config.feedback.builds, comments: config.feedback.comments !== "off" };
+      if (answer.state === "active" && (want.builds || want.comments)) {
+        const { feedback, problems } = await readFeedback(config.azureDevOps.organization, repo, adoPat, Number(pr[2]), want);
+        answer.feedback = feedback;
+        for (const problem of problems) log("pull request feedback not read", { repo: repo.id, pullRequest: Number(pr[2]), problem });
+        if (problems.length > 0) answer.feedbackProblem = problems[0]!.slice(0, 300);
+      }
+      return sendJson(res, 200, answer);
     }
 
     // The API asks for one work item's details (read only).
@@ -120,6 +132,23 @@ export function brokerServer(options: BrokerOptions): Server {
         const reason = error instanceof Error ? error.message : String(error);
         throw new HttpError(/answered 404/.test(reason) ? 404 : 502, reason);
       }
+    }
+
+    // Write-back: the API has a goal's work item follow the goal. Only when factory.yaml asks for it.
+    const workItem = /^\/internal\/work-items\/(\d{1,10})$/.exec(url.pathname);
+    if (workItem) {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      if (!config.azureDevOps.tickets.writeBack) throw new HttpError(403, "Write-back is off (azureDevOps.tickets.writeBack in factory.yaml)");
+      const body = (await readJson(req)) as { state?: unknown; comment?: unknown } | undefined;
+      const state = typeof body?.state === "string" ? body.state.slice(0, 60) : undefined;
+      const text = typeof body?.comment === "string" ? body.comment.slice(0, 2000) : undefined;
+      try {
+        await (options.workItem ?? updateWorkItem)(config.azureDevOps.organization, adoPat, Number(workItem[1]), { ...(state ? { state } : {}), ...(text ? { comment: text } : {}) });
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
+      }
+      return sendJson(res, 200, { ok: true });
     }
 
     // The API asks for the tickets the board lists.
@@ -138,6 +167,8 @@ export function brokerServer(options: BrokerOptions): Server {
     if (!claims) throw new HttpError(401, "Missing, invalid or expired session token");
     // Taken out of everything this session sends on to the board.
     const secrets = [token, copilotToken];
+    // A review session and a plan session only read: neither pushes, and neither reports a result.
+    const readOnly = claims.review === true || claims.plan === true;
 
     // The repositories cloned alongside the session's own, read only.
     const along = /^\/git\/([a-z0-9-]+)\/alongside\/(\d{1,2})\/(.+)$/.exec(url.pathname);
@@ -161,8 +192,8 @@ export function brokerServer(options: BrokerOptions): Server {
       // A session may only reach the repository it was started for.
       if (git[1] !== claims.repoId) throw new HttpError(403, "This session is not for that repository");
       // A review session reads its repository and cannot push to it.
-      const upstreamPath = gitUpstreamPath(req.method ?? "", git[2]!, url.searchParams, claims.review === true);
-      if (!upstreamPath) throw new HttpError(403, claims.review ? "A review session is read only: only git fetch is forwarded" : "Only git fetch and push are forwarded");
+      const upstreamPath = gitUpstreamPath(req.method ?? "", git[2]!, url.searchParams, readOnly);
+      if (!upstreamPath) throw new HttpError(403, claims.review ? "A review session is read only: only git fetch is forwarded" : claims.plan ? "A plan session is read only: only git fetch is forwarded" : "Only git fetch and push are forwarded");
       // Only while its session runs: a token that outlives its session must not push after the review.
       const goal = await running(claims);
       // A push goes to the goal's own branch and nowhere else.
@@ -173,7 +204,7 @@ export function brokerServer(options: BrokerOptions): Server {
     const mcp = /^\/mcp\/([a-z0-9]+)(\/.*)?$/.exec(url.pathname);
     if (mcp) {
       // A reviewer gets the repository and the rule, and no tools of the author's.
-      if (claims.review) throw new HttpError(403, "A review session has no MCP servers");
+      if (readOnly) throw new HttpError(403, claims.review ? "A review session has no MCP servers" : "A plan session has no MCP servers");
       const server = (await catalogFor(claims.repoId)).mcpServers.find((s) => s.id === mcp[1] && s.transport === "http");
       if (!server) throw new HttpError(404, "No such MCP server for this session's repository");
       const target = mcpTarget(url.pathname, url.search, server);
@@ -187,21 +218,26 @@ export function brokerServer(options: BrokerOptions): Server {
       const saved = ((await api("GET", `/internal/instructions/${repo.id}`)) as { instructions?: Array<{ text: string }> }).instructions ?? [];
       // A reviewer gets the task, the change and the rule: not the owner's instructions to the author, and not the repositories alongside.
       const instructions = goal.review ? { text: "", files: [] } : withSaved(loadInstructions(options.instructionsDir ?? "/etc/factory-instructions", repo.id), saved);
-      const catalog = goal.review ? { skills: [], mcpServers: [] } : sessionCatalog(await catalogFor(repo.id));
+      const catalog = goal.review || goal.plan ? { skills: [], mcpServers: [] } : sessionCatalog(await catalogFor(repo.id));
       // The token says what kind of session this is; the API must agree, or the session gets nothing.
       if ((claims.review === true) !== (goal.review !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a review");
+      if ((claims.plan === true) !== (goal.plan !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a plan session");
       const assignment: Assignment = {
         goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
         repoId: repo.id, defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
         alongside: goal.review ? [] : repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
-        ...(repo.run && !goal.review ? { run: repo.run } : {}),
-        commands: repo.commands, model: goal.review && config.review.model ? config.review.model : sessionModel(config, goal.model), timeoutMinutes: config.sessions.timeoutMinutes,
+        ...(repo.run && !goal.review && !goal.plan ? { run: repo.run } : {}),
+        commands: repo.commands, model: goal.review && config.review.model ? config.review.model : goal.plan && config.plan.model ? config.plan.model : sessionModel(config, goal.model),
+        timeoutMinutes: goal.plan ? Math.min(config.plan.minutes, config.sessions.timeoutMinutes) : config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,
         ...(instructions.text ? { instructions: instructions.text, instructionFiles: instructions.files } : {}),
         ...(goal.followUp ? { followUp: goal.followUp } : {}),
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
+        ...(config.questions.enabled && !goal.review && !goal.plan ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
+        ...(goal.plan ? { plan: goal.plan } : {}),
+        ...(goal.planned ? { planned: goal.planned } : {}),
         ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
@@ -218,6 +254,26 @@ export function brokerServer(options: BrokerOptions): Server {
       const sent = (await readJson(req)) as { events?: unknown } | undefined;
       await api("POST", `/internal/goals/${claims.goalId}/events`, { events: scrub(sent?.events, secrets), session: claims.session });
       return sendJson(res, 200, { ok: true });
+    }
+
+    // A question for a person, parked on the board, and the answer when there is one.
+    if (url.pathname === "/session/question") {
+      if (readOnly) throw new HttpError(403, "This session cannot park a question for a person");
+      await running(claims);
+      if (req.method === "POST") {
+        const sent = scrub((await readJson(req)) as Record<string, unknown> | undefined, secrets);
+        await api("POST", `/internal/goals/${claims.goalId}/question`, { text: sent?.text, session: claims.session });
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === "GET") return sendJson(res, 200, await api("GET", `/internal/goals/${claims.goalId}/question?session=${claims.session}`));
+    }
+
+    if (url.pathname === "/session/plan" && req.method === "POST") {
+      if (!claims.plan) throw new HttpError(403, "Only a plan session reports a plan");
+      await running(claims);
+      const report = scrub((await readJson(req)) as Record<string, unknown> | undefined, secrets);
+      const answer = (await api("POST", `/internal/goals/${claims.goalId}/plan`, { answer: report?.answer, problem: report?.problem, session: claims.session })) as { goal: Goal };
+      return sendJson(res, 200, { ok: true, state: answer.goal.plan?.state });
     }
 
     if (url.pathname === "/session/review" && req.method === "POST") {
@@ -248,6 +304,7 @@ export function brokerServer(options: BrokerOptions): Server {
 
     if (url.pathname === "/session/result" && req.method === "POST") {
       if (claims.review) throw new HttpError(403, "A review session reports a review, not a result");
+      if (claims.plan) throw new HttpError(403, "A plan session reports a plan, not a result");
       const result = scrub((await readJson(req)) as SessionResult, secrets);
       const report: SessionResult & { prUrl?: string; prId?: number } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
       // Checked before anything is done on its word, such as opening a pull request.

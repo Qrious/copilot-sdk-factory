@@ -3,6 +3,7 @@ import type { Budget, GoalStatus, Usage } from "@cf/shared/types";
 export const STATUS: Record<GoalStatus, string> = {
   queued: "Queued",
   running: "Session running",
+  waiting: "Waiting for you",
   pr_open: "Pull request open",
   merged: "Merged",
   abandoned: "Pull request abandoned",

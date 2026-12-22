@@ -55,7 +55,8 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   docker build -q -f Dockerfile.control -t "copilot-factory/control:$TAG" .
   docker build -q -f Dockerfile.runner -t "copilot-factory/runner:$TAG" .
 fi
-docker pull -q postgres:17 >/dev/null
+# Only when it is not here yet: a pull that cannot reach the registry would hold up a run that does not need it.
+docker image inspect postgres:17 >/dev/null 2>&1 || docker pull -q postgres:17 >/dev/null
 docker save "copilot-factory/control:$TAG" "copilot-factory/runner:$TAG" postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
 if [ "$TAG" != "dev" ]; then
   for image in control runner; do

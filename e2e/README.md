@@ -25,11 +25,18 @@ most of it building the images (the runner carries the .NET SDK).
 6. .NET and feeds: `dotnet run` restores from the private feed through the feed proxy and from nuget.org through the gateway, builds and runs. An unlisted feed gets a 403 and a publish gets a 405.
 7. Backpressure: with `maxOpenPullRequests: 1`, the second task stays queued while the first PR is open, and the board says why.
 8. Completing the first PR in the fake Azure DevOps marks the goal merged, and the second task then runs to its own PR.
+9. Feedback from the pull request: a failed pipeline run on the second pull request (played by the fake) starts a session by itself, which is told the failed step and its error and pushes a second commit to the same pull request; the same build starts nothing twice. A colleague's comment then shows on the goal and starts nothing until it is sent, after which a third commit follows.
 9. Kill switch: a paused factory starts nothing; a queued goal can be stopped; resume works.
 10. Metrics: two merged, one follow-up (0.5 per merged pull request, half merged without one), the stopped goal, and the sessions are counted from the run.
 11. A goal started from task #104 (tickets.startTasks is on) carries its PBI #101 as context, a second start is refused while it is active, and its pull request is linked to both work items.
 12. Review: a goal in a second repository entry with `review: true` goes through two rounds. The scripted reviewer finds the packet (task, diff without the base branch's file, the author's summary) and the rule, and its push and its attempt to report a result are refused. Round 1 sends two findings back; the scripted author adds a test for one and disputes the other; round 2 passes. Both outcomes are on the pull request as comments, which is still a draft, and none of these sessions counts as a follow-up.
 12. Skills and MCP servers: created through the board's API at the start (a skill, a remote server with a secret header, a command server). The board never gets the header value back. The session writes the skill's `SKILL.md`, builds the MCP configuration (the remote server as a broker path), and calls the remote server through the broker; the fake server (`/_e2e/mcp`) sees only its own header, never the session token, and the secret is not in the session's assignment or environment.
+
+13. The readiness check: a goal in a third repository entry with `plan: true` starts with a plan session. The scripted planner finds its prompt, and its push and its attempt to report a result are refused. It answers with a question, the goal waits, and nothing is built. After a reply the second check gives a plan, and the session that builds gets the plan and the answer. Neither the checks nor the answer count as a follow-up.
+
+14. A question from the agent: a reply that says "ask me" has the scripted agent park a question through the runner's own code. The goal shows it while the session runs, the answer reaches the session within its wait, and it is worked into the commit. The answer does not count as a follow-up.
+
+15. Write-back and intake: the work item of the goal started from a task has the states `tickets.writeBack` names and a comment for the start, the pull request and the merge. A ticket then gets the intake tag through the fake, and the next fetch makes it a goal in the repository its tag names, once.
 
 The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 

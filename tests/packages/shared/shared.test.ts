@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig, reviewOn } from "../../../packages/shared/src/config.ts";
+import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig, planOn, reviewOn } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -165,4 +165,44 @@ ${extra}`;
   assert.throws(() => parseConfig(yaml("review: { model: 'not a model' }")), /review\.model/);
   assert.throws(() => parseConfig(yaml("review: { comment: 1 }")), /review\.comment must be true or false/);
   assert.throws(() => parseConfig(yaml("", ", review: sometimes")), /azureDevOps\.repos\[0\]\.review must be true or false/);
+});
+
+test("config: pull request feedback is off unless asked for, and its settings are checked", () => {
+  const yaml = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: a, project: P, repository: a }]\n";
+  assert.deepEqual(parseConfig(yaml).feedback, { builds: false, comments: "off", maxSessions: 3 });
+  assert.deepEqual(parseConfig(yaml + "feedback: { builds: true, comments: ask, maxSessions: 5 }\n").feedback, { builds: true, comments: "ask", maxSessions: 5 });
+  assert.equal(parseConfig(yaml + "feedback: { comments: false }\n").feedback.comments, "off");
+  assert.throws(() => parseConfig(yaml + "feedback: { comments: always }\n"), /feedback.comments must be "off", "ask" or "auto"/);
+  assert.throws(() => parseConfig(yaml + "feedback: { maxSessions: 0 }\n"), /feedback.maxSessions must be a whole number from 1 to 20/);
+  assert.throws(() => parseConfig(yaml + "feedback: { builds: perhaps }\n"), /feedback.builds/);
+});
+
+test("config: the readiness check is off unless switched on, for all repositories or for one", () => {
+  const yaml = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: a, project: P, repository: a }, { id: b, project: P, repository: b, plan: true }]\n";
+  const config = parseConfig(yaml);
+  assert.deepEqual(config.plan, { enabled: false, gate: "auto", maxRounds: 2, minutes: 10 });
+  assert.equal(planOn(config, findRepo(config, "a")), false);
+  assert.equal(planOn(config, findRepo(config, "b")), true);
+  assert.deepEqual(parseConfig(yaml + "plan: { enabled: true, gate: ask, maxRounds: 3, minutes: 5, model: gpt-5-mini }\n").plan, { enabled: true, gate: "ask", maxRounds: 3, minutes: 5, model: "gpt-5-mini" });
+  assert.throws(() => parseConfig(yaml + "plan: { gate: never }\n"), /plan.gate must be "auto" or "ask"/);
+  assert.throws(() => parseConfig(yaml + "plan: { maxRounds: 9 }\n"), /plan.maxRounds must be a whole number from 1 to 5/);
+  assert.throws(() => parseConfig(yaml + "plan: { minutes: 0 }\n"), /plan.minutes must be from 1 to 60/);
+  assert.throws(() => parseConfig(yaml + "plan: { model: 'two words' }\n"), /plan.model must be a model id/);
+});
+
+test("config: questions for a person are off unless switched on, and bounded", () => {
+  const yaml = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: a, project: P, repository: a }]\n";
+  assert.deepEqual(parseConfig(yaml).questions, { enabled: false, max: 2, waitMinutes: 10 });
+  assert.deepEqual(parseConfig(yaml + "questions: { enabled: true, max: 1, waitMinutes: 0 }\n").questions, { enabled: true, max: 1, waitMinutes: 0 });
+  assert.throws(() => parseConfig(yaml + "questions: { max: 9 }\n"), /questions.max must be a whole number from 1 to 5/);
+  assert.throws(() => parseConfig(yaml + "questions: { waitMinutes: 500 }\n"), /questions.waitMinutes must be from 0 to 120/);
+});
+
+test("config: a goal's budget has no limits unless given, and each must be positive", () => {
+  const yaml = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: a, project: P, repository: a }]\n";
+  assert.deepEqual(parseConfig(yaml).goalBudget, {});
+  assert.deepEqual(parseConfig(yaml + "goalBudget: { sessions: 12, cost: 7.5 }\n").goalBudget, { sessions: 12, cost: 7.5 });
+  assert.throws(() => parseConfig(yaml + "goalBudget: { sessions: 0 }\n"), /goalBudget.sessions must be a whole number of at least 1/);
+  assert.throws(() => parseConfig(yaml + "goalBudget: { tokens: 1.5 }\n"), /goalBudget.tokens must be a whole number/);
+  assert.throws(() => parseConfig(yaml + "goalBudget: { cost: -1 }\n"), /goalBudget.cost must be a positive number/);
 });

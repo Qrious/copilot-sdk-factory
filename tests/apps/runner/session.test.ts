@@ -53,3 +53,18 @@ test("prompt: with review on the author reads the rule; answering a review it ge
   assert.match(fix, /Do not answer a finding by weakening a test/);
   assert.match(fix, /\{"answers":\[\{"id":"r1-1","kind":"fixed","reason":""\},\{"id":"r2-1","kind":"disagree"/);
 });
+
+test("prompt: an accepted plan is given as the planner's words, with what was asked and answered on the way", () => {
+  const text = prompt({ ...base, planned: { text: "Small.\n\n1. Add the option", history: [{ role: "agent", text: "Open questions:\n- CSV or Excel?" }, { role: "person", text: "CSV." }] } });
+  assert.match(text, /# The plan/);
+  assert.match(text, /> 1\. Add the option/);
+  assert.match(text, /The planner said:\n\n> Open questions:/);
+  assert.match(text, /The person wrote:\n\n> CSV\./);
+  assert.match(text, /say in your summary where you left the plan/);
+  assert.doesNotMatch(prompt(base), /# The plan/);
+});
+
+test("prompt: the agent is told how to ask the person only when questions are on", () => {
+  assert.match(prompt({ ...base, questions: { max: 2, waitMinutes: 10 } }), /# Asking the person[\s\S]*```question/);
+  assert.doesNotMatch(prompt(base), /Asking the person/);
+});

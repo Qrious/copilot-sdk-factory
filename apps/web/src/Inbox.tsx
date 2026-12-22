@@ -1,6 +1,17 @@
 import type { FactoryStatus, Goal } from "@cf/shared/types";
+import { useState } from "react";
+import { acceptPlan, decideBudget, sendFeedback } from "./api.ts";
 import { STATUS, age, safeLink } from "./format.ts";
 import { ReviewChip } from "./Review.tsx";
+
+/** What a waiting goal waits for, in a few words. */
+export function waitingLine(goal: Goal): string {
+  if (goal.status === "running" && goal.question) return "The agent is waiting for your answer now";
+  if (goal.waitingFor === "plan") return goal.plan?.state === "unclear" ? "The task is not clear yet" : "A plan to accept";
+  if (goal.waitingFor === "question") return "The agent asked you something";
+  if (goal.waitingFor === "budget") return "Its budget is used up";
+  return "Waiting for you";
+}
 
 /**
  * Everything waiting on you. In a dark factory this is the main screen, and
@@ -8,7 +19,29 @@ import { ReviewChip } from "./Review.tsx";
  * that ended without one, and a stop trigger; Phases 2 and 3 add the gates
  * (accepting a proposal or tasks) and parked permission requests.
  */
-export function Inbox({ goals, status, now, onOpen }: { goals: Goal[]; status?: FactoryStatus; now: number; onOpen: (goalId: string) => void }) {
+export function Inbox({ goals, status, now, onOpen, onChanged }: { goals: Goal[]; status?: FactoryStatus; now: number; onOpen: (goalId: string) => void; onChanged?: () => void }) {
+  const [busy, setBusy] = useState<string>();
+  const [problem, setProblem] = useState<string>();
+  // Comments people left on a pull request, which the agent has not been told yet.
+  const commented = goals.filter((g) => (g.feedback?.pending.length ?? 0) > 0 && g.status !== "merged" && g.status !== "abandoned");
+  // Goals no session works on until you have said something: a plan to accept, or questions about the task.
+  // A session that asked and is still there comes first: it only waits a few minutes.
+  const asking = (g: Goal) => g.status === "running" && g.question !== undefined && g.question.answer === undefined;
+  const waiting = goals.filter((g) => g.status === "waiting" || asking(g)).sort((a, b) => Number(asking(b)) - Number(asking(a)) || a.updatedAt.localeCompare(b.updatedAt));
+  const act = async (goal: Goal, dismiss: boolean, what: "feedback" | "plan" | "budget" = "feedback") => {
+    setBusy(goal.id);
+    setProblem(undefined);
+    try {
+      if (what === "budget") await decideBudget(goal.id, !dismiss);
+      else if (what === "plan") await acceptPlan(goal.id);
+      else await sendFeedback(goal.id, dismiss);
+      onChanged?.();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(undefined);
+    }
+  };
   const open = goals.filter((g) => g.status === "pr_open").sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   // A review the factory could not settle needs a decision before the pull request is worth reading.
   const heldReviews = open.filter((g) => g.review?.state === "held" && !g.followUp);
@@ -17,7 +50,7 @@ export function Inbox({ goals, status, now, onOpen }: { goals: Goal[]; status?: 
   const ended = goals
     .filter((g) => (g.status === "failed" || g.status === "stopped" || g.status === "no_changes") && Date.parse(g.updatedAt) >= fortnight)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const nothing = open.length === 0 && ended.length === 0 && !(status?.paused && status.by === "trigger");
+  const nothing = open.length === 0 && ended.length === 0 && commented.length === 0 && waiting.length === 0 && !(status?.paused && status.by === "trigger");
 
   const row = (goal: Goal, action: string) => {
     const pr = safeLink(goal.prUrl);
@@ -54,6 +87,74 @@ export function Inbox({ goals, status, now, onOpen }: { goals: Goal[]; status?: 
         </div>
       )}
       {nothing && <p className="empty-state">Nothing is waiting on you.</p>}
+      {waiting.length > 0 && (
+        <>
+          <h3>Waiting for your answer <span className="count">{waiting.length}</span></h3>
+          <p className="muted hint">No session works on these until you have answered. A reply goes to the next session; nothing is built in the meantime.</p>
+          {problem && <p className="banner" role="alert">{problem}</p>}
+          <ul className="inbox">
+            {waiting.map((goal) => (
+              <li key={goal.id} className="inbox-row feedback">
+                <div>
+                  <button className="link" onClick={() => onOpen(goal.id)}>{goal.title}</button>
+                  <span className="muted">{goal.repoId} · {waitingLine(goal)} · {age(goal.updatedAt, now)}</span>
+                  {goal.question && goal.question.answer === undefined && <div className="feedback-comments"><span className="pre">{goal.question.text}</span></div>}
+                  {goal.waitingFor === "budget" && goal.budget?.reason && <div className="feedback-comments"><span>{goal.budget.reason[0]!.toUpperCase()}{goal.budget.reason.slice(1)}.</span></div>}
+                  {goal.waitingFor === "plan" && goal.plan && (
+                    <div className="feedback-comments">
+                      {goal.plan.summary && <span>{goal.plan.summary}</span>}
+                      {goal.plan.questions.length > 0 && <ul className="plan-list">{goal.plan.questions.map((q, i) => <li key={i}><strong>{q}</strong></li>)}</ul>}
+                      {goal.plan.steps.length > 0 && <ol className="plan-list">{goal.plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+                    </div>
+                  )}
+                </div>
+                <div className="inbox-actions">
+                  {goal.waitingFor === "budget" ? (
+                    <>
+                      <button disabled={busy === goal.id} onClick={() => void act(goal, true, "budget")}>Leave it</button>
+                      <button disabled={busy === goal.id} onClick={() => void act(goal, false, "budget")}>Allow more</button>
+                    </>
+                  ) : (
+                    <button disabled={busy === goal.id} onClick={() => onOpen(goal.id)}>{goal.plan?.state === "unclear" || goal.waitingFor !== "plan" ? "Answer" : "Change the plan"}</button>
+                  )}
+                  {goal.waitingFor === "plan" && (
+                    <button className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={busy === goal.id} onClick={() => void act(goal, false, "plan")}>{goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}</button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {commented.length > 0 && (
+        <>
+          <h3>Comments on pull requests <span className="count">{commented.length}</span></h3>
+          <p className="muted hint">What people wrote on the pull request. Send them and a session answers them on the same branch; nothing is sent until you do.</p>
+          {problem && <p className="banner" role="alert">{problem}</p>}
+          <ul className="inbox">
+            {commented.map((goal) => (
+              <li key={goal.id} className="inbox-row feedback">
+                <div>
+                  <button className="link" onClick={() => onOpen(goal.id)}>{goal.title}</button>
+                  <span className="muted">{goal.repoId} · <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span></span>
+                  <ul className="feedback-comments">
+                    {goal.feedback!.pending.map((comment) => (
+                      <li key={comment.id}>
+                        <span className="muted">{comment.author || "A reviewer"}{comment.file ? ` on ${comment.file}${comment.line ? `:${comment.line}` : ""}` : ""}</span>
+                        <span className="pre">{comment.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="inbox-actions">
+                  <button disabled={busy === goal.id} onClick={() => void act(goal, true)}>Put aside</button>
+                  <button className="primary" disabled={busy === goal.id || goal.status !== "pr_open"} title={goal.status === "pr_open" ? undefined : "A session is still going"} onClick={() => void act(goal, false)}>Send to the agent</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {heldReviews.length > 0 && (
         <>
           <h3>AI reviews held for you <span className="count">{heldReviews.length}</span></h3>

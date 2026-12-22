@@ -35,6 +35,8 @@ export interface Policy {
   mcpServers?: string[];
   /** A review session: it reads the workspace and its scratch folders, and changes nothing. */
   readOnly?: boolean;
+  /** What a read-only session is called in a refusal: "a review session" unless said otherwise. */
+  role?: string;
 }
 
 export interface Decision {
@@ -103,6 +105,8 @@ function byTier(policy: Policy, what: string): Decision {
   return deny("tier", `${what}: not covered by a rule, and asking a person is not available yet in the ${policy.tier} tier. Use the repository's declared commands or another approach.`);
 }
 
+const who = (policy: Policy) => policy.role ?? "a review session";
+
 export function decide(ask: Ask, policy: Policy): Decision {
   switch (ask.kind) {
     case "shell": {
@@ -117,10 +121,10 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (policy.readOnly) {
         // A command that reads can still be told to write: into a file, or through find and sort. Quoted text is not looked at.
         const writes = parts.find((part) => WRITES.test(part.replace(/'[^']*'|"[^"]*"/g, "")));
-        if (writes) return deny("hard-deny", `a review session only reads: "${writes.slice(0, 80)}" writes a file or runs another command`);
+        if (writes) return deny("hard-deny", `${who(policy)} only reads: "${writes.slice(0, 80)}" writes a file or runs another command`);
         const other = parts.find((part) => !(GIT_READ.test(part) || READ_ONLY.test(part)));
-        if (other) return deny("hard-deny", `a review session only reads: "${other.slice(0, 80)}" is not a read-only command`);
-        return allow("rule", "read-only command in a review session");
+        if (other) return deny("hard-deny", `${who(policy)} only reads: "${other.slice(0, 80)}" is not a read-only command`);
+        return allow("rule", "read-only command in a session that only reads");
       }
       const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || declared(policy, part)));
       if (unknown.length === 0) return allow("rule", "git, read-only, package restore, running the product, or a declared repository command");
@@ -133,7 +137,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       return allow("rule", "read inside the workspace");
     }
     case "write": {
-      if (policy.readOnly) return deny("hard-deny", "a review session changes nothing; put what you found in your verdict");
+      if (policy.readOnly) return deny("hard-deny", `${who(policy)} changes nothing; put what you found in your answer`);
       const where = locate(policy, ask.path);
       if (!where) return deny("hard-deny", "writing outside the workspace is never allowed");
       if (where.area === "scratch") return allow("rule", "write in temp space");
@@ -143,7 +147,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       return allow("rule", "write inside the workspace");
     }
     case "url":
-      if (policy.readOnly) return deny("hard-deny", "a review session fetches nothing; judge the change from the repository and the task");
+      if (policy.readOnly) return deny("hard-deny", `${who(policy)} fetches nothing; work from the repository and the task`);
       // The egress gateway decides what is reachable; this decides whether to try.
       return byTier(policy, `fetching ${ask.url.slice(0, 120)}`);
     case "mcp":
@@ -153,7 +157,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (ask.readOnly) return allow("rule", `read-only tool of the MCP server ${ask.server}`);
       return byTier(policy, `MCP tool ${ask.server}-${ask.tool.slice(0, 60)}`);
     case "other":
-      if (policy.readOnly) return deny("hard-deny", `a review session only reads the repository (${ask.what.slice(0, 60)})`);
+      if (policy.readOnly) return deny("hard-deny", `${who(policy)} only reads the repository (${ask.what.slice(0, 60)})`);
       return byTier(policy, ask.what);
   }
 }

@@ -31,6 +31,8 @@ export interface RepoConfig {
   session: { memory?: string; cpu?: string };
   /** Whether this repository's changes are reviewed by a separate session; absent: review.enabled. */
   review?: boolean;
+  /** Whether a readiness check runs before this repository's tasks are built; absent: plan.enabled. */
+  plan?: boolean;
 }
 
 /**
@@ -76,6 +78,10 @@ export interface TicketsConfig {
   startTasks: boolean;
   /** Work item types that count as tasks. */
   taskTypes: string[];
+  /** Tickets with this tag become goals by themselves. Absent: a person starts every goal. */
+  intake?: { tag: string; repo?: string; tier?: Tier };
+  /** What the factory writes on a goal's work item as the goal moves. Absent: nothing. */
+  writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean };
 }
 
 /** Every ticket assigned to the PAT's owner that is not finished, in any project. */
@@ -145,6 +151,42 @@ export interface FactoryConfig {
     model?: string;
     /** Whether each round's outcome is posted as a comment on the pull request. */
     comment: boolean;
+  };
+  /** The readiness check before building: a session that only reads says whether the task is clear, and how it would be done. */
+  plan: {
+    /** Whether tasks are checked first, for repositories that do not say themselves (repos[].plan). */
+    enabled: boolean;
+    /** A clear plan is built at once ("auto"), or waits for a person to accept it ("ask"). A task that is not clear always waits. */
+    gate: "auto" | "ask";
+    /** Checks per goal before it is built as it stands. */
+    maxRounds: number;
+    /** The longest one check may take. */
+    minutes: number;
+    /** The model the planner runs with; absent: the goal's own. */
+    model?: string;
+  };
+  /**
+   * The most one goal may use, over all its sessions (reviews and the
+   * factory's own included). Checked before each session starts; a goal that
+   * has reached a limit is held for a person. Absent limits are not checked.
+   */
+  goalBudget: { sessions?: number; tokens?: number; cost?: number };
+  /** Questions an agent may park for a person in the middle of its work. */
+  questions: {
+    enabled: boolean;
+    /** How many a session may ask. */
+    max: number;
+    /** How long a session waits for an answer before it finishes what is certain and the goal waits for the person. */
+    waitMinutes: number;
+  };
+  /** What a pull request says back, brought to the author's next session without a person carrying it over. */
+  feedback: {
+    /** A build that fails on the pull request starts a session that fixes it. */
+    builds: boolean;
+    /** People's comments on the pull request: left alone, shown in the Inbox to send with one click, or sent by themselves. */
+    comments: "off" | "ask" | "auto";
+    /** The most sessions feedback starts for one goal. */
+    maxSessions: number;
   };
 }
 
@@ -235,8 +277,31 @@ export function parseConfig(text: string): FactoryConfig {
       tier: { default: defaultTier, critical: Array.isArray(tier.critical) ? tier.critical.map(String) : [] },
       ...workspaceSettings(repo, where),
       ...(repo.review === undefined || repo.review === null ? {} : { review: flag(repo.review, `${where}.review`) }),
+      ...(repo.plan === undefined || repo.plan === null ? {} : { plan: flag(repo.plan, `${where}.plan`) }),
     };
   });
+
+  let intake: TicketsConfig["intake"];
+  if (tickets.intake !== undefined && tickets.intake !== null) {
+    const raw = obj(tickets.intake, "azureDevOps.tickets.intake");
+    const tag = str(raw.tag, "azureDevOps.tickets.intake.tag").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,48}$/.test(tag)) throw new ConfigError("azureDevOps.tickets.intake.tag must be a tag name of letters, digits, spaces, dots, dashes and underscores");
+    const repo = optStr(raw.repo, "azureDevOps.tickets.intake.repo");
+    if (repo !== undefined && !repos.some((r) => r.id === repo)) throw new ConfigError(`azureDevOps.tickets.intake.repo names "${repo}", which is not one of the repos`);
+    const tier = optStr(raw.tier, "azureDevOps.tickets.intake.tier");
+    if (tier !== undefined && !(TIERS as readonly string[]).includes(tier)) throw new ConfigError(`azureDevOps.tickets.intake.tier must be one of ${TIERS.join(", ")}`);
+    intake = { tag, ...(repo ? { repo } : {}), ...(tier ? { tier: tier as Tier } : {}) };
+  }
+  let writeBack: TicketsConfig["writeBack"];
+  if (tickets.writeBack !== undefined && tickets.writeBack !== null) {
+    const raw = obj(tickets.writeBack, "azureDevOps.tickets.writeBack");
+    const state = (key: "started" | "prOpen" | "merged") => {
+      const value = optStr(raw[key], `azureDevOps.tickets.writeBack.${key}`)?.trim();
+      if (value !== undefined && (value.length === 0 || value.length > 60)) throw new ConfigError(`azureDevOps.tickets.writeBack.${key} must be a work item state name`);
+      return value ? { [key]: value } : {};
+    };
+    writeBack = { ...state("started"), ...state("prOpen"), ...state("merged"), comment: raw.comment === undefined ? true : flag(raw.comment, "azureDevOps.tickets.writeBack.comment") };
+  }
 
   const sessions = root.sessions === undefined ? {} : obj(root.sessions, "sessions");
   const maxConcurrent = Number(sessions.maxConcurrent ?? 2);
@@ -249,6 +314,37 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(maxOpenPullRequests) || maxOpenPullRequests < 1) throw new ConfigError("sessions.maxOpenPullRequests must be a whole number of at least 1");
   if (!Number.isInteger(pauseAfterFailures) || pauseAfterFailures < 1) throw new ConfigError("sessions.pauseAfterFailures must be a whole number of at least 1");
   if (!(timeoutMinutes > 0)) throw new ConfigError("sessions.timeoutMinutes must be positive");
+
+  const plan = root.plan === undefined || root.plan === null ? {} : obj(root.plan, "plan");
+  const planGate = plan.gate === undefined ? "auto" : String(plan.gate);
+  if (planGate !== "auto" && planGate !== "ask") throw new ConfigError('plan.gate must be "auto" or "ask"');
+  const planRounds = Number(plan.maxRounds ?? 2);
+  if (!Number.isInteger(planRounds) || planRounds < 1 || planRounds > 5) throw new ConfigError("plan.maxRounds must be a whole number from 1 to 5");
+  const planMinutes = Number(plan.minutes ?? 10);
+  if (!(planMinutes >= 1 && planMinutes <= 60)) throw new ConfigError("plan.minutes must be from 1 to 60");
+  const planModel = optStr(plan.model, "plan.model");
+  if (planModel !== undefined && !MODEL.test(planModel)) throw new ConfigError("plan.model must be a model id such as gpt-5, or auto");
+
+  const goalBudgetIn = root.goalBudget === undefined || root.goalBudget === null ? {} : obj(root.goalBudget, "goalBudget");
+  const goalBudget: FactoryConfig["goalBudget"] = {};
+  for (const key of ["sessions", "tokens", "cost"] as const) {
+    if (goalBudgetIn[key] === undefined || goalBudgetIn[key] === null) continue;
+    const limit = Number(goalBudgetIn[key]);
+    if (!(limit > 0) || (key !== "cost" && !Number.isInteger(limit))) throw new ConfigError(`goalBudget.${key} must be a ${key === "cost" ? "positive number" : "whole number of at least 1"}`);
+    goalBudget[key] = limit;
+  }
+
+  const questions = root.questions === undefined || root.questions === null ? {} : obj(root.questions, "questions");
+  const questionsMax = Number(questions.max ?? 2);
+  if (!Number.isInteger(questionsMax) || questionsMax < 1 || questionsMax > 5) throw new ConfigError("questions.max must be a whole number from 1 to 5");
+  const questionsWait = Number(questions.waitMinutes ?? 10);
+  if (!(questionsWait >= 0 && questionsWait <= 120)) throw new ConfigError("questions.waitMinutes must be from 0 to 120 (0: never wait, park the question at once)");
+
+  const feedback = root.feedback === undefined || root.feedback === null ? {} : obj(root.feedback, "feedback");
+  const feedbackComments = feedback.comments === undefined ? "off" : feedback.comments === false ? "off" : String(feedback.comments);
+  if (!["off", "ask", "auto"].includes(feedbackComments)) throw new ConfigError('feedback.comments must be "off", "ask" or "auto"');
+  const feedbackSessions = Number(feedback.maxSessions ?? 3);
+  if (!Number.isInteger(feedbackSessions) || feedbackSessions < 1 || feedbackSessions > 20) throw new ConfigError("feedback.maxSessions must be a whole number from 1 to 20");
 
   const review = root.review === undefined || root.review === null ? {} : obj(root.review, "review");
   const maxRounds = Number(review.maxRounds ?? 3);
@@ -273,7 +369,7 @@ export function parseConfig(text: string): FactoryConfig {
   return {
     azureDevOps: {
       organization, organizationName, packagesUrl,
-      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()) }, repos, feeds: feedList,
+      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}) }, repos, feeds: feedList,
     },
     sessions: {
       maxConcurrent,
@@ -292,6 +388,17 @@ export function parseConfig(text: string): FactoryConfig {
       maxRounds, significantLines, significantFiles,
       ...(reviewModel ? { model: reviewModel } : {}),
       comment: review.comment === undefined ? true : flag(review.comment, "review.comment"),
+    },
+    plan: {
+      enabled: plan.enabled === undefined ? false : flag(plan.enabled, "plan.enabled"),
+      gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}),
+    },
+    goalBudget,
+    questions: { enabled: questions.enabled === undefined ? false : flag(questions.enabled, "questions.enabled"), max: questionsMax, waitMinutes: questionsWait },
+    feedback: {
+      builds: feedback.builds === undefined ? false : flag(feedback.builds, "feedback.builds"),
+      comments: feedbackComments as "off" | "ask" | "auto",
+      maxSessions: feedbackSessions,
     },
   };
 }
@@ -368,6 +475,10 @@ export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/fa
 /** Whether a repository's changes are reviewed by a separate session: its own setting, otherwise review.enabled. */
 export function reviewOn(config: FactoryConfig, repo: Pick<RepoConfig, "review"> | undefined): boolean {
   return repo?.review ?? config.review.enabled;
+}
+
+export function planOn(config: FactoryConfig, repo: Pick<RepoConfig, "plan"> | undefined): boolean {
+  return repo?.plan ?? config.plan.enabled;
 }
 
 export function findRepo(config: FactoryConfig, repoId: string): RepoConfig | undefined {

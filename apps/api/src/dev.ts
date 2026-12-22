@@ -1,5 +1,5 @@
 import type { Goal, PullRequestState } from "@cf/shared";
-import type { Factory, PullRequestWatcher } from "./factory.ts";
+import type { Factory, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
 
 /**
@@ -46,9 +46,28 @@ export class SimulatedLauncher implements Launcher {
     }, (steps.length + 1) * 1200));
   }
 
+  /** A made-up readiness check: a task that calls itself vague gets a question first, anything else a plan. */
+  private plan(goal: Goal, timers: NodeJS.Timeout[]): void {
+    const steps: Array<[string, string]> = [
+      ["runner.start", `Plan session for "${goal.title}" in ${goal.repoId} (simulated)`],
+      ["runner.clone", `Cloned ${goal.repoId} to read it (simulated)`],
+      ["tool.execution_start", 'grep {"pattern":"export","path":"src"}'],
+    ];
+    steps.forEach(([type, text], i) => timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text }]).catch(() => {}), (i + 1) * 1000)));
+    const asked = (goal.plan?.round ?? 0) > 0;
+    const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
+      ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"] }
+      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };
+    timers.push(setTimeout(() => {
+      this.active.delete(goal.id);
+      void this.factory?.finishPlan(goal.id, { answer: `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\`` }).catch(() => {});
+    }, (steps.length + 1) * 1000));
+  }
+
   async launch(goal: Goal): Promise<void> {
     const timers: NodeJS.Timeout[] = [];
     this.active.set(goal.id, timers);
+    if (goal.plan?.state === "queued") return this.plan(goal, timers);
     if (goal.stage === "review" && goal.review?.state === "queued") return this.review(goal, timers);
     // The author answering a review: it fixes the first finding and disputes the rest.
     const fixing = goal.review?.state === "changes_requested" && !goal.followUp ? goal.review.findings : undefined;
@@ -93,15 +112,20 @@ export class SimulatedLauncher implements Launcher {
     this.left = Math.max(3, this.left - 1.3);
     steps.splice(2, 0, ["assistant.usage", "", { inputTokens: 38_000, outputTokens: 2_400, cost: 1 }], ["session.quota", "", { unit: "requests", remainingPercent: this.left, available: Math.round(this.left * 15), entitled: 1500, resetAt: Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1) }]);
     steps.splice(-1, 0, ["assistant.usage", "", { inputTokens: 61_000, outputTokens: 5_100, cost: 1 }]);
+    // A task that says "ask" has the simulated agent park a question; with no answer in 25 seconds the session ends and the goal waits.
+    if (/\bask\b/i.test(goal.title) && !goal.followUp && !fixing) {
+      timers.push(setTimeout(() => void this.factory?.ask(goal.id, { text: "Should the export include cancelled orders? The list shows them greyed out and the task does not say. By default I would leave them out." }).catch(() => {}), 2500));
+    }
+    const hold = /\bask\b/i.test(goal.title) && !goal.followUp && !fixing ? 25_000 : 0;
     steps.forEach(([type, text, data], i) => {
-      timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {}), (i + 1) * 1200));
+      timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {}), (i + 1) * 1200 + (i >= 3 ? hold : 0)));
     });
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       void this.factory
         ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", ...(fixing ? { answers: fixing.map((f) => (f.class === "style_churn" ? { id: f.id, kind: "disagree", reason: "the linter orders the imports this way" } : { id: f.id, kind: "fixed", reason: "" })) } : {}), prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
         .catch(() => {});
-    }, (steps.length + 1) * 1200));
+    }, (steps.length + 1) * 1200 + hold));
   }
 
   async stop(goal: Goal): Promise<void> {
@@ -116,8 +140,16 @@ export class SimulatedLauncher implements Launcher {
 
 /** Calls a simulated pull request merged two minutes after it was opened, so the review queue drains. */
 export class SimulatedPullRequests implements PullRequestWatcher {
-  async state(goal: Goal): Promise<PullRequestState> {
-    return Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
+  async state(goal: Goal): Promise<PullRequestSeen> {
+    const state: PullRequestState = Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
+    // A made-up colleague's comment on every pull request, and a failed build on one whose title asks for it.
+    return {
+      state,
+      feedback: {
+        comments: [{ id: "1:1", author: "A colleague (simulated)", text: "Can the export take a date range as well? Right now it always returns everything.", file: "src/export.ts", line: 12 }],
+        builds: /build/i.test(goal.title) ? [{ id: 1, name: "pr-validation (simulated)", result: "failed", failures: [{ task: "Run tests", messages: ["ExportTests.Returns_rows_in_order failed: expected 3 rows, got 2"], log: "Failed ExportTests.Returns_rows_in_order\n  expected 3 rows, got 2" }] }] : [],
+      },
+    };
   }
 }
 
@@ -161,7 +193,8 @@ export async function seedHistory(store: import("./store.ts").Store, now = Date.
         events.push([t, "factory.pr_open", "Done"]);
         if (s < followUps) {
           t += (2 + rand() * 20) * hour;
-          events.push([t, "person.message", "Please also cover the edge case"]);
+          // A few corrections that keep coming back, so that the Factory view has something to suggest.
+          events.push([t, "person.message", ["Please also cover the edge case of an empty list in the tests.", "Use the existing DateFormatter instead of formatting dates by hand.", "The tests miss the empty list again: cover that edge case too.", "Again: use the existing DateFormatter, do not format dates by hand."][n % 4]!]);
         }
       }
       if (status !== "failed") {

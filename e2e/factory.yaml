@@ -6,6 +6,8 @@ azureDevOps:
   tickets:
     project: Tickets
     startTasks: true          # the e2e test starts a goal from a single task
+    intake: { tag: factory-go }   # a ticket with this tag becomes a goal by itself
+    writeBack: { started: In Progress, merged: Done }   # and a goal's work item follows the goal
   feeds:
     - { project: Source, name: internal }   # the fake also has Source/secret, which is not listed
   repos:
@@ -39,6 +41,27 @@ azureDevOps:
       baseBranch: linux
       path: Orders
       review: true
+
+    # And once more with the readiness check on: a session that only reads
+    # looks at the task before anything is built.
+    - id: orders-planned
+      project: Source
+      repository: orders-api
+      defaultBranch: main
+      path: Orders
+      plan: true
+
+# A session may park a question for a person and waits a minute for the answer.
+questions:
+  enabled: true
+  max: 1
+  waitMinutes: 1
+
+# What a pull request says back reaches the author's next session: a failed
+# build by itself, a colleague's comment when a person sends it.
+feedback:
+  builds: true
+  comments: ask
 
 sessions:
   # One at a time, and a review queue of one, so the test can watch both limits hold.

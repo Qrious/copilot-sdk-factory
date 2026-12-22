@@ -333,7 +333,8 @@ export function officePlan(goals: Goal[], limits: { maxConcurrent: number; maxOp
   const shown = goals.filter((goal) => !goal.removedAt);
   const recent = (goal: Goal) => Date.parse(goal.updatedAt) >= now - WEEK;
   const running = shown.filter((goal) => goal.status === "running").sort(oldestFirst);
-  const queued = shown.filter((goal) => goal.status === "queued").sort(oldestFirst);
+  // A goal that waits for a person stands in the lobby too: nothing works on it.
+  const queued = shown.filter((goal) => goal.status === "queued" || goal.status === "waiting").sort(oldestFirst);
   const inReview = shown.filter((goal) => goal.status === "pr_open").sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id));
   const closed = shown
     .filter((goal) => ["failed", "stopped", "no_changes", "abandoned"].includes(goal.status) && recent(goal))

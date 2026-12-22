@@ -1,4 +1,7 @@
 // Types shared by the API, the broker, the runner and the web app.
+import type { GoalFeedback } from "./feedback.ts";
+import type { Plan } from "./plan.ts";
+import type { Question } from "./question.ts";
 import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
 
 export const STAGES = ["plan", "design", "build", "test", "review"] as const;
@@ -8,11 +11,15 @@ export const TIERS = ["exploration", "routine", "critical"] as const;
 export type Tier = (typeof TIERS)[number];
 
 /**
- * Where a goal stands. `waiting` and gate states arrive with the Phase 2 flow.
- * `merged` and `abandoned` are what became of the pull request in Azure DevOps;
- * `stopped` means a person stopped the session.
+ * Where a goal stands. `waiting` means no session runs and a person is asked
+ * something first (`Goal.waitingFor` says what). `merged` and `abandoned` are
+ * what became of the pull request in Azure DevOps; `stopped` means a person
+ * stopped the session.
  */
-export type GoalStatus = "queued" | "running" | "pr_open" | "merged" | "abandoned" | "no_changes" | "stopped" | "failed";
+export type GoalStatus = "queued" | "running" | "waiting" | "pr_open" | "merged" | "abandoned" | "no_changes" | "stopped" | "failed";
+
+/** What a waiting goal waits for: a plan to accept or questions about the task, a question the agent parked, or more budget. */
+export type WaitingFor = "plan" | "question" | "budget";
 
 /** Statuses a goal does not leave. */
 export const FINAL_STATUSES: readonly GoalStatus[] = ["merged", "abandoned", "no_changes", "stopped", "failed"];
@@ -47,6 +54,18 @@ export interface Goal {
   sessions?: number;
   /** How many of them the factory started by itself: reviews, and the author answering a review. They are not follow-ups. */
   autoSessions?: number;
+  /** Set while the goal is `waiting`: what a person is asked. */
+  waitingFor?: WaitingFor;
+  /** Which moments were already written on the goal's work item (write-back), so that each is written once. */
+  wroteBack?: string[];
+  /** Set once the goal's budget was reached: how many more budgets a person allowed, and why it was held last. */
+  budget?: { extra: number; reason?: string };
+  /** What the agent asked a person in the middle of its work, until it is answered and the session has ended. */
+  question?: Question;
+  /** The readiness check before building, when it is on for the goal's repository. */
+  plan?: Plan;
+  /** Where the goal stands with what its pull request says back: failed builds and people's comments. */
+  feedback?: GoalFeedback;
   /** Where the review of this goal's change by a separate session stands, when review is on for its repository. */
   review?: Review;
   /** Why the goal failed, or what the session reported when it ended. */
@@ -130,6 +149,12 @@ export interface Assignment {
   reviewRule?: string;
   /** Set when this session answers a review: the findings to fix or dispute, on the goal's existing branch. */
   fix?: { round: number; findings: ReviewFinding[] };
+  /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
+  questions?: { max: number; waitMinutes: number };
+  /** Set when this session is the readiness check: it reads the task and the code and reports a plan or questions; it changes nothing. */
+  plan?: { round: number; history: ChatTurn[] };
+  /** Set when a plan was accepted: what the session builds, in the planner's words, and what a person answered on the way. */
+  planned?: { text: string; history: ChatTurn[] };
   /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
   review?: ReviewAssignment;
 }
@@ -184,6 +209,10 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" 
   /** Review is on for this goal's repository. */
   reviewed?: boolean;
   fix?: Assignment["fix"];
+  /** This session is the readiness check. */
+  plan?: Assignment["plan"];
+  /** The accepted plan, for the session that builds it. */
+  planned?: Assignment["planned"];
   /** This session is the reviewer: the round, the open findings and the author's summary. */
   review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary">;
 };
@@ -222,6 +251,8 @@ export interface FactoryStatus extends FactoryState {
 export interface Settings {
   /** How a goal's branch is named; absent: sessions.branchName from factory.yaml. */
   branchName?: string;
+  /** Suggested instructions a person put aside (their keys), so that they are not offered again. */
+  dismissedSuggestions?: string[];
 }
 
 /** An instruction a person saved from the board; every later session in the repository gets it. */

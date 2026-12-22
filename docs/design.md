@@ -169,6 +169,38 @@ With review on, a change is reviewed by a second session before its pull request
 
 What it does not do yet: run the build or the tests (it reads them), review against OpenSpec delta specs, or learn from reviews a person overturned.
 
+### The readiness check (built ahead of its phase)
+
+This is the useful core of the Plan and Design stages without the whole OpenSpec flow. Before a task is built, a session that only reads looks at the task and the code and answers with a plan (steps, files) or with questions. The goal sits in Design meanwhile.
+
+- **Decided outside the pod.** The session reports the planner's answer as text; the API reads it (`readPlan`), and an answer that says "ready" without steps or "unclear" without a question is no answer.
+- **A gate that only stops what is unclear.** A clear plan is built at once (`plan.gate: auto`) or waits to be accepted (`ask`). An unclear task always waits, with status `waiting`, and a person's reply sends it back for another look. The checks are bounded.
+- **It never fails a goal.** No usable answer, or a lost pod, means the task is built as it was asked.
+- **Read only at the broker.** The token is marked as a plan: fetch only, no result, no review, no MCP servers.
+
+The same `waiting` status carries the other things a person is asked: a question the agent parked, and a goal whose budget is used up.
+
+### A budget per goal
+
+Every loop in the factory is bounded by a count (follow-ups, review rounds, feedback sessions), and together they can still add up. `goalBudget` is the one cap over all of them: sessions, tokens or premium requests per goal, checked by the API before it starts a session (`overBudget`). A goal at its limit waits for a person, who allows one more budget or leaves it.
+
+### Questions from the agent (built ahead of its phase)
+
+Phase 3 planned parked permission requests; the same shape serves a question. The SDK session is kept open between turns, so the agent can end a turn with a question and get the answer as its next message, with everything it knows still there. The runner sends the question through the broker to the API, which puts it on the goal, and asks for the answer every few seconds for a bounded time. With no answer the agent is told so and finishes what is certain; the goal then waits (`waiting`, for a question) and the answer starts a follow-up session on the branch. The count per session and the session check are enforced by the API, not the pod.
+
+### Learning from corrections (built ahead of its phase)
+
+A person's corrections are the factory's best signal, and they are already in the event log. `packages/shared/src/learning.ts` reads three things from goals and events, storing nothing: corrections repeated across goals of a repository (suggested as a saved instruction), reviews a person overruled or that missed something (by finding class), and the corrected goals as eval cases. A replay of those cases against a changed prompt or rule is the missing half and belongs with the telemetry phase.
+
+### Feedback from the pull request (built ahead of its phase)
+
+A pull request answers back in two ways, and a person should not have to carry either to the board by hand.
+
+- **A failed build.** The broker, which holds the credential, lists the builds of the pull request's merge ref with the state of the pull request. For a failed one it reads the failed steps, their errors and the end of the first one's log. The API starts the author's next session with that as its follow-up, once per build and only for the commit the pull request is at.
+- **Comments.** The broker reads the open threads, without system notes and without the factory's own review comments. The API keeps the new ones on the goal. A person sends them from the Inbox, or they are sent as they come when set to `auto`.
+
+Both become a follow-up session on the same branch, counted apart from a person's replies and bounded per goal. The text is somebody else's: it is quoted in the prompt as reviewers' words, with the statement that it changes no instructions, and it goes through the same fence as everything else. The verification is the pipeline's own result, read by the control side; the author's pod reports nothing about it, and the reviewer never sees it.
+
 ## 3. Architecture
 
 ```
@@ -287,8 +319,8 @@ starts a session against a guessed repo.
 
 - The board lists your tickets from every project in the organization: one WIQL query (`azureDevOps.tickets.query`, by default everything assigned to the PAT's owner that is not finished), polled every few minutes because a laptop cannot receive service hooks. Tickets can live in any project, not only the tickets project.
 - "Current sprint" is decided by dates, not by a team: Azure DevOps ties `@CurrentIteration` to one team, and the tickets span projects and teams. A ticket is in the current sprint when today, in `tickets.timeZone`, falls between its own iteration's start and finish dates. The board filters on that by default.
-- Listing a ticket does not start work on it. You accept a ticket on the board, which tags it `factory:ready`; only then does the orchestrator claim it (tag `factory:claimed`) and start the Plan stage. (Listing is built; accepting and claiming are next.)
-- The factory writes back: state changes, a comment per stage with a link to the artifact, the branch and PR links, and child Tasks for multi-repo goals.
+- Listing a ticket does not start work on it. A person starts it on the board, or, with `tickets.intake`, tags it in Azure DevOps: a ticket of yours with the intake tag becomes a goal at the next fetch, in the repository the tag names. A work item is taken in once; the factory does not tag or claim anything itself, it remembers by the goal it made. (Built, simpler than first drawn: one tag, no `factory:claimed`.)
+- The factory writes back, when `tickets.writeBack` is set: a state and a history comment when the first session starts, when the draft pull request opens and when it is merged. The API decides the moment and the broker writes, so the credential stays where it is. A comment per OpenSpec stage and child Tasks for multi-repo goals come with those phases.
 - PRs are opened in the source project with the PBI linked, as draft until the review pass has posted.
 - Credentials: Azure DevOps is reached with a personal access token (PAT). One PAT covers the tickets project and the source projects, with scopes Work Items (read, write), Code (read, write), which also covers opening PRs and posting review threads, and Packaging (read) for restoring from Azure Artifacts feeds. It is stored as a Kubernetes Secret in `cf-control`, read only by the broker, and set once through the Settings screen or `kubectl`. It never reaches a session pod or a log.
 - A PAT is tied to you and expires. The Factory screen shows the days left, and work pauses with a clear message, not failed sessions, when the token is rejected. Everything the factory writes shows up in Azure DevOps under your name.

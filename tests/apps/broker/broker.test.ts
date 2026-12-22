@@ -203,3 +203,36 @@ test("a branch that changes what only a person changes gets no pull request", as
   assert.equal((results.at(-1) as { outcome: string }).outcome, "pushed");
   assert.match(JSON.stringify(events.slice(noted)), /factory.unchecked.*could not look at the pushed branch itself: git fetch failed/);
 });
+
+test("write-back: only the API writes on a work item, and only when factory.yaml asks for it", async () => {
+  const url = `${base}/internal/work-items/104`;
+  const send = (target: string, key: string, body: unknown) => fetch(target, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await send(url, auth().authorization.slice(7), { state: "Done" })).status, 401, "a session's token is not the internal key");
+  const off = await send(url, "internal", { state: "Done" });
+  assert.equal(off.status, 403);
+  assert.match(((await off.json()) as { error: string }).error, /Write-back is off/);
+
+  const written: unknown[] = [];
+  let fail = false;
+  const on = brokerServer({
+    config: parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets, writeBack: { merged: Done } }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n"),
+    signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: "http://127.0.0.1:9",
+    workItem: async (org, _pat, id, change) => {
+      if (fail) throw new Error("Azure DevOps did not update work item 104 (400): TF401320");
+      written.push([org, id, change]);
+    },
+  });
+  await new Promise<void>((resolve) => on.listen(0, "127.0.0.1", resolve));
+  try {
+    const onUrl = `http://127.0.0.1:${(on.address() as AddressInfo).port}/internal/work-items/104`;
+    assert.equal((await send(onUrl, "internal", { state: "Done", comment: "Merged.", other: "ignored" })).status, 200);
+    assert.deepEqual(written, [["https://dev.azure.com/contoso", 104, { state: "Done", comment: "Merged." }]]);
+    assert.equal((await fetch(onUrl, { headers: { authorization: "Bearer internal" } })).status, 405);
+    fail = true;
+    const failed = await send(onUrl, "internal", { state: "Nope" });
+    assert.equal(failed.status, 502);
+    assert.match(((await failed.json()) as { error: string }).error, /TF401320/);
+  } finally {
+    on.close();
+  }
+});

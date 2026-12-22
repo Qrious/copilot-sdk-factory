@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -72,6 +72,22 @@ export function publicServer(options: PublicServerOptions): Server {
       return sendJson(res, 200, computeMetrics(await store.listGoals(), await store.listEventsSince(since), now, weeks));
     }
 
+    // What the factory can learn from what a person did after it; from the same goals and events as the metrics.
+    if (path === "/api/learning" && req.method === "GET") {
+      const settings = await store.getSettings();
+      return sendJson(res, 200, learning(await store.listGoals(), await store.listEventsSince(new Date(0).toISOString()), await store.listInstructions(), settings.dismissedSuggestions ?? []));
+    }
+    if (path === "/api/learning/evals" && req.method === "GET") {
+      return sendJson(res, 200, { cases: evalCases(await store.listGoals(), await store.listEventsSince(new Date(0).toISOString())) });
+    }
+    if (path === "/api/learning/dismiss" && req.method === "POST") {
+      const body = (await readJson(req)) as { key?: unknown } | undefined;
+      if (typeof body?.key !== "string" || body.key.length > 200) throw new HttpError(400, "Say which suggestion to put aside");
+      const settings = await store.getSettings();
+      await store.setSettings({ ...settings, dismissedSuggestions: [...new Set([...(settings.dismissedSuggestions ?? []), body.key])].slice(-500) });
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (path === "/api/tickets" && req.method === "GET") return sendJson(res, 200, tickets.get());
     const startMatch = /^\/api\/tickets\/(\d{1,10})\/start$/.exec(path);
     if (startMatch && req.method === "POST") {
@@ -82,7 +98,12 @@ export function publicServer(options: PublicServerOptions): Server {
     }
     const ticketMatch = /^\/api\/tickets\/(\d{1,10})$/.exec(path);
     if (ticketMatch && req.method === "GET") return sendJson(res, 200, { ticket: await tickets.detail(Number(ticketMatch[1])) });
-    if (path === "/api/tickets/refresh" && req.method === "POST") return sendJson(res, 200, await tickets.refresh());
+    if (path === "/api/tickets/refresh" && req.method === "POST") {
+      const list = await tickets.refresh();
+      // Intake follows every fetch, also one a person asked for.
+      if (!list.error) await factory.intake(list.tickets, (id) => tickets.detail(id)).catch(() => []);
+      return sendJson(res, 200, list);
+    }
 
     if (path === "/api/goals" && req.method === "GET") return sendJson(res, 200, { goals: await store.listGoals() });
     if (path === "/api/goals" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createAdhocGoal(await readJson(req)) });
@@ -90,6 +111,12 @@ export function publicServer(options: PublicServerOptions): Server {
     const replyMatch = /^\/api\/goals\/([a-z0-9]+)\/reply$/.exec(path);
     if (replyMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.reply(replyMatch[1]!, await readJson(req)) });
 
+    const budgetMatch = /^\/api\/goals\/([a-z0-9]+)\/budget$/.exec(path);
+    if (budgetMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.decideBudget(budgetMatch[1]!, await readJson(req)) });
+    const planMatch = /^\/api\/goals\/([a-z0-9]+)\/plan\/accept$/.exec(path);
+    if (planMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.acceptPlan(planMatch[1]!) });
+    const feedbackMatch = /^\/api\/goals\/([a-z0-9]+)\/feedback$/.exec(path);
+    if (feedbackMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.sendFeedback(feedbackMatch[1]!, await readJson(req)) });
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
     if (stopMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.stop(stopMatch[1]!) });
 
@@ -172,7 +199,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (forRepo && req.method === "GET") return sendJson(res, 200, catalog ? await catalog.forRepo(forRepo[1]!) : { skills: [], mcpServers: [] });
     const saved = /^\/internal\/instructions\/([a-z0-9-]+)$/.exec(url.pathname);
     if (saved && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions(saved[1]!) });
-    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result|\/review)?$/.exec(url.pathname);
+    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result|\/review|\/plan|\/question)?$/.exec(url.pathname);
     if (!match) throw new HttpError(404, "Not found");
     const goalId = match[1]!;
     if (!match[2] && req.method === "GET") return sendJson(res, 200, await factory.goalForSession(goalId));
@@ -189,6 +216,16 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (match[2] === "/result" && req.method === "POST") {
       const body = (await readJson(req)) as { session?: unknown } | undefined;
       return sendJson(res, 200, { goal: await factory.finish(goalId, body, Number(body?.session)) });
+    }
+    if (match[2] === "/question" && req.method === "POST") {
+      const body = (await readJson(req)) as { session?: unknown } | undefined;
+      await factory.ask(goalId, body, Number(body?.session));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (match[2] === "/question" && req.method === "GET") return sendJson(res, 200, await factory.answerFor(goalId, Number(url.searchParams.get("session"))));
+    if (match[2] === "/plan" && req.method === "POST") {
+      const body = (await readJson(req)) as { session?: unknown } | undefined;
+      return sendJson(res, 200, { goal: await factory.finishPlan(goalId, body, Number(body?.session)) });
     }
     if (match[2] === "/review" && req.method === "POST") {
       const body = (await readJson(req)) as { session?: unknown; verified?: unknown } | undefined;

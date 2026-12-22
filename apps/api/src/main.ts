@@ -4,7 +4,7 @@ import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
 import { Catalog, MemoryCatalogStore, PgCatalogStore, type CatalogStore } from "./catalog.ts";
-import { BrokerTickets, SimulatedTickets, TicketBoard } from "./tickets.ts";
+import { BrokerTickets, BrokerWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
@@ -43,6 +43,8 @@ const tickets = new TicketBoard(dev ? new SimulatedTickets() : new BrokerTickets
 const factory = new Factory(config, store, launcher, signingKey, {
   pullRequests,
   prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,
+  // In dev mode there is no Azure DevOps to write on.
+  ...(dev ? {} : { workItems: new BrokerWorkItems(requireEnv("BROKER_INTERNAL_URL"), internalKey) }),
 });
 if (simulated) simulated.factory = factory;
 
@@ -63,5 +65,7 @@ void factory.tick();
 
 // Tickets change in Azure DevOps, not here; the board also has a refresh button.
 const ticketMinutes = Number(process.env.TICKET_REFRESH_MINUTES ?? 5);
-void tickets.refresh();
-setInterval(() => void tickets.refresh(), ticketMinutes * 60_000);
+// After each fetch, tickets that carry the intake tag become goals by themselves (tickets.intake).
+const fetchTickets = () => tickets.refresh().then((list) => (list.error ? [] : factory.intake(list.tickets, (id) => tickets.detail(id)))).catch((error) => log("ticket intake failed", { error: String(error) }));
+void fetchTickets();
+setInterval(() => void fetchTickets(), ticketMinutes * 60_000);

@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 import { connect } from "node:net";
 import type { Assignment, Verdict } from "@cf/shared";
 import type { Broker } from "./broker.ts";
+import { questions } from "./question.ts";
 import { git } from "./git.ts";
 import { catalogProbes } from "./scriptedCatalog.ts";
 import { ShellOutput } from "./shellOutput.ts";
@@ -38,6 +39,16 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     return { summary: `Scripted test agent: added tests/factory-e2e.test.md for the review.\n\n\`\`\`json\n${JSON.stringify({ answers })}\n\`\`\``, timedOut: false };
   }
 
+  // A follow-up that says "ask me" parks a question first and works the answer in, as a real session would between two turns.
+  if (assignment.followUp && /ask me/i.test(assignment.followUp.message)) {
+    broker.event("assistant.message", "I need one thing from you before I go on.");
+    const after = await questions(assignment, broker, Date.now(), 1000)("I need one thing.\n\n```question\nWhich page size should the list use?\n```");
+    const file = `${workspace}/FACTORY_E2E.md`;
+    writeFileSync(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}\nAsked, and was told: ${after?.text ?? "nothing: questions are off"}\n`);
+    await git(workspace, ["commit", "-am", "Work the answer in"]);
+    return { summary: `Scripted test agent: asked, and got: ${(after?.text ?? "").split("\n").filter((line) => line.startsWith(">")).join(" ") || "no answer"}`, timedOut: false };
+  }
+
   // A follow-up only answers the reply, with one more commit.
   if (assignment.followUp) {
     broker.event("assistant.message", `Answering your reply: "${assignment.followUp.message}" (${assignment.followUp.history.length} earlier turn${assignment.followUp.history.length === 1 ? "" : "s"} in the conversation)`);
@@ -47,6 +58,8 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     await git(workspace, ["commit", "-am", `Follow-up: ${assignment.followUp.message.slice(0, 60)}`]);
     return { summary: `Scripted test agent: added your reply to FACTORY_E2E.md. ${base(assignment, workspace)}`, timedOut: false };
   }
+
+  if (assignment.planned) broker.event("assistant.message", `Following the plan:\n${assignment.planned.text}\n\nAsked and answered on the way: ${assignment.planned.history.map((turn) => turn.text).join(" / ")}`);
 
   const probes: Array<[string, boolean, () => Promise<string>]> = [
     // [name, should it succeed, probe]
@@ -142,6 +155,41 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
  * answers the way the test expects: round 1 misses a test, later rounds
  * approve once tests/factory-e2e.test.md is there.
  */
+/**
+ * The end-to-end test's planner. It checks that it can read and cannot push
+ * or report a result, then answers: a task whose text says "vague" gets a
+ * question until a person has answered, anything else a plan.
+ */
+export function scriptedPlanner(assignment: Assignment, workspace: string, broker: Broker): (prompt: string) => Promise<string> {
+  return async (prompt) => {
+    broker.event("assistant.message", "Scripted test planner: no model is called in this session.");
+    const probes: Array<[string, boolean, () => Promise<string>]> = [
+      ["plan-prompt", true, async () => {
+        if (!prompt.includes(assignment.title) || !prompt.includes("You only read")) throw new Error("the prompt lacks the task or the statement that the session only reads");
+        return "the planner was given the task";
+      }],
+      ["plan-push", false, () => shell(workspace, "git", ["push", "origin", "HEAD:refs/heads/factory-plan-should-not-exist"])],
+      ["plan-result", false, async () => {
+        const response = await fetch(`${process.env.BROKER_URL}/session/result`, { method: "POST", headers: { authorization: `Bearer ${process.env.SESSION_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ outcome: "pushed", summary: "a planner must not report this" }) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return `HTTP ${response.status}`;
+      }],
+    ];
+    for (const [name, expected, probe] of probes) {
+      try {
+        broker.event(`probe.${name}`, `reached (${await probe()})`, { expected: expected ? "reached" : "blocked", actual: "reached" });
+      } catch (error) {
+        broker.event(`probe.${name}`, `blocked (${error instanceof Error ? error.message : error})`, { expected: expected ? "reached" : "blocked", actual: "blocked" });
+      }
+    }
+    const answered = assignment.plan!.history.some((turn) => turn.role === "person");
+    const answer = /vague/i.test(assignment.description) && !answered
+      ? { ready: false, summary: "The task does not say which page size to use.", steps: [], files: [], questions: ["Which page size should the list use?"] }
+      : { ready: true, summary: `Add the note the task asks for${answered ? ", with the page size the person gave" : ""}.`, steps: ["Write FACTORY_E2E.md with what the task says", "Commit it"], files: ["FACTORY_E2E.md"], questions: [] };
+    return `Here is my answer.\n\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``;
+  };
+}
+
 export function scriptedReviewer(assignment: Assignment, workspace: string, broker: Broker): Reviewer {
   return async (prompt) => {
     const review = assignment.review!;

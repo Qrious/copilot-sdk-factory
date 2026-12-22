@@ -1,5 +1,5 @@
-import type { Goal, PullRequestState } from "@cf/shared";
-import type { PullRequestWatcher } from "./factory.ts";
+import type { Goal, PrFeedback, PullRequestState } from "@cf/shared";
+import type { PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 
 /** Asks the broker, which holds the Azure DevOps credential, about a goal's pull request. */
 export class BrokerPullRequests implements PullRequestWatcher {
@@ -11,14 +11,17 @@ export class BrokerPullRequests implements PullRequestWatcher {
     this.internalKey = internalKey;
   }
 
-  async state(goal: Goal): Promise<{ state: PullRequestState; head?: string }> {
+  async state(goal: Goal): Promise<PullRequestSeen> {
     const response = await fetch(`${this.url}/internal/pull-requests/${goal.repoId}/${goal.prId}`, {
       headers: { authorization: `Bearer ${this.internalKey}` },
       signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`The broker answered ${response.status}: ${text.slice(0, 200)}`);
-    const seen = JSON.parse(text) as { state: PullRequestState; head?: unknown };
-    return { state: seen.state, ...(typeof seen.head === "string" ? { head: seen.head } : {}) };
+    const seen = JSON.parse(text) as { state: PullRequestState; head?: unknown; feedback?: PrFeedback; feedbackProblem?: unknown };
+    return {
+      state: seen.state, ...(typeof seen.head === "string" ? { head: seen.head } : {}),
+      ...(seen.feedback ? { feedback: seen.feedback } : {}), ...(typeof seen.feedbackProblem === "string" ? { feedbackProblem: seen.feedbackProblem } : {}),
+    };
   }
 }

@@ -1,4 +1,4 @@
-import type { PullRequestState, RepoConfig } from "@cf/shared";
+import { OWN_COMMENT, type BuildFailure, type PrBuild, type PrComment, type PrFeedback, type PullRequestState, type RepoConfig } from "@cf/shared";
 
 function basic(pat: string): string {
   return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
@@ -100,6 +100,131 @@ export async function getPullRequestState(organization: string, repo: RepoConfig
   const head = seen.lastMergeSourceCommit?.commitId;
   if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") return { state: seen.status, ...(typeof head === "string" ? { head } : {}) };
   throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * Write-back: sets a work item's state, adds a comment to its history, or
+ * both. The comment is plain text; a work item's history is HTML, so it is
+ * escaped.
+ */
+export async function updateWorkItem(organization: string, pat: string, id: number, change: { state?: string; comment?: string }): Promise<void> {
+  const patch = [
+    ...(change.state ? [{ op: "add", path: "/fields/System.State", value: change.state }] : []),
+    ...(change.comment ? [{ op: "add", path: "/fields/System.History", value: escapeHtml(change.comment) }] : []),
+  ];
+  if (patch.length === 0) return;
+  const response = await fetch(`${organization}/_apis/wit/workitems/${id}?api-version=7.1`, {
+    method: "PATCH", headers: { authorization: basic(pat), "content-type": "application/json-patch+json" }, body: JSON.stringify(patch), signal: AbortSignal.timeout(30_000), redirect: "error",
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { message?: string };
+    // A state the work item type does not have, or a rule of the process, is said by Azure DevOps in its own words.
+    throw new Error(`Azure DevOps did not update work item ${id} (${response.status}): ${(body.message ?? "").slice(0, 200)}`);
+  }
+}
+
+async function getAdo(url: string, pat: string, what: string): Promise<string> {
+  // The request carries the PAT: it goes where it was sent and nowhere a redirect points.
+  const response = await fetch(url, { headers: { authorization: basic(pat), accept: "application/json, text/plain" }, signal: AbortSignal.timeout(30_000), redirect: "error" });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Azure DevOps did not return ${what} (${response.status}): ${text.slice(0, 200)}`);
+  return text;
+}
+
+/** What people wrote on a pull request: open threads, their own words only, without the factory's own comments. */
+export async function getPullRequestComments(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PrComment[]> {
+  const body = JSON.parse(await getAdo(`${pullRequestsApi(organization, repo)}/${id}/threads?api-version=7.1`, pat, `the comments on pull request ${id}`)) as {
+    value?: Array<{
+      id?: number; status?: string; isDeleted?: boolean;
+      threadContext?: { filePath?: string; rightFileStart?: { line?: number } } | null;
+      comments?: Array<{ id?: number; content?: string; commentType?: string; isDeleted?: boolean; publishedDate?: string; author?: { displayName?: string } }>;
+    }>;
+  };
+  const comments: PrComment[] = [];
+  for (const thread of body.value ?? []) {
+    // A thread somebody closed or resolved asks for nothing any more.
+    if (thread.isDeleted || (thread.status !== undefined && thread.status !== "active" && thread.status !== "pending")) continue;
+    for (const comment of thread.comments ?? []) {
+      const text = (comment.content ?? "").trim();
+      // System comments are Azure DevOps's own notes (a vote, a push), not something a person asked.
+      if (comment.isDeleted || comment.commentType === "system" || !text || text.startsWith(OWN_COMMENT)) continue;
+      const file = thread.threadContext?.filePath?.replace(/^\/+/, "");
+      const line = thread.threadContext?.rightFileStart?.line;
+      comments.push({
+        id: `${thread.id}:${comment.id}`, author: (comment.author?.displayName ?? "").slice(0, 100), text: text.slice(0, 4000),
+        ...(file ? { file: file.slice(0, 400) } : {}), ...(Number.isInteger(line) ? { line } : {}), ...(comment.publishedDate ? { at: comment.publishedDate } : {}),
+      });
+    }
+  }
+  return comments.slice(0, 100);
+}
+
+/** The end of a log, which is where a failed step says why. */
+const logTail = (text: string) => text.split(/\r?\n/).slice(-80).join("\n").slice(-6000);
+
+/**
+ * The builds that ran on a pull request (Azure DevOps builds the pull
+ * request's merge ref), newest first, one per pipeline. For a failed one, the
+ * steps that failed, their errors and the end of the first one's log.
+ */
+export async function getPullRequestBuilds(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PrBuild[]> {
+  const api = `${organization}/${encodeURIComponent(repo.project)}/_apis/build`;
+  const query = new URLSearchParams({ branchName: `refs/pull/${id}/merge`, queryOrder: "queueTimeDescending", $top: "20", "api-version": "7.1" });
+  const body = JSON.parse(await getAdo(`${api}/builds?${query}`, pat, `the builds of pull request ${id}`)) as {
+    value?: Array<{ id?: number; status?: string; result?: string; definition?: { id?: number; name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } } }>;
+  };
+  const latest = new Map<number, NonNullable<typeof body.value>[number]>();
+  for (const build of body.value ?? []) {
+    const pipeline = build.definition?.id ?? -1;
+    if (build.id !== undefined && !latest.has(pipeline)) latest.set(pipeline, build);
+  }
+  const builds: PrBuild[] = [];
+  for (const build of latest.values()) {
+    // One still running says nothing yet.
+    if (build.status !== "completed") continue;
+    const result = build.result === "failed" ? "failed" : build.result === "succeeded" || build.result === "partiallySucceeded" ? "succeeded" : "other";
+    const failures: BuildFailure[] = [];
+    if (result === "failed") {
+      const timeline = JSON.parse(await getAdo(`${api}/builds/${build.id}/timeline?api-version=7.1`, pat, `the steps of build ${build.id}`)) as {
+        records?: Array<{ type?: string; name?: string; result?: string; issues?: Array<{ type?: string; message?: string }>; log?: { id?: number } | null }>;
+      };
+      for (const step of (timeline.records ?? []).filter((record) => record.type === "Task" && record.result === "failed").slice(0, 3)) {
+        const failure: BuildFailure = { task: (step.name ?? "a step").slice(0, 200), messages: (step.issues ?? []).filter((issue) => issue.type === "error" && issue.message).map((issue) => issue.message!.slice(0, 500)).slice(0, 10) };
+        if (failures.length === 0 && step.log?.id !== undefined) {
+          try {
+            failure.log = logTail(await getAdo(`${api}/builds/${build.id}/logs/${step.log.id}?api-version=7.1`, pat, `the log of build ${build.id}`));
+          } catch {
+            // The errors are enough to go on.
+          }
+        }
+        failures.push(failure);
+      }
+    }
+    const commit = build.triggerInfo?.["pr.sourceSha"];
+    builds.push({ id: build.id!, name: (build.definition?.name ?? "build").slice(0, 200), result, ...(commit ? { commit } : {}), ...(build._links?.web?.href ? { url: build._links.web.href } : {}), failures });
+  }
+  return builds;
+}
+
+/** Both, each on its own: one that cannot be read does not hide the other. */
+export async function getPullRequestFeedback(organization: string, repo: RepoConfig, pat: string, id: number, want: { builds: boolean; comments: boolean }): Promise<{ feedback: PrFeedback; problems: string[] }> {
+  const problems: string[] = [];
+  const attempt = async <T>(wanted: boolean, read: () => Promise<T[]>): Promise<T[]> => {
+    if (!wanted) return [];
+    try {
+      return await read();
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+      return [];
+    }
+  };
+  const builds = await attempt(want.builds, () => getPullRequestBuilds(organization, repo, pat, id));
+  const comments = await attempt(want.comments, () => getPullRequestComments(organization, repo, pat, id));
+  return { feedback: { builds, comments }, problems };
 }
 
 export { basic as basicAuthHeader };

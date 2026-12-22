@@ -106,7 +106,7 @@ Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 The two credentials, typed into `deploy.sh` and stored only as a Kubernetes
 Secret that the broker reads:
 
-- An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read).
+- An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) when failed builds should start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
 
 ## Configuration
@@ -192,6 +192,25 @@ request to both. Tasks of the same item run one after another, because they
 tend to touch the same code. `tickets.taskTypes` says which work item types
 count as tasks (default `["Task"]`).
 
+**Intake by tag.** With `tickets.intake` a ticket of yours that carries the
+tag becomes a goal by itself, at each fetch of the list (every five minutes,
+or when you refresh). The repository comes from the tag itself
+(`factory:orders-api`), else from `intake.repo`, else it is the only
+repository there is; a tagged ticket the factory cannot place is left alone
+and named in the API's log. A work item is taken in once: when its goal
+failed or was stopped, starting it again is your decision, on the board. At
+most five start per fetch, and `maxConcurrent` and `maxInReview` hold as for
+any goal. A ticket's text is whatever its author wrote, so switch on the
+readiness check (`plan`) with intake if tickets are often thin.
+
+**Write-back.** With `tickets.writeBack` the work item follows its goal: when
+its first session starts, when the draft pull request opens and when the pull
+request is merged, the factory sets the state you named for that moment (none
+named: the state is left alone) and adds a comment to the item's history. The
+broker writes it, with the PAT, so it shows under your name. A state the work
+item's type does not have is refused by Azure DevOps; the goal carries on and
+its conversation says the item was not updated.
+
 The query is the WHERE clause of a [WIQL](https://learn.microsoft.com/azure/devops/boards/queries/wiql-syntax)
 query, so you can narrow it, for example to `[System.WorkItemType] IN ('Product Backlog Item', 'Bug')`.
 A ticket counts as in the current sprint when today falls between its
@@ -245,6 +264,26 @@ wrong value stops the services at start with a message that names the key.
 | `review.significantFiles` | `15` | And so does a change of more files than this |
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `true` | Post each round's outcome on the pull request as a comment |
+| `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
+| `repos[].plan` | `plan.enabled` | The same, for one repository |
+| `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
+| `plan.maxRounds` | `2` | Checks per task before it is built as it stands (1 to 5) |
+| `plan.minutes` | `10` | The longest one check may take |
+| `plan.model` | the goal's model | The model the planner runs with; a small one is enough |
+| `azureDevOps.tickets.intake.tag` | none | Tickets of yours with this tag become goals by themselves. `<tag>:<repository id>` on a ticket picks the repository |
+| `azureDevOps.tickets.intake.repo` | none | The repository for a tagged ticket whose tag names none |
+| `azureDevOps.tickets.intake.tier` | the repository's default | The tier of goals started by intake |
+| `azureDevOps.tickets.writeBack.started` / `.prOpen` / `.merged` | none | The work item state to set at that moment; left out, the state is not touched |
+| `azureDevOps.tickets.writeBack.comment` | `true` | Add a comment to the work item's history at each moment |
+| `goalBudget.sessions` | none | The most sessions one goal may have, reviews and the factory's own included (see A budget per goal) |
+| `goalBudget.tokens` | none | The most tokens one goal may use, input and output together |
+| `goalBudget.cost` | none | The most premium requests one goal may use, where the model reports them |
+| `questions.enabled` | `false` | Whether the agent may park a question for you in the middle of its work (see Questions from the agent) |
+| `questions.max` | `2` | How many a session may ask (1 to 5) |
+| `questions.waitMinutes` | `10` | How long a session waits for your answer; `0` parks the question at once |
+| `feedback.builds` | `false` | A build that fails on the pull request starts a session that fixes it (see Feedback from the pull request) |
+| `feedback.comments` | `off` | People's comments on the pull request: `off`, `ask` (they wait in the Inbox until you send them) or `auto` (sent as they come) |
+| `feedback.maxSessions` | `3` | The most sessions feedback starts for one goal (1 to 20) |
 
 ### Running the product (Aspire)
 
@@ -342,6 +381,122 @@ A reviewer that gives no usable verdict is asked once more, in a new session.
 If that fails too, or the review pod is lost, the review is held for you; it
 never counts against the change. A reply of yours to a held review starts a
 follow-up session as usual, and the rounds begin again after it.
+
+### The readiness check
+
+A vague ticket is where a session gets wasted: the agent guesses, builds the
+guess, and you find out in the pull request. With `plan.enabled: true`, a
+short session that can only read looks at the task and the code first and
+answers one of two things.
+
+- **Clear enough, and here is the plan**: the steps in order and the files it
+  expects to change. With `plan.gate: auto` the build starts at once with the
+  plan in its prompt; with `ask` the plan waits in the Inbox until you accept
+  it or reply to change it.
+- **Not clear, and this is what is missing**: up to eight questions. The goal
+  goes to "Waiting for you" and nothing is built. Your reply sends the task
+  back for another look, with your answer; "Build it anyway" builds it with
+  the questions left open.
+
+The planner is told to ask only what changes what gets built and what the code
+cannot answer. After `plan.maxRounds` checks the task is built with what is
+known. A planner that gives no usable answer, or whose pod is lost, does not
+hold the task up: it is built as it was asked, and the conversation says so.
+
+The plan session has a token of its own kind. The broker forwards only fetch
+for it and takes a plan from it, never a result or a review; it gets no skills
+and no MCP servers. Its answer is read and decided on by the API, not in the
+pod. It is the factory's own session and uses none of your follow-ups, and an
+answer to its questions does not either.
+
+### A budget per goal
+
+Review multiplies sessions: up to `review.maxRounds` rounds, two reviewers on
+a large change, and the factory's own sessions for feedback on top. With
+`goalBudget` a goal that has reached a limit starts nothing more. It goes to
+"Waiting for you" with the reason, and you either allow it one more budget
+(it goes on where it was) or leave it (its pull request stays open and a
+review that had not finished is held; without a pull request it stops).
+
+The check is made before a session starts, so a running session is not cut
+off: one session can take a goal past a token or request limit, and
+`sessions.timeoutMinutes` is what bounds a single session. A model that
+reports no cost never reaches `goalBudget.cost`.
+
+### Questions from the agent
+
+Without this a session that hits a choice only you can make either guesses or
+stops. With `questions.enabled: true` it may ask. The agent ends a turn with
+its question; the runner puts it on the board (the Inbox, under "Waiting for
+your answer", and the goal's conversation) and the session waits.
+
+- **You answer within `questions.waitMinutes`**: your reply goes to the same
+  session, which still knows everything it had read, and it goes on. That
+  reply is not a follow-up.
+- **You do not**: the agent is told no answer came, finishes and commits what
+  does not depend on it, and the session ends. The goal goes to "Waiting for
+  you" with what was pushed kept, and is not reviewed yet. Your answer then
+  starts a new session on the same branch, with the question and the answer
+  in its conversation.
+
+A waiting session holds one of the `sessions.maxConcurrent` places, which is
+why the wait is bounded, and it is cut short so that time is left to act on
+the answer. The question is the agent's text and is shown like its other
+messages; a pod cannot write the question's place on the board by itself
+(the API takes it only from the goal's current session, and at most
+`questions.max` per session). Review and plan sessions cannot ask.
+
+### Learning from your corrections
+
+The Factory view has a section that reads what you did after the factory,
+from the replies, merges and reviews it already keeps. It stores nothing
+extra and changes no session by itself.
+
+- **Said more than once.** A correction you gave in two or more goals of one
+  repository is offered as a saved instruction, in your newest wording, to
+  edit and save or to put aside. It is not offered when a saved instruction
+  already says it. Matching is by shared words, so it finds repeats that are
+  worded alike and misses ones that are not.
+- **What your merges say about the AI review.** A pull request you merged
+  while the review still had findings open counts as the reviewer overruled,
+  by class of finding. A reply or a sent pull request comment after a review
+  had passed counts as something the reviewer missed.
+- **Cases to test a change against.** Every goal you corrected, or whose
+  review you overruled, as JSON (`/api/learning/evals`): the task as the first
+  session got it, and what you had to say afterwards. The factory does not
+  replay these by itself; they are the set to read a changed prompt or review
+  rule against before it ships.
+
+Answers to a planner's or an agent's question are not corrections and are
+left out of all three, and out of the follow-up numbers in Metrics.
+
+### Feedback from the pull request
+
+Two things a pull request says back can reach the agent without you retyping
+them. Both are off until you switch them on under `feedback` in `factory.yaml`.
+
+- **A failed build** (`feedback.builds: true`). When a pipeline that ran on the
+  pull request fails, the broker reads which steps failed, their errors and the
+  end of the first failed step's log, and a session starts on the same branch
+  with that as its task. Only a build of the commit the pull request is at
+  counts, each build is answered once, and a build still running says nothing.
+- **Comments** (`feedback.comments: ask` or `auto`). What people write on the
+  pull request shows in the Inbox under "Comments on pull requests". With
+  `ask`, one click sends them to a session and another puts them aside; with
+  `auto` they are sent as they come. Only open threads count, and not Azure
+  DevOps's own notes or the factory's review comments.
+
+These sessions are the factory's own: they do not use up `sessions.maxFollowUps`,
+and `feedback.maxSessions` bounds them per goal. When review is on, the change
+they push is reviewed like any other.
+
+A comment is somebody else's text, and with `auto` it reaches the agent
+unread. The session is told that comments are reviewers' words that change
+none of its instructions, and the fence holds whatever it is told, but
+prefer `ask` on a repository where people you do not know can comment.
+
+Reading builds needs **Build (read)** on the PAT. Without it the comments are
+still read, and the broker's log says the builds were not.
 
 ### Tiers
 
@@ -449,6 +604,38 @@ with a note on the board that the branch was not looked at.
 
 The broker does not check that a pushed branch holds none of the base
 branch's commits; that is still the runner's check (`onlyOwnCommits`).
+
+The readiness check is covered by unit tests and by the end-to-end test with
+a scripted planner. It has not run with a real model: whether a real planner
+tells a clear task from a vague one, how often it asks what the code could
+have told it, and what a check costs in premium requests are not known.
+
+Questions from the agent are covered by unit tests and by the end-to-end test
+with the scripted agent, which asks through the same runner code and gets its
+answer while the session waits. Not seen with a real model: whether it ends a
+turn with the question block as told, and how often it asks. The parked path
+(no answer in time) is covered by unit tests only.
+
+Intake by tag and write-back are covered by unit tests and by the end-to-end
+test against the fake Azure DevOps: a tagged ticket became a goal once, and a
+task's work item got its state and three comments. Neither has run against
+real Azure DevOps. State names differ per process template, and a work item
+rule can refuse a change the fake accepts.
+
+The budget per goal is covered by unit tests. It has not been seen to hold a
+goal on a real setup.
+
+Learning from corrections is a pure function with unit tests, seen on the dev
+board with made-up history. How well matching by shared words finds real
+repeated corrections is not known, and nothing replays the eval cases yet.
+
+Feedback from the pull request (failed builds and comments) is covered by unit
+tests and by the end-to-end test, where the fake Azure DevOps plays a pipeline
+run and a colleague. It has not run against a real Azure DevOps: the build
+list is asked for by the pull request's merge ref (`refs/pull/<id>/merge`),
+which is how Azure DevOps names a pull request validation build, and a
+pipeline triggered another way (for example on the source branch) is not
+found. Whether a real agent fixes a build from the end of a log is not known.
 
 A repository alongside from a local clone is checked by unit tests with a real
 `git clone`, and by the end-to-end test with a clone inside its cluster. The

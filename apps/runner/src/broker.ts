@@ -1,4 +1,4 @@
-import type { Assignment, NewSessionEvent, ReviewReport, SessionResult } from "@cf/shared";
+import type { Assignment, NewSessionEvent, PlanReport, ReviewReport, SessionResult } from "@cf/shared";
 
 /** The runner's side of the broker's session endpoints. */
 export class Broker {
@@ -35,6 +35,21 @@ export class Broker {
 
   result(result: SessionResult): Promise<{ prUrl?: string }> {
     return this.call("POST", "/session/result", result);
+  }
+
+  /** Parks a question for a person on the board. */
+  ask(text: string): Promise<unknown> {
+    return this.call("POST", "/session/question", { text });
+  }
+
+  /** The person's answer, once there is one. */
+  async answer(): Promise<string | undefined> {
+    return (await this.call<{ answer?: string }>("GET", "/session/question")).answer;
+  }
+
+  /** A plan session's report: the planner's answer as it gave it. The factory reads and decides. */
+  plan(report: PlanReport): Promise<{ state?: string }> {
+    return this.call("POST", "/session/plan", report);
   }
 
   /** A review session's report. The answer says what the factory decided from it. */

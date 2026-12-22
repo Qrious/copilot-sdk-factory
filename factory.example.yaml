@@ -4,6 +4,22 @@ azureDevOps:
   tickets:                      # the board's Plan column lists these, from every project in the organization
     project: Tickets            # where new PBIs go (used later in Phase 2); optional
     timeZone: UTC               # whose "today" decides the current sprint, e.g. Europe/London
+    # Tickets of yours with this tag become goals by themselves, at each
+    # fetch of the list. The repository comes from the tag ("factory:orders-api"),
+    # else from `repo` here, else it is the only one. Each work item is taken
+    # in once. Left out: you start every goal.
+    # intake:
+    #   tag: factory
+    #   repo: orders-api
+    #   tier: routine
+    # The work item follows its goal: a state per moment (leave one out to keep
+    # the state as it is) and a comment in its history. Needs a PAT that may
+    # write work items. Left out: the factory writes nothing on work items.
+    # writeBack:
+    #   started: In Progress
+    #   prOpen: In Review
+    #   merged: Done
+    #   comment: true
     startTasks: false           # true: a single task (not only a PBI or Bug) can be started as a goal
     # The WHERE clause of a WIQL query. @Me is the owner of the PAT. This is the default:
     # query: "[System.AssignedTo] = @Me AND [System.State] NOT IN ('Done', 'Closed', 'Removed', 'Resolved')"
@@ -54,6 +70,42 @@ sessions:
   # branchName: feature/<pbi-id>-<work-slug>   # how a goal's branch is named; also set on the board (Factory). Placeholders: <goal-id> <work-slug> <pbi-id> <work-item-id> <type>
   commitName: Copilot Factory   # who the session's commits are from
   commitEmail: copilot-factory@your-org.example
+
+# The readiness check before building: a short session that only reads looks
+# at the task and the code, and answers with a plan or with what is missing.
+# A task that is not clear waits in the Inbox for your answer instead of
+# being built on a guess. Off when left out.
+plan:
+  enabled: true                 # a repository can say otherwise with plan: true or false
+  gate: auto                    # auto: a clear plan is built at once. ask: it waits until you accept it
+  maxRounds: 2                  # checks per task before it is built as it stands
+  minutes: 10                   # the longest one check may take
+  # model: gpt-5-mini           # the planner's model; left out, the task's own
+
+# The most one goal may use over all its sessions, reviews and the factory's
+# own sessions included. Checked before each session starts; a goal at a limit
+# is held in the Inbox until you allow it more or leave it. A limit left out
+# is not checked.
+goalBudget:
+  sessions: 12                  # sessions per goal
+  # tokens: 3000000             # tokens per goal, input and output together
+  # cost: 30                    # premium requests per goal, where the model reports them
+
+# Questions the agent may park for you in the middle of its work, instead of
+# guessing. The session waits a while for your answer and goes on with it;
+# when none comes it finishes what is certain and the goal waits for you.
+# Off when left out.
+questions:
+  enabled: true
+  max: 2                        # how many a session may ask
+  waitMinutes: 10               # how long a session waits for an answer (0: park the question at once)
+
+# What a pull request says back, brought to the agent without you carrying it
+# over. Both are off when left out.
+feedback:
+  builds: true                  # a build that fails on the pull request starts a session that is told which step failed and the end of its log
+  comments: ask                 # people's comments on the pull request: off, ask (they wait in the Inbox until you send them) or auto (sent as they come)
+  maxSessions: 3                # the most sessions feedback starts for one goal; after that it waits for you
 
 # The review of each change by a separate session that can only read, before
 # the pull request waits for you. Findings go back to the author's session.

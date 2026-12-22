@@ -4,7 +4,7 @@ import {
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
 } from "@microsoft/copilot-sdk";
 import type { MCPServerConfig } from "@microsoft/copilot-sdk";
-import type { Assignment } from "@cf/shared";
+import { askingRule, type Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
@@ -114,6 +114,17 @@ export function prompt(assignment: Assignment): string {
     "",
     assignment.description,
   ];
+  if (assignment.planned) {
+    lines.push(
+      "", "# The plan", "",
+      "Before this session, a planner that could only read looked at the task and this code and came to the plan below. Follow it where it holds; where the code turns out different from what it assumed, do what the task needs and say in your summary where you left the plan and why.", "",
+      quote(assignment.planned.text),
+    );
+    if (assignment.planned.history.length > 0) {
+      lines.push("", "On the way to it, this was asked and answered:");
+      for (const turn of assignment.planned.history) lines.push("", turn.role === "person" ? "The person wrote:" : "The planner said:", "", quote(turn.text));
+    }
+  }
   if (assignment.followUp) {
     lines.push("", "# Earlier on this task", "");
     lines.push(assignment.followUp.branchExists
@@ -171,6 +182,7 @@ export function prompt(assignment: Assignment): string {
     "- If a command is refused, read the reason and take another route. Do not try to get around a refusal.",
     "- End with a short summary: what you changed, how you checked it, and anything left open. If the person asked a question, answer it there.",
   );
+  if (assignment.questions) lines.push("", ...askingRule(assignment.questions.max, assignment.questions.waitMinutes));
   if (assignment.reviewRule) {
     lines.push(
       "", "# How your change is reviewed", "",
@@ -192,6 +204,8 @@ export interface ReviewerRun {
   /** The folder with the task, the diff and the author's summary, next to the workspace. */
   packet: string;
   minutes: number;
+  /** What the session is called when something is refused; a review session unless said otherwise. */
+  role?: string;
 }
 
 export interface SessionOutcome {
@@ -214,13 +228,15 @@ function catalogOptions(assignment: Assignment, broker: Broker): { skills?: { di
 const EXTRA_TURN_MINUTES = 15;
 
 /**
- * `next` is asked each time the agent has finished a turn: it returns what to
- * ask next in the same session, with everything the agent knows still there,
- * or nothing when the session is over.
+ * `next` is asked each time the agent has finished a turn, with what the
+ * agent said last: it returns what to ask next in the same session, with
+ * everything the agent knows still there, or nothing when the session is over.
  */
-export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: () => Promise<string | undefined>, reviewer?: ReviewerRun): Promise<SessionOutcome> {
+export type NextTurn = string | { text: string; minutes?: number; replaces?: boolean };
+
+export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: (said: string) => Promise<NextTurn | undefined>, reviewer?: ReviewerRun): Promise<SessionOutcome> {
   const policy: Policy = reviewer
-    ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true }
+    ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true, ...(reviewer.role ? { role: reviewer.role } : {}) }
     : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
@@ -262,14 +278,17 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
     };
     const ended = await turn(reviewer?.prompt ?? prompt(assignment), reviewer?.minutes ?? assignment.timeoutMinutes);
     // The task's own summary is the goal's; what a later turn says is added under it.
-    const summary = lastMessage;
+    let summary = lastMessage;
     const notes: string[] = [];
-    let more = ended === "idle" ? await next?.() : undefined;
+    let more = ended === "idle" ? await next?.(lastMessage) : undefined;
     while (more !== undefined) {
+      const asked = typeof more === "string" ? { text: more } : more;
       lastMessage = "";
-      const again = await turn(more, Math.min(EXTRA_TURN_MINUTES, assignment.timeoutMinutes));
-      if (lastMessage) notes.push(lastMessage);
-      more = again === "idle" ? await next?.() : undefined;
+      const again = await turn(asked.text, asked.minutes ?? Math.min(EXTRA_TURN_MINUTES, assignment.timeoutMinutes));
+      // After a question, what the agent says at the end is the summary; the question was not one.
+      if (asked.replaces) summary = lastMessage || summary;
+      else if (lastMessage) notes.push(lastMessage);
+      more = again === "idle" ? await next?.(lastMessage) : undefined;
     }
     await session.disconnect().catch(() => {});
     return { summary: [summary, ...notes].filter(Boolean).join("\n\n"), timedOut: ended === "timeout", error };

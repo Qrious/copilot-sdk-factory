@@ -1,5 +1,6 @@
 import type { Metrics } from "@cf/shared/metrics";
 import type { McpServerView, Skill } from "@cf/shared/types";
+import type { Learning } from "@cf/shared/learning";
 import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList, Tier } from "@cf/shared/types";
 
 export interface FactoryInfo {
@@ -62,6 +63,20 @@ export function subscribe(onChange: (change: Change) => void, onState: (live: bo
 export const getTickets = () => call<TicketList>("/api/tickets");
 export const refreshTickets = () => post<TicketList>("/api/tickets/refresh");
 export const getTicket = async (id: number) => (await call<{ ticket: TicketDetail }>(`/api/tickets/${id}`)).ticket;
+
+/** What the factory can learn from your corrections. */
+export const getLearning = () => call<Learning>("/api/learning");
+export const dismissSuggestion = (key: string) => post<{ ok: true }>("/api/learning/dismiss", { key });
+export const saveInstruction = (repoId: string, text: string) => post<{ instruction: SavedInstruction }>("/api/instructions", { repoId, text });
+
+/** A goal that reached its budget: allow it one more, or leave it as it is. */
+export const decideBudget = async (id: string, allow: boolean) => (await post<{ goal: Goal }>(`/api/goals/${id}/budget`, { allow })).goal;
+
+/** Build a waiting plan as it stands. */
+export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
+
+/** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
+export const sendFeedback = async (id: string, dismiss = false) => (await post<{ goal: Goal }>(`/api/goals/${id}/feedback`, dismiss ? { dismiss: true } : {})).goal;
 
 /** A reply to a goal whose session has ended; it starts a follow-up session. */
 export const replyToGoal = async (id: string, text: string, saveAsInstruction?: string, model?: string) =>

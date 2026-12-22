@@ -1,8 +1,11 @@
 import { mkdirSync } from "node:fs";
-import { parseAnswers, requireEnv, type Assignment, type ReviewReport, type SessionResult } from "@cf/shared";
+import { parseAnswers, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
+import { runPlan, type Planner } from "./plan.ts";
+import { questions } from "./question.ts";
+import type { NextTurn } from "./session.ts";
 import { Broker } from "./broker.ts";
 import { runReview, type Reviewer } from "./review.ts";
-import { runScripted, scriptedReviewer } from "./scripted.ts";
+import { runScripted, scriptedPlanner, scriptedReviewer } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
 import { dockerState, setUpApp, stopApp } from "./app.ts";
 import { REPLAY_STOPS, cloneAlongside, commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt, type Replay } from "./workspace.ts";
@@ -37,6 +40,35 @@ async function review(assignment: Assignment): Promise<ReviewReport> {
   return runReview(assignment, broker, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth, reviewer);
 }
 
+/** A plan session: it reads the repository and reports whether the task is clear, and how it would be built. It changes nothing. */
+async function plan(assignment: Assignment): Promise<PlanReport> {
+  broker.event("runner.start", `Plan session for "${assignment.title}" in ${assignment.repoId}, check ${assignment.plan!.round}`);
+  mkdirSync(workRoot, { recursive: true });
+  const workspace = `${workRoot}/${assignment.path}`;
+  const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
+  await prepare(assignment, `${brokerUrl}${assignment.gitPath}`, workRoot, workspace, auth);
+  broker.event("runner.clone", `Cloned ${assignment.repoId} to read it`);
+  for (const repo of await cloneAlongside(assignment, brokerUrl, workRoot, auth)) {
+    broker.event(repo.error ? "runner.error" : "runner.clone", repo.error ? `Could not clone ${repo.name} alongside: ${repo.error}` : `Cloned ${repo.name} alongside, read only, into ${repo.path}`);
+  }
+  if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
+  trustFactoryAuthority();
+  let planner: Planner;
+  if (process.env.FACTORY_AGENT === "scripted") {
+    planner = scriptedPlanner(assignment, workspace, broker);
+  } else {
+    const { runCopilot } = await import("./session.ts");
+    const copilotToken = await broker.copilotToken();
+    planner = async (prompt, minutes) => {
+      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, undefined, { prompt, packet: `${workRoot}/plan`, minutes, role: "a plan session" });
+      if (outcome.timedOut) throw new Error(`the planner did not finish in ${minutes} minutes`);
+      if (!outcome.summary && outcome.error) throw new Error(outcome.error);
+      return outcome.summary;
+    };
+  }
+  return runPlan(assignment, workRoot, planner);
+}
+
 async function run(assignment: Assignment): Promise<SessionResult> {
   broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
 
@@ -67,7 +99,11 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   // takes every step of the move itself and checks the result in deliver().
   let moving: Replay | undefined;
   let stops = 0;
-  const afterTurn = async (): Promise<string | undefined> => {
+  // A turn that ends with a question for the person: the session waits for the answer, within its time.
+  const question = questions(assignment, broker);
+  const afterTurn = async (said: string): Promise<NextTurn | undefined> => {
+    const answered = moving ? undefined : await question(said);
+    if (answered) return answered;
     if (!assignment.baseBranch) return undefined;
     if (!moving) {
       if (await commitLeftovers(workspace, assignment.title)) broker.event("runner.commit", "Committed changes the session left uncommitted");
@@ -115,9 +151,18 @@ const scrub = (error: unknown) => (error instanceof Error ? error.message : Stri
 
 let result: SessionResult | undefined;
 let report: ReviewReport | undefined;
+let planned: PlanReport | undefined;
 try {
   const assignment = await broker.assignment();
-  if (assignment.review) {
+  if (assignment.plan) {
+    try {
+      planned = await plan(assignment);
+    } catch (error) {
+      // No plan is not a reason to stop the task: the factory builds it as it was asked.
+      planned = { problem: `the plan session failed: ${scrub(error).slice(0, 400)}` };
+      broker.event("runner.error", planned.problem!);
+    }
+  } else if (assignment.review) {
     try {
       report = await review(assignment);
     } catch (error) {
@@ -134,6 +179,11 @@ try {
 }
 await broker.flush();
 try {
+  if (planned) {
+    const reply = await broker.plan(planned);
+    console.log(`Reported a plan: ${reply.state ?? "unknown"}`);
+    process.exit(0);
+  }
   if (report) {
     const reply = await broker.review(report);
     console.log(`Reported a review: ${reply.state ?? "unknown"}${reply.reason ? ` (${reply.reason})` : ""}`);

@@ -18,6 +18,8 @@ export interface SessionClaims {
   exp: number;
   /** A review session: it may fetch its repository but not push, and it reports a review, not a result. */
   review?: boolean;
+  /** A plan session: it may fetch but not push, and it reports a plan, not a result. */
+  plan?: boolean;
 }
 
 function sign(payload: string, key: string): string {

@@ -43,6 +43,27 @@ export class BrokerTickets implements TicketSource {
   }
 }
 
+/** Writes on a work item through the broker. */
+export class BrokerWorkItems {
+  private url: string;
+  private internalKey: string;
+
+  constructor(url: string, internalKey: string) {
+    this.url = url.replace(/\/+$/, "");
+    this.internalKey = internalKey;
+  }
+
+  async update(id: number, change: { state?: string; comment?: string }): Promise<void> {
+    const response = await fetch(`${this.url}/internal/work-items/${id}`, {
+      method: "POST", headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" }, body: JSON.stringify(change), signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error ?? `the broker answered ${response.status}`);
+    }
+  }
+}
+
 /**
  * The board's list of tickets: fetched now and then, kept in memory, and
  * served from there. A failed fetch keeps the previous list and says why.

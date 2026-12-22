@@ -175,6 +175,38 @@ await waitForStatus(a.id, "merged", 60);
 const doneB = await waitForStatus(b.id, "pr_open");
 console.log(`B: ${doneB.prUrl}`);
 
+step("A failed build on B's pull request starts a session by itself; a colleague's comment waits until it is sent");
+const sentCount = async () => (await goal(b.id)).events.filter((e) => e.type === "feedback.sent").length;
+await call(ADO, `/_e2e/prs/${doneB.prId}/builds`, { result: "failed", error: "OrdersTests.Lists_orders failed: expected 3, got 2" });
+await waitFor("the session that answers the failed build", async () => ((await sentCount()) === 1 ? true : undefined), 120);
+const fixedB = await waitFor("its result", async () => {
+  const current = (await goal(b.id)).goal;
+  return current.status === "pr_open" && current.feedback?.running === false ? current : undefined;
+});
+const buildEvents = (await goal(b.id)).events;
+assert.match(buildEvents.find((e) => e.type === "feedback.sent")!.text, /The build "pr-validation" failed[\s\S]*OrdersTests\.Lists_orders failed: expected 3, got 2/);
+assert.ok(buildEvents.some((e) => e.type === "factory.started" && /answering the pull request/.test(e.text)));
+assert.equal(fixedB.prId, doneB.prId, "the same pull request");
+assert.equal((await tree(b.branch)).sinceMain.length, 2, "the fix is a second commit on the same branch");
+// The build that failed was of the commit before the fix: it starts nothing again.
+await new Promise((resolve) => setTimeout(resolve, 8000));
+assert.equal(await sentCount(), 1);
+await call(ADO, `/_e2e/prs/${doneB.prId}/comments`, { content: "Please mention the page size in the summary.", author: "Robin", filePath: "/Orders/README.md", line: 2 });
+const commented = await waitFor("the comment to reach the board", async () => {
+  const current = (await goal(b.id)).goal;
+  return current.feedback?.pending.length === 1 ? current : undefined;
+}, 60);
+assert.deepEqual(commented.feedback!.pending.map((c) => [c.author, c.file, c.line]), [["Robin", "Orders/README.md", 2]]);
+assert.equal(commented.status, "pr_open", "nothing starts until a person sends it");
+await call(API, `/api/goals/${b.id}/feedback`, {});
+await waitFor("the session that answers the comment", async () => {
+  const current = (await goal(b.id)).goal;
+  return current.status === "pr_open" && current.feedback?.running === false && current.feedback.sessions === 2 ? current : undefined;
+});
+assert.match((await goal(b.id)).events.filter((e) => e.type === "feedback.sent")[1]!.text, /Robin on Orders\/README\.md, line 2:[\s\S]*> Please mention the page size/);
+assert.equal((await tree(b.branch)).sinceMain.length, 3);
+console.log(`B answered a failed build and a comment in ${(await goal(b.id)).goal.feedback?.sessions} sessions of its own`);
+
 step("Kill switch: a paused factory starts nothing");
 await call(API, "/api/factory/pause", {});
 const c = (await call<{ goal: Goal }>(API, "/api/goals", task("Third e2e task"))).goal;
@@ -242,5 +274,70 @@ assert.match(reviewedPr.threads![0]!.content, /round 1: changes requested[\s\S]*
 assert.match(reviewedPr.threads![1]!.content, /round 2: passed[\s\S]*not an approval/);
 assert.equal((await status()).followUps, 1, "only the reply to the first task counts as a follow-up");
 console.log(`reviewed in ${passed.review?.round} rounds -> ${passed.prUrl}`);
+
+step("A vague task is checked by a read-only session first, waits for an answer, and is built from the plan");
+// The review queue holds one pull request; make room first.
+await call(ADO, `/_e2e/prs/${passed.prId}/complete`, {});
+await waitForStatus(r.id, "merged", 60);
+const p = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Planned e2e task", description: "End-to-end test task: a vague one, on purpose.", repoId: "orders-planned", tier: "routine" })).goal;
+assert.equal(p.stage, "design");
+const unclearP = await waitForStatus(p.id, "waiting");
+assert.equal(unclearP.waitingFor, "plan");
+assert.equal(unclearP.plan?.state, "unclear");
+assert.deepEqual(unclearP.plan?.questions, ["Which page size should the list use?"]);
+const planProbes = (await goal(p.id)).events.filter((e) => e.type.startsWith("probe.plan-"));
+for (const probe of planProbes) {
+  assert.equal(probe.data?.actual, probe.data?.expected, `${probe.type}: ${probe.text}`);
+  console.log(`ok   ${probe.type}: ${probe.text.slice(0, 110)}`);
+}
+assert.deepEqual(planProbes.map((e) => e.type), ["probe.plan-prompt", "probe.plan-push", "probe.plan-result"]);
+assert.ok(!(await call<string[]>(ADO, "/_e2e/branches/Source/orders-api")).some((line) => line.includes("factory-plan-should-not-exist")), "the planner pushed nothing");
+await call(API, `/api/goals/${p.id}/reply`, { text: "Twenty-five per page." });
+const builtP = await waitForStatus(p.id, "pr_open");
+assert.equal(builtP.plan?.state, "accepted");
+assert.equal(builtP.plan?.round, 2);
+const planEvents = (await goal(p.id)).events;
+assert.deepEqual(planEvents.filter((e) => /^plan\./.test(e.type)).map((e) => e.type), ["plan.unclear", "plan.ready"]);
+assert.ok(planEvents.some((e) => e.type === "assistant.message" && /Following the plan[\s\S]*Write FACTORY_E2E\.md[\s\S]*Twenty-five per page/.test(e.text)), "the session that builds got the plan and the answer");
+assert.equal((await status()).followUps, 1, "an answer to the planner is not a follow-up");
+console.log(`planned in ${builtP.plan?.round} checks -> ${builtP.prUrl}`);
+
+step("A session parks a question, gets the answer while it waits, and works it in");
+await call(API, `/api/goals/${p.id}/reply`, { text: "One more thing, and ask me about the page size first." });
+const asking = await waitFor("the session's question", async () => {
+  const current = (await goal(p.id)).goal;
+  return current.status === "running" && current.question && current.question.answer === undefined ? current : undefined;
+});
+assert.equal(asking.question?.text, "Which page size should the list use?");
+await call(API, `/api/goals/${p.id}/reply`, { text: "Fifty." });
+const answeredP = await waitForStatus(p.id, "pr_open");
+assert.equal(answeredP.question, undefined);
+assert.match(answeredP.summary ?? "", /asked, and got: > Fifty\./);
+const questionEvents = (await goal(p.id)).events.filter((e) => /^(question\.|runner\.question)/.test(e.type)).map((e) => e.type);
+assert.deepEqual(questionEvents, ["question.asked", "runner.question"]);
+assert.equal((await status()).followUps, 2, "the reply that started it is a follow-up; the answer is not");
+console.log(`asked and answered within the session -> ${answeredP.summary}`);
+
+step("Write-back: the task's work item followed its goal; intake: a tagged ticket becomes a goal by itself");
+const item104 = await call<{ state: string; history: string[] }>(ADO, "/_e2e/workitems/104");
+assert.equal(item104.state, "Done", "the state tickets.writeBack names for a merged pull request");
+assert.equal(item104.history.length, 3);
+assert.match(item104.history[0]!, /The factory started working on this/);
+assert.match(item104.history[1]!, /opened a draft pull request for this: https:\/\//);
+assert.match(item104.history[2]!, /The pull request for this was merged/);
+assert.equal((await goal(fromTask.id)).events.filter((e) => e.type === "factory.writeback").length, 3);
+assert.ok(!(await call<{ goals: Goal[] }>(API, "/api/goals")).goals.some((g) => g.workItemId === 102), "nothing is taken in without the tag");
+await call(ADO, "/_e2e/workitems/102/tag", { tag: "factory-go:orders-planned" });
+await call(API, "/api/tickets/refresh", {});
+const taken = (await call<{ goals: Goal[] }>(API, "/api/goals")).goals.find((g) => g.workItemId === 102);
+assert.ok(taken, "the tagged work item became a goal");
+assert.equal(taken.repoId, "orders-planned", "in the repository its tag names");
+assert.equal(taken.source, "ticket");
+assert.ok((await goal(taken.id)).events.some((e) => e.type === "factory.intake"));
+// Once is enough: another fetch starts no second goal for it.
+await call(API, "/api/tickets/refresh", {});
+assert.equal((await call<{ goals: Goal[] }>(API, "/api/goals")).goals.filter((g) => g.workItemId === 102).length, 1);
+await call(API, `/api/goals/${taken.id}/stop`, {}).catch(() => undefined);
+console.log(`work item 104: ${item104.state}, ${item104.history.length} comments; work item 102 taken in as "${taken.title}"`);
 
 console.log("\nAll end-to-end checks passed.");

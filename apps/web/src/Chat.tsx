@@ -1,6 +1,6 @@
 import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { FactoryInfo } from "./api.ts";
+import { acceptPlan, type FactoryInfo } from "./api.ts";
 import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -16,13 +16,13 @@ import { toolOutputs, type ToolOutput } from "./output.ts";
  */
 
 type Item =
-  | { kind: "person"; key: string; text: string; at: string; task?: boolean }
+  | { kind: "person"; key: string; text: string; at: string; task?: boolean; from?: string }
   | { kind: "agent"; key: string; text: string; at: string }
   | { kind: "activity"; key: string; events: SessionEvent[] }
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held)$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -37,6 +37,10 @@ export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
     if (event.type === "person.message") {
       flush();
       items.push({ kind: "person", key: `p${event.seq}`, text: event.text, at: event.at });
+    } else if (event.type === "feedback.sent") {
+      // What the factory brought over from the pull request stands where a reply would.
+      flush();
+      items.push({ kind: "person", key: `f${event.seq}`, text: event.text, at: event.at, from: "From the pull request" });
     } else if (event.type === "assistant.message") {
       flush();
       items.push({ kind: "agent", key: `m${event.seq}`, text: event.text, at: event.at });
@@ -67,6 +71,13 @@ const OUTCOME_TITLE: Record<string, string> = {
   "factory.stopped": "Stopped",
   "factory.merged": "Pull request merged",
   "factory.abandoned": "Pull request abandoned",
+  "budget.held": "Budget used up",
+  "question.asked": "The agent asks you",
+  "question.parked": "A question waits for you",
+  "plan.ready": "The task is clear: the plan",
+  "plan.unclear": "The task is not clear yet",
+  "plan.accepted": "Plan accepted",
+  "plan.skipped": "No plan",
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",
   "review.changes_requested": "AI review asks for changes",
@@ -168,7 +179,7 @@ export interface ChatProps {
   onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown>;
 }
 
-const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
+const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped", "waiting"];
 
 export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps) {
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
@@ -176,7 +187,10 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   const working = goal.status === "running" || goal.status === "queued";
   const used = followUpsUsed(goal);
   const atLimit = used >= maxFollowUps;
-  const canReply = REPLYABLE.includes(goal.status) && !atLimit;
+  // An answer to something the factory asked is not a follow-up, so the limit does not apply to it.
+  // The session is still there and waits for an answer to its question.
+  const asking = goal.status === "running" && goal.question !== undefined && goal.question.answer === undefined;
+  const canReply = asking || (REPLYABLE.includes(goal.status) && goal.waitingFor !== "budget" && (!atLimit || goal.status === "waiting"));
   const [draft, setDraft] = useState("");
   const [save, setSave] = useState(false);
   const [instruction, setInstruction] = useState("");
@@ -232,6 +246,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                 <div key={item.key} className="msg person">
                   <div className="bubble">
                     {item.task && <span className="bubble-label">Task</span>}
+                    {item.from && <span className="bubble-label">{item.from}</span>}
                     <p className="pre">{item.text}</p>
                   </div>
                   <time>{time(item.at)}</time>
@@ -292,6 +307,17 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
         }}
       >
         {problem && <p className="banner" role="alert">{problem}</p>}
+        {asking && <p className="waiting-note"><span>The agent asked you something and its session is waiting. Answer within a few minutes and it goes on where it stopped; after that it finishes what is certain and your answer starts a new session.</span></p>}
+        {goal.status === "waiting" && goal.waitingFor === "budget" && <p className="waiting-note"><span>This goal has used its budget and starts nothing more. Allow it more, or leave it, in the Inbox.</span></p>}
+        {goal.status === "waiting" && goal.waitingFor === "question" && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
+        {goal.status === "waiting" && goal.waitingFor === "plan" && (
+          <p className="waiting-note">
+            <span>{goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : "The plan waits for you. Reply to change it, or build it."}</span>
+            <button type="button" className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={sending} onClick={() => { setSending(true); acceptPlan(goal.id).catch((e: Error) => setProblem(e.message)).finally(() => setSending(false)); }}>
+              {goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}
+            </button>
+          </p>
+        )}
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -305,7 +331,11 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
           disabled={!canReply || sending}
           aria-label="Reply"
           placeholder={
-            canReply
+            asking
+              ? "Answer the agent's question; the session is waiting for it"
+              : goal.status === "waiting"
+              ? "Your answer goes to the next session on this task"
+              : canReply
               ? "Reply to start a follow-up session on the same branch and pull request"
               : working
                 ? "You can reply once this session has finished"

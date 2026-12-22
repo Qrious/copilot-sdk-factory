@@ -39,6 +39,7 @@ test("review on the board: the factory's own sessions are not follow-ups, in the
   assert.deepEqual(sessionHeading("Review session pod started", 1), { heading: "Review session started", reply: false });
   assert.deepEqual(sessionHeading("Session pod started, answering the review", 1), { heading: "Session started, answering the review", reply: false });
   assert.deepEqual(sessionHeading("Session pod started", 1), { heading: "Follow-up session 1 started", reply: true });
+  assert.deepEqual(sessionHeading("Session pod started, answering the pull request", 1), { heading: "Session started, answering the pull request", reply: false });
 });
 
 test("review on the board: what the author answered goes under the finding", () => {

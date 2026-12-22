@@ -153,9 +153,11 @@ interface PullRequest {
   isDraft: boolean;
   status: "active" | "completed" | "abandoned";
   /** Comment threads, as the broker posts a review's outcome. */
-  threads?: Array<{ status: string; content: string }>;
+  threads?: Array<{ status: string; content: string; author?: string; filePath?: string; line?: number }>;
 }
 const pullRequests: PullRequest[] = [];
+/** Pipeline runs on pull requests, newest first. */
+const builds: Array<{ id: number; project: string; pullRequestId: number; result: string; sourceSha: string; error: string }> = [];
 
 // Sprint dates around today, as Azure DevOps stores them (midnight UTC).
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10) + "T00:00:00Z";
@@ -182,6 +184,8 @@ const WORK_ITEMS: Record<number, Record<string, unknown>> = {
   103: { "System.Title": "Idea with no sprint yet", "System.WorkItemType": "Product Backlog Item", "System.State": "New", "System.TeamProject": "Tickets", "System.AreaPath": "Tickets", "System.IterationPath": "Tickets", "System.AssignedTo": { displayName: "E2E User" }, "System.ChangedDate": day(-2) },
 };
 let lastWiql = "";
+/** Comments added to work items' history. */
+const history: Record<number, string[]> = {};
 
 const gitDir = (project: string, repository: string) => `${ROOT}/${project}/${repository}.git`;
 const run = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
@@ -298,6 +302,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (parts[1] === "mcp-calls" && req.method === "GET") return json(res, 200, mcpCalls);
     if (parts[1] === "prs" && req.method === "GET") return json(res, 200, pullRequests);
+    // A work item as it stands now, with the comments write-back added; and a way to tag one.
+    if (parts[1] === "workitems" && WORK_ITEMS[Number(parts[2])]) {
+      const item = WORK_ITEMS[Number(parts[2])]!;
+      if (parts[3] === "tag" && req.method === "POST") {
+        const body = JSON.parse(await readBody(req)) as { tag?: string };
+        item["System.Tags"] = [item["System.Tags"], body.tag].filter(Boolean).join("; ");
+      }
+      return json(res, 200, { state: item["System.State"], tags: item["System.Tags"] ?? "", history: history[Number(parts[2])] ?? [] });
+    }
     if (parts[1] === "wiql" && req.method === "GET") return json(res, 200, { query: lastWiql });
     // /_e2e/tree/<project>/<repo>/<branch...>: the branch's files, and its commits since main.
     if (parts[1] === "tree" && parts[2] && parts[3] && parts[4]) {
@@ -316,6 +329,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       });
     }
     const pr = pullRequests.find((p) => p.pullRequestId === Number(parts[2]));
+    // A colleague's comment on the pull request, and a pipeline run that failed on it.
+    if (parts[1] === "prs" && pr && parts[3] === "comments" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as { content?: string; author?: string; filePath?: string; line?: number };
+      (pr.threads ??= []).push({ status: "active", content: String(body.content ?? ""), author: body.author ?? "A colleague", ...(body.filePath ? { filePath: body.filePath, line: body.line } : {}) });
+      return json(res, 200, pr);
+    }
+    if (parts[1] === "prs" && pr && parts[3] === "builds" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as { result?: string; error?: string };
+      const sourceSha = run(gitDir(pr.project, pr.repository), ["rev-parse", pr.sourceRefName]).trim();
+      builds.unshift({ id: 100 + builds.length, project: pr.project, pullRequestId: pr.pullRequestId, result: body.result ?? "failed", sourceSha, error: body.error ?? "a test failed" });
+      return json(res, 200, builds[0]);
+    }
     if (parts[1] === "prs" && pr && parts[3] === "complete" && req.method === "POST") {
       pr.status = "completed";
       return json(res, 200, pr);
@@ -334,6 +359,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // /pkgs/<org>/<project>/_packaging/<feed>/nuget/v3/...
   if (parts[0] === "pkgs") return feed(req, res, parts.slice(1));
   if (parts[0] !== ORG) return json(res, 404, { message: "no such organization" });
+  // Write-back: a JSON patch on one work item.
+  if (parts[1] === "_apis" && parts[2] === "wit" && parts[3]?.toLowerCase() === "workitems" && parts[4] && req.method === "PATCH") {
+    const item = WORK_ITEMS[Number(parts[4])];
+    if (!item) return json(res, 404, { message: "TF401232: Work item does not exist" });
+    if (req.headers["content-type"] !== "application/json-patch+json") return json(res, 415, { message: "expected a JSON patch" });
+    for (const op of JSON.parse(await readBody(req)) as Array<{ path: string; value: string }>) {
+      if (op.path === "/fields/System.History") (history[Number(parts[4])] ??= []).push(op.value);
+      else if (op.path === "/fields/System.State" && !["New", "Approved", "Committed", "To Do", "In Progress", "Done"].includes(op.value)) return json(res, 400, { message: `TF401320: The state '${op.value}' is not valid` });
+      else item[op.path.replace("/fields/", "")] = op.value;
+    }
+    return json(res, 200, { id: Number(parts[4]) });
+  }
   // Organization-level work item calls: not tied to a project.
   if (parts[1] === "_apis" && parts[2] === "wit" && req.method === "POST") {
     const body = JSON.parse(await readBody(req)) as { query?: string; ids?: number[] };
@@ -381,6 +418,26 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return gitBackend(req, res, project, repository, gitRest.join("/"), url.search.slice(1));
   }
 
+  // /{org}/{project}/_apis/build/builds[?branchName=refs/pull/N/merge], /builds/{id}/timeline, /builds/{id}/logs/{log}
+  if (kind === "_apis" && rest[0] === "build" && rest[1] === "builds" && req.method === "GET") {
+    if (rest.length === 2) {
+      const prId = Number(/^refs\/pull\/(\d+)\/merge$/.exec(url.searchParams.get("branchName") ?? "")?.[1]);
+      return json(res, 200, { value: builds.filter((b) => b.project === project && b.pullRequestId === prId).map((b) => ({
+        id: b.id, status: "completed", result: b.result, definition: { id: 1, name: "pr-validation" }, triggerInfo: { "pr.sourceSha": b.sourceSha },
+      })) });
+    }
+    const build = builds.find((b) => b.id === Number(rest[2]) && b.project === project);
+    if (!build) return json(res, 404, { message: "no such build" });
+    if (rest[3] === "timeline") return json(res, 200, { records: [
+      { type: "Task", name: "Restore", result: "succeeded" },
+      { type: "Task", name: "Run tests", result: build.result, log: { id: 1 }, issues: [{ type: "error", message: build.error }] },
+    ] });
+    if (rest[3] === "logs") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      return void res.end(`Starting: Run tests\n${build.error}\n##[error]Process completed with exit code 1.\n`);
+    }
+  }
+
   // /{org}/{project}/_apis/git/repositories/{repo}/pullrequests[/{id}]
   if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "pullrequests") {
     const repository = rest[2]!;
@@ -401,6 +458,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const body = JSON.parse(await readBody(req)) as { status?: string; comments?: Array<{ content?: string }> };
       (pr.threads ??= []).push({ status: String(body.status), content: String(body.comments?.[0]?.content ?? "") });
       return json(res, 200, { id: pr.threads.length });
+    }
+    if (req.method === "GET" && rest.length === 6 && rest[5] === "threads") {
+      const pr = pullRequests.find((p) => p.pullRequestId === Number(rest[4]) && p.repository === repository);
+      if (!pr) return json(res, 404, { message: "no such pull request" });
+      return json(res, 200, { value: (pr.threads ?? []).map((thread, i) => ({
+        id: i + 1, status: thread.status,
+        threadContext: thread.filePath ? { filePath: thread.filePath, rightFileStart: { line: thread.line ?? 1, offset: 1 } } : null,
+        comments: [{ id: 1, content: thread.content, commentType: "text", author: { displayName: thread.author ?? "Copilot Factory" } }],
+      })) });
     }
     if (req.method === "GET" && rest.length === 5) {
       const pr = pullRequests.find((p) => p.pullRequestId === Number(rest[4]) && p.repository === repository);

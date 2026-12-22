@@ -152,6 +152,8 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
     for (const e of list) {
       const at = Date.parse(e.at);
       const counts = inPeriod(e.at);
+      // An answer to a question the factory or the agent asked is not a follow-up: nothing had gone wrong.
+      if (e.type === "person.message" && e.data?.answer === true) continue;
       if (e.type === "person.message") {
         goalFollowUps += 1;
         if (counts) followUps += 1;
@@ -246,7 +248,7 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
     }
     if (goal.status === "failed") repo.failed += 1;
 
-    const key = { merged: "merged", abandoned: "abandoned", failed: "failed", no_changes: "noChanges", stopped: "stopped", pr_open: "inReview", running: "active", queued: "active" } as const;
+    const key = { merged: "merged", abandoned: "abandoned", failed: "failed", no_changes: "noChanges", stopped: "stopped", pr_open: "inReview", running: "active", queued: "active", waiting: "active" } as const;
     outcomes[key[goal.status]] += 1;
   }
 

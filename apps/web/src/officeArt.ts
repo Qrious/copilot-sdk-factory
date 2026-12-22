@@ -17,7 +17,7 @@ const C = {
   ink: "#19192e", paper: "#fff1d6", accent: "#ff7a3d", warn: "#e8b84a", bad: "#e5584f", grey: "#8f98ab", wood: "#9a6a43", woodDark: "#7a5233",
 };
 /** The ring someone stands in says what they are, in the board's status colours. */
-const RING: Record<string, string> = { queued: "#81879a", running: "#008aff", pr_open: "#00b649", failed: "#ed2939", idle: "#f4e9c8" };
+const RING: Record<string, string> = { queued: "#81879a", waiting: "#f2a33a", running: "#008aff", pr_open: "#00b649", failed: "#ed2939", idle: "#f4e9c8" };
 const FONT = '"Space Grotesk Variable", "Inter Variable", system-ui, sans-serif';
 
 /** A goal's character as it is drawn this frame. Its point is in tiles, where its feet are. */
@@ -293,7 +293,7 @@ function darkness(width: number, height: number, lamps: XY[]): HTMLCanvasElement
   return canvas;
 }
 
-const POSE: Record<GoalStatus, "wait" | "paper" | "failed" | "ended"> = { queued: "wait", running: "wait", pr_open: "paper", failed: "failed", stopped: "ended", abandoned: "ended", no_changes: "ended", merged: "paper" };
+const POSE: Record<GoalStatus, "wait" | "paper" | "failed" | "ended"> = { queued: "wait", running: "wait", waiting: "wait", pr_open: "paper", failed: "failed", stopped: "ended", abandoned: "ended", no_changes: "ended", merged: "paper" };
 
 /** Draws one frame, in the screen's own pixels (the view scales the canvas). `f` counts frames, and is what moves. */
 export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: number) {
@@ -364,7 +364,7 @@ export function drawOffice(c: Ctx, scene: OfficeScene, sprites: Sprites, f: numb
       sprites.draw(c, `${POSE[status]}${actor.skin}` as SpriteName, feet);
       if (actor.walking) return;
       const head = at(x, y, sprites.head);
-      if (status === "queued") bubble(c, head, scene.paused ? "sleep" : "wait", f);
+      if (status === "queued" || status === "waiting") bubble(c, head, scene.paused && status === "queued" ? "sleep" : "wait", f);
       else if (status === "failed") bubble(c, head, "bad", f);
       else if (status !== "pr_open" && status !== "running") bubble(c, head, "ended", f);
     });

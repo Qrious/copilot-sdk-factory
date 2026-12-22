@@ -59,6 +59,8 @@ export function answerText(finding: ReviewFinding): string | undefined {
 /** The heading over a session in the conversation, from the event that started it. `replies` counts a person's follow-ups so far. */
 export function sessionHeading(text: string, replies: number): { heading: string; reply: boolean } {
   if (/^Review session/.test(text)) return { heading: "Review session started", reply: false };
+  if (/^Plan session/.test(text)) return { heading: "Plan session started", reply: false };
   if (/answering the review/.test(text)) return { heading: "Session started, answering the review", reply: false };
+  if (/answering the pull request/.test(text)) return { heading: "Session started, answering the pull request", reply: false };
   return { heading: replies === 0 ? "Session started" : `Follow-up session ${replies} started`, reply: true };
 }

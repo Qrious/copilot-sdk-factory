@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, REVIEW_RULE, branchName, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
-  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
-  type ChatTurn, type PullRequestState, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
+  HttpError, NEW_PLAN, overBudget, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  type BranchSource, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  type ChatTurn, type Ticket, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
 import type { Launcher } from "./launcher.ts";
@@ -12,9 +12,25 @@ import type { Store } from "./store.ts";
 export type Change = { kind: "goal"; goal: Goal } | { kind: "event"; event: SessionEvent } | { kind: "factory"; status: FactoryStatus };
 
 /** Asks Azure DevOps (through the broker) what became of a pull request. */
+/** What a look at a goal's pull request found. */
+export interface PullRequestSeen {
+  state: PullRequestState;
+  /** The commit its source branch is at. */
+  head?: string;
+  /** Its builds and people's comments, when the factory brings those to the author. */
+  feedback?: PrFeedback;
+  /** Why some of that could not be read. */
+  feedbackProblem?: string;
+}
+
+/** Writes on a work item in Azure DevOps, through the broker, which holds the credential. */
+export interface WorkItemWriter {
+  update(id: number, change: { state?: string; comment?: string }): Promise<void>;
+}
+
 export interface PullRequestWatcher {
   /** What became of the goal's pull request and, when known, the commit its source branch is at. */
-  state(goal: Goal): Promise<PullRequestState | { state: PullRequestState; head?: string }>;
+  state(goal: Goal): Promise<PullRequestState | PullRequestSeen>;
 }
 
 /** How long a pod may be gone before a goal that never reported is called failed. */
@@ -27,20 +43,21 @@ export function sameItem(a: Goal, b: Goal): boolean {
 }
 
 /** Goals a person can reply to: the session has ended and the work is not closed. */
-const REPLYABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
+const REPLYABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped", "waiting"];
 /** How much of the conversation a follow-up session is given. */
 const HISTORY_TURNS = 20;
 const HISTORY_CHARS = 4000;
 
 /** The conversation on a goal, as the next session reads it: the person's replies and how each session ended. */
-export function conversation(events: SessionEvent[]): ChatTurn[] {
+export function conversation(events: SessionEvent[], whole = false): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const event of events) {
-    if (event.type === "person.message") turns.push({ role: "person", text: event.text });
-    else if (/^factory\.(pr_open|no_changes|failed|stopped)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
+    // What the pull request said back reads to the next session like a reply: it is what the last session was asked.
+    if (event.type === "person.message" || event.type === "feedback.sent") turns.push({ role: "person", text: event.text });
+    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|question\.asked)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
   }
-  // The newest reply is the follow-up message itself, given separately.
-  if (turns.at(-1)?.role === "person") turns.pop();
+  // The newest reply is the follow-up message itself, given separately (unless the whole of it is asked for).
+  if (!whole && turns.at(-1)?.role === "person") turns.pop();
   return turns.slice(-HISTORY_TURNS).map((turn) => ({ ...turn, text: turn.text.slice(0, HISTORY_CHARS) }));
 }
 
@@ -53,6 +70,14 @@ export function ruleVersion(text = REVIEW_RULE): string {
 const isReview = (goal: Goal) => goal.stage === "review" && (goal.review?.state === "queued" || goal.review?.state === "running");
 /** Whether the goal's next (or running) session is the author answering a review, not a person's reply. */
 const isFix = (goal: Goal) => goal.stage === "build" && goal.review?.state === "changes_requested" && !goal.followUp;
+/** Whether the goal's next (or running) session is the readiness check. */
+const isPlan = (goal: Goal) => goal.plan?.state === "queued" || goal.plan?.state === "running";
+/** The questions and answers that led to a plan, without the plan itself at the end (that is given as the plan). */
+const beforePlan = (turns: ChatTurn[]) => {
+  const kept = [...turns];
+  while (kept.at(-1)?.role === "agent") kept.pop();
+  return kept;
+};
 /** Sessions a person caused: the first one and the replies. Reviews and answers to them are the factory's own. */
 const ownSessions = (goal: Goal) => Math.max(0, (goal.sessions ?? 0) - (goal.autoSessions ?? 0));
 
@@ -110,8 +135,12 @@ export class Factory {
   private lastStatus = "";
 
   private prCheckMs: number;
+  private workItems: WorkItemWriter | undefined;
+  /** Tickets that could not be taken in, said once each. */
+  private intakeSkipped = new Set<number>();
 
-  constructor(config: FactoryConfig, store: Store, launcher: Launcher, signingKey: string, options: { pullRequests?: PullRequestWatcher; prCheckMs?: number } = {}) {
+  constructor(config: FactoryConfig, store: Store, launcher: Launcher, signingKey: string, options: { pullRequests?: PullRequestWatcher; prCheckMs?: number; workItems?: WorkItemWriter } = {}) {
+    this.workItems = options.workItems;
     this.config = config;
     this.store = store;
     this.launcher = launcher;
@@ -202,10 +231,10 @@ export class Factory {
   async stop(goalId: string): Promise<Goal> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
-    if (goal.status !== "queued" && goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}; only a queued or running goal can be stopped`);
+    if (goal.status !== "queued" && goal.status !== "running" && goal.status !== "waiting") throw new HttpError(409, `Goal is ${goal.status}; only a queued, running or waiting goal can be stopped`);
     if (goal.status === "running") await this.launcher.stop(goal);
-    const summary = goal.status === "running" ? "Stopped by you. Work the session had not pushed is gone." : "Stopped by you before it started.";
-    const updated = (await this.update(goalId, { status: "stopped", summary })) ?? goal;
+    const summary = goal.status === "running" ? "Stopped by you. Work the session had not pushed is gone." : goal.status === "waiting" ? "Stopped by you while it waited for you." : "Stopped by you before it started.";
+    const updated = (await this.update(goalId, { status: "stopped", summary, waitingFor: undefined })) ?? goal;
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.stopped", text: summary }]);
     void this.tick();
     return updated;
@@ -245,6 +274,67 @@ export class Factory {
     return value;
   }
 
+  /**
+   * Automatic intake: tickets that carry the intake tag become goals without
+   * a person starting them. Each work item is taken in once: one that already
+   * has a goal, whatever became of it, is left to a person.
+   */
+  async intake(tickets: Ticket[], detail: (id: number) => Promise<TicketDetail>): Promise<Goal[]> {
+    const settings = this.config.azureDevOps.tickets;
+    if (!settings.intake) return [];
+    const known = new Set((await this.store.listGoals()).map((g) => g.workItemId).filter((id) => id !== undefined));
+    const started: Goal[] = [];
+    for (const ticket of tickets) {
+      // A few at a time: a tag put on a whole backlog should not start it all at once.
+      if (started.length >= 5) break;
+      const target = intakeTarget(ticket, this.config);
+      if (!target || known.has(ticket.id)) continue;
+      const isTask = settings.taskTypes.some((t) => t.toLowerCase() === ticket.type.toLowerCase());
+      const skip = "skip" in target ? target.skip : isTask && !settings.startTasks ? `it is a ${ticket.type}, and starting from tasks is off (tickets.startTasks)` : undefined;
+      if (skip) {
+        if (!this.intakeSkipped.has(ticket.id)) log("ticket not taken in", { workItem: ticket.id, reason: skip });
+        this.intakeSkipped.add(ticket.id);
+        continue;
+      }
+      try {
+        const full = await detail(ticket.id);
+        const parent = full.parentId !== undefined ? await detail(full.parentId).catch(() => undefined) : undefined;
+        const goal = await this.createTicketGoal(full, parent, { repoId: (target as { repoId: string }).repoId, ...(settings.intake.tier ? { tier: settings.intake.tier } : {}) });
+        await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.intake", text: `Started by itself: work item ${ticket.id} carries the tag "${settings.intake.tag}"` }]);
+        known.add(ticket.id);
+        started.push(goal);
+      } catch (error) {
+        log("ticket intake failed", { workItem: ticket.id, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return started;
+  }
+
+  /**
+   * Write-back: the goal's work item follows the goal. Each moment is written
+   * once per goal, and a failure to write changes nothing about the goal.
+   */
+  private async writeBack(goalId: string, moment: "started" | "prOpen" | "merged"): Promise<void> {
+    const settings = this.config.azureDevOps.tickets.writeBack;
+    const goal = await this.store.getGoal(goalId);
+    if (!settings || !this.workItems || !goal || goal.workItemId === undefined || goal.wroteBack?.includes(moment)) return;
+    const state = settings[moment];
+    if (!state && !settings.comment) return;
+    await this.update(goalId, { wroteBack: [...(goal.wroteBack ?? []), moment] });
+    const at = new Date().toISOString();
+    try {
+      await this.workItems.update(goal.workItemId, { ...(state ? { state } : {}), ...(settings.comment ? { comment: writeBackComment(moment, goal.prUrl) } : {}) });
+      await this.record(goalId, [{ at, type: "factory.writeback", text: `Work item ${goal.workItemId}: ${[state ? `state set to ${state}` : "", settings.comment ? "a comment added" : ""].filter(Boolean).join(", ")}` }]);
+    } catch (error) {
+      await this.record(goalId, [{ at, type: "factory.writeback", text: `Work item ${goal.workItemId} was not updated: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}` }]);
+    }
+  }
+
+  /** Where a new goal starts: with the readiness check when it is on for the repository, otherwise with building. */
+  private firstStage(repo: RepoConfig | undefined): Pick<Goal, "stage" | "plan"> {
+    return planOn(this.config, repo) ? { stage: "design", plan: NEW_PLAN } : { stage: "build" };
+  }
+
   async createAdhocGoal(input: unknown): Promise<Goal> {
     const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
     const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -262,8 +352,8 @@ export class Factory {
     const now = new Date().toISOString();
     const goal: Goal = {
       id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}),
-      // An ad hoc task skips Plan and Design until the OpenSpec flow exists (Phase 2).
-      stage: "build", status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
+      // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
+      ...this.firstStage(repo), status: "queued", branch: await this.branchFor({ goalId: id, title }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
@@ -322,7 +412,7 @@ export class Factory {
       id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
-      stage: "build", status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo), status: "queued", branch: await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
@@ -364,11 +454,15 @@ export class Factory {
     };
     const reviewed = reviewOn(this.config, findRepo(this.config, goal.repoId));
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
+    if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true) } };
     if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
     if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
-    if (!goal.followUp) return { ...base, reviewed };
     const events = await this.store.listEvents(goalId);
-    return { ...base, reviewed, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
+    // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
+    const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
+      ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)) } } : {};
+    if (!goal.followUp) return { ...base, reviewed, ...planned };
+    return { ...base, reviewed, ...planned, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") } };
   }
 
   /**
@@ -387,13 +481,22 @@ export class Factory {
     const model = this.model(body.model);
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
+    // The session is still there and waits for this: it is the answer, not a follow-up.
+    if (goal.status === "running" && goal.question && goal.question.answer === undefined) {
+      const at = new Date().toISOString();
+      const updated = (await this.update(goalId, { question: { ...goal.question, answer: text, answeredAt: at } })) ?? goal;
+      await this.record(goalId, [{ at, type: "person.message", text, data: { answer: true } }]);
+      return updated;
+    }
     const max = this.config.sessions.maxFollowUps;
     const used = Math.max(0, ownSessions({ ...goal, sessions: goal.sessions ?? 1 }) - 1);
-    if (used >= max) {
+    // An answer to a question the factory asked is not a follow-up: it does not count against the limit.
+    if (used >= max && goal.status !== "waiting") {
       throw new HttpError(409, max === 0
         ? "Replies are turned off (sessions.maxFollowUps is 0). Save what was missing as an instruction, or start a new task."
         : `This goal has had ${used} follow-up${used === 1 ? "" : "s"}, the limit. If the same correction keeps coming back, save it as an instruction; otherwise start a new task.`);
     }
+    if (goal.status === "waiting" && goal.waitingFor === "budget") throw new HttpError(409, "This goal has used its budget. Allow it more first (in the Inbox), then reply.");
     if (!REPLYABLE.includes(goal.status)) {
       throw new HttpError(409, goal.status === "running" || goal.status === "queued"
         ? "The session is still going; you can reply once it has finished"
@@ -401,8 +504,17 @@ export class Factory {
     }
     // Saved first, so the follow-up session already gets it.
     if (instruction.length >= 2) await this.saveInstruction({ repoId: goal.repoId, text: instruction, goalId });
-    const updated = (await this.update(goalId, { status: "queued", stage: "build", followUp: text, ...(model ? { model } : {}) })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: "person.message", text }]);
+    let next: Partial<Goal> = { status: "queued", stage: "build", followUp: text, waitingFor: undefined, question: undefined };
+    if (goal.status === "waiting" && goal.waitingFor === "plan" && goal.plan) {
+      // An answer to the planner's questions, or a remark on its plan: the task is looked at again with it,
+      // until the checks are used up; then it is built with what is known.
+      next = goal.plan.round < this.config.plan.maxRounds
+        ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
+        : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
+    }
+    const updated = (await this.update(goalId, { ...next, ...(model ? { model } : {}) })) ?? goal;
+    // An answer to what the factory or the agent asked is marked, so that it is not counted as a correction.
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "person.message", text, ...(goal.status === "waiting" ? { data: { answer: true } } : {}) }]);
     if (instruction.length >= 2) await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.instruction", text: `Saved as an instruction for ${goal.repoId}: ${instruction}` }]);
     void this.tick();
     return updated;
@@ -452,6 +564,7 @@ export class Factory {
     if (goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}, not running`);
     this.sameSession(goal, session);
     if (isReview(goal)) throw new HttpError(409, "A review is running for this goal; it ends with a review, not a result");
+    if (isPlan(goal)) throw new HttpError(409, "A plan session is running for this goal; it ends with a plan, not a result");
     const summary = typeof body.summary === "string" ? body.summary.slice(0, 4000) : "";
     const prUrl = typeof body.prUrl === "string" ? body.prUrl : undefined;
     const prId = Number.isInteger(body.prId) ? (body.prId as number) : undefined;
@@ -462,10 +575,18 @@ export class Factory {
     else if (body.outcome === "no_changes") patch = { status: "no_changes", summary };
     else patch = { status: "failed", summary: summary || "The session failed without saying why" };
     const ended = patch.status!;
+    // A question nobody answered while the session ran: the goal waits for the person, and what was pushed is not reviewed yet.
+    const parked = goal.question !== undefined && goal.question.answer === undefined && ended !== "failed";
+    if (parked) patch = { ...patch, status: "waiting", waitingFor: "question" };
+    else patch = { ...patch, question: undefined };
     const next = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
-    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: undefined })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(next?.events ?? [])]);
+    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: undefined, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
+    await this.record(goalId, [
+      { at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(next?.events ?? []),
+      ...(parked ? [{ at: new Date().toISOString(), type: "question.parked", text: `The session ended without an answer to its question. It waits for you:\n\n${goal.question!.text}` }] : []),
+    ]);
     await this.countOutcome(ended === "failed");
+    if (ended === "pr_open") await this.writeBack(goalId, "prOpen");
     void this.tick();
     return updated;
   }
@@ -610,24 +731,33 @@ export class Factory {
       if (open >= this.config.sessions.maxOpenPullRequests && queued.prId === undefined) continue;
       // Tasks of one item run one after another: they tend to touch the same code.
       if (goals.some((g) => g.status === "running" && sameItem(g, queued))) continue;
+      // A goal that has used its budget starts nothing more by itself: a person decides.
+      const spent = overBudget(queued, this.config.goalBudget);
+      if (spent) {
+        await this.update(queued.id, { status: "waiting", waitingFor: "budget", budget: { extra: queued.budget?.extra ?? 0, reason: spent } });
+        await this.record(queued.id, [{ at: new Date().toISOString(), type: "budget.held", text: `Held for you: ${spent}. Nothing more starts for this goal until you allow it.` }]);
+        continue;
+      }
       // A review, or the author answering one, is the factory's own session and not a follow-up.
       const reviewing = isReview(queued);
-      const auto = reviewing || isFix(queued);
+      const planning = isPlan(queued);
+      const auto = reviewing || planning || isFix(queued) || queued.feedback?.running === true;
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
       // The token is for this one session: the number is checked on what it sends.
-      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}) }, this.signingKey);
+      const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}), ...(planning ? { plan: true } : {}) }, this.signingKey);
       // Running before the pod exists, so that the previous session's token stops counting now.
-      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}) });
+      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}), ...(planning && goal.plan ? { plan: { ...goal.plan, state: "running" } } : {}) });
       try {
         const repo = findRepo(this.config, goal.repoId);
         // A reviewer only reads: it starts no product and needs no Docker engine.
-        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && repo?.run?.docker === true });
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && repo?.run?.docker === true });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.started", text: reviewing ? "Review session pod started" : isFix(goal) ? "Session pod started, answering the review" : "Session pod started" }]);
+      await this.record(goal.id, [{ at: new Date().toISOString(), type: "factory.started", text: reviewing ? "Review session pod started" : planning ? "Plan session pod started" : isFix(goal) ? "Session pod started, answering the review" : goal.feedback?.running ? "Session pod started, answering the pull request" : "Session pod started" }]);
+      if (!reviewing && !planning) await this.writeBack(goal.id, "started");
       running += 1;
     }
     await this.publishStatus();
@@ -644,9 +774,10 @@ export class Factory {
       this.prCheckedAt.set(goal.id, now);
       let state: PullRequestState;
       let head: string | undefined;
+      let feedback: PrFeedback | undefined;
       try {
         const seen = await this.pullRequests.state(goal);
-        ({ state, head } = typeof seen === "string" ? { state: seen, head: undefined } : seen);
+        ({ state, head, feedback } = typeof seen === "string" ? { state: seen, head: undefined, feedback: undefined } : seen);
       } catch (error) {
         log("pull request lookup failed", { goalId: goal.id, error: error instanceof Error ? error.message : String(error) });
         continue;
@@ -658,13 +789,75 @@ export class Factory {
           await this.update(goal.id, { review: { ...goal.review, state: "held", reason } });
           await this.record(goal.id, [{ at: new Date().toISOString(), type: "review.held", text: `Review held for you: ${reason}` }]);
         }
+        if (feedback) await this.takeFeedback(goal.id, head, feedback);
         continue;
       }
       const status = state === "completed" ? "merged" : "abandoned";
       await this.update(goal.id, { status });
       await this.record(goal.id, [{ at: new Date().toISOString(), type: `factory.${status}`, text: state === "completed" ? "The pull request was merged" : "The pull request was abandoned" }]);
       this.prCheckedAt.delete(goal.id);
+      if (status === "merged") await this.writeBack(goal.id, "merged");
     }
+  }
+
+  /**
+   * What an open pull request says back. New comments are kept for a person
+   * to send (or sent at once, when set so); a build that failed on the
+   * current commit starts a session that fixes it.
+   */
+  private async takeFeedback(goalId: string, head: string | undefined, seen: PrFeedback): Promise<void> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal || goal.status !== "pr_open") return;
+    let state = goal.feedback ?? NO_FEEDBACK;
+    const fresh = this.config.feedback.comments === "off" ? [] : newComments(seen, state);
+    if (fresh.length > 0) {
+      state = { ...state, seenComments: [...state.seenComments, ...fresh.map((c) => c.id)].slice(-500), pending: [...state.pending, ...fresh].slice(-50) };
+      await this.update(goalId, { feedback: state });
+      const list = fresh.map((c) => `- ${c.author || "A reviewer"}${c.file ? ` on ${c.file}` : ""}: ${c.text.replace(/\s+/g, " ").slice(0, 200)}`).join("\n");
+      await this.record(goalId, [{ at: new Date().toISOString(), type: "feedback.comments", text: `${fresh.length} new comment${fresh.length === 1 ? "" : "s"} on the pull request\n\n${list}`, data: { comments: fresh.length } }]);
+    }
+    const build = this.config.feedback.builds ? buildToFix(seen, state, head) : undefined;
+    const comments = this.config.feedback.comments === "auto" ? state.pending : [];
+    if (build || comments.length > 0) await this.startFeedback(goal, state, build, comments);
+  }
+
+  /** Starts the author's next session on what the pull request said back, unless the goal has had its share of those. */
+  private async startFeedback(goal: Goal, state: GoalFeedback, build: PrBuild | undefined, comments: PrComment[]): Promise<Goal> {
+    const at = new Date().toISOString();
+    const handledBuilds = build ? [...state.handledBuilds, build.id].slice(-50) : state.handledBuilds;
+    const max = this.config.feedback.maxSessions;
+    if (state.sessions >= max) {
+      // Said once, and the build is not looked at again: a person takes it from here.
+      const updated = (await this.update(goal.id, { feedback: { ...state, handledBuilds, limitNoted: true } })) ?? goal;
+      if (!state.limitNoted) await this.record(goal.id, [{ at, type: "feedback.limit", text: `The pull request has more feedback, and ${max} session${max === 1 ? " has" : "s have"} already answered feedback for this goal (feedback.maxSessions). It waits for you.` }]);
+      return updated;
+    }
+    const sent = new Set(comments.map((c) => c.id));
+    const message = feedbackMessage(build, comments);
+    const feedback: GoalFeedback = { ...state, handledBuilds, pending: state.pending.filter((c) => !sent.has(c.id)), sessions: state.sessions + 1, running: true, limitNoted: false };
+    const updated = (await this.update(goal.id, { status: "queued", stage: "build", followUp: message, feedback })) ?? goal;
+    await this.record(goal.id, [{ at, type: "feedback.sent", text: message, data: { ...(build ? { build: build.id } : {}), comments: comments.length, line: feedbackLine(build, comments) } }]);
+    void this.tick();
+    return updated;
+  }
+
+  /**
+   * A person's click on the comments waiting for a goal: send them to the
+   * author's next session, or put them aside.
+   */
+  async sendFeedback(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    const state = goal.feedback ?? NO_FEEDBACK;
+    if (state.pending.length === 0) throw new HttpError(409, "No comments from the pull request are waiting for this goal");
+    if (body.dismiss === true) {
+      await this.record(goalId, [{ at: new Date().toISOString(), type: "feedback.dismissed", text: `${state.pending.length} comment${state.pending.length === 1 ? "" : "s"} from the pull request put aside; the agent is not told` }]);
+      return (await this.update(goalId, { feedback: { ...state, pending: [] } })) ?? goal;
+    }
+    if (goal.status !== "pr_open") throw new HttpError(409, goal.status === "running" || goal.status === "queued" ? "A session is still going; send the comments once it has finished" : `The goal is ${goal.status}; its pull request is no longer open`);
+    if (state.sessions >= this.config.feedback.maxSessions) throw new HttpError(409, `${state.sessions} sessions have already answered feedback for this goal, the limit (feedback.maxSessions). Reply to the goal yourself, or start a new task.`);
+    return this.startFeedback(goal, state, undefined, state.pending);
   }
 
   private async failGoal(goalId: string, summary: string): Promise<void> {
@@ -677,8 +870,117 @@ export class Factory {
       await this.countOutcome(true);
       return;
     }
+    if (goal && isPlan(goal)) {
+      // No plan is not a reason to stop: the task is built as it was asked.
+      await this.finishPlan(goalId, { problem: summary.replace("The session pod", "the plan session's pod").replace("Could not start the session pod", "the plan session's pod could not start") });
+      return;
+    }
     await this.update(goalId, { status: "failed", summary });
     await this.record(goalId, [{ at: new Date().toISOString(), type: "factory.failed", text: summary }]);
     await this.countOutcome(true);
+  }
+
+  /**
+   * What a plan session reported. The answer is read here, not in the pod. A
+   * clear plan is built at once or waits to be accepted (plan.gate); a task
+   * that is not clear waits with its questions; no usable answer means the
+   * task is built as it was asked.
+   */
+  async finishPlan(goalId: string, input: unknown, session?: number): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (!isPlan(goal) || !goal.plan) throw new HttpError(409, "This goal has no plan session running");
+    this.sameSession(goal, session);
+    const at = new Date().toISOString();
+    const round = goal.plan.round + 1;
+    const read = typeof body.problem === "string" && body.problem ? { problem: body.problem.slice(0, 400) } : readPlan(typeof body.answer === "string" ? body.answer.slice(0, 40_000) : undefined);
+    let plan: Plan;
+    let patch: Partial<Goal>;
+    let event: NewSessionEvent;
+    if (!read.plan) {
+      plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
+      patch = { status: "queued", stage: "build" };
+      event = { at, type: "plan.skipped", text: `No plan: ${plan.problem}. The task is built as it was asked.` };
+    } else {
+      const { ready, ...answer } = read.plan;
+      const waits = !ready || this.config.plan.gate === "ask";
+      plan = { ...answer, state: !ready ? "unclear" : waits ? "ready" : "accepted", round };
+      patch = waits ? { status: "waiting", waitingFor: "plan", stage: "design" } : { status: "queued", stage: "build" };
+      event = { at, type: ready ? "plan.ready" : "plan.unclear", text: planText(plan), data: { round, steps: plan.steps.length, questions: plan.questions.length } };
+    }
+    const updated = (await this.update(goalId, { ...patch, plan })) ?? goal;
+    await this.record(goalId, [event]);
+    void this.tick();
+    return updated;
+  }
+
+  /**
+   * A question from the running session, relayed by the broker. It goes on
+   * the goal for a person to answer; the session keeps running and asks for
+   * the answer until its wait is over.
+   */
+  async ask(goalId: string, input: unknown, session?: number): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const text = typeof body.text === "string" ? body.text.trim().slice(0, 2000) : "";
+    if (text.length < 2) throw new HttpError(400, "A question needs some text");
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}, not running`);
+    this.sameSession(goal, session);
+    if (!this.config.questions.enabled || isReview(goal) || isPlan(goal)) throw new HttpError(403, "This session cannot park a question for a person");
+    const asked = goal.question?.session === (goal.sessions ?? 1) ? goal.question.asked : 0;
+    if (asked >= this.config.questions.max) throw new HttpError(409, `This session has asked ${asked} question${asked === 1 ? "" : "s"}, the limit`);
+    const at = new Date().toISOString();
+    const updated = (await this.update(goalId, { question: { text, at, session: goal.sessions ?? 1, asked: asked + 1 } })) ?? goal;
+    await this.record(goalId, [{ at, type: "question.asked", text }]);
+    return updated;
+  }
+
+  /** The answer to the running session's question, when a person has given one. */
+  async answerFor(goalId: string, session?: number): Promise<{ answer?: string }> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    this.sameSession(goal, session);
+    return goal.question?.answer !== undefined ? { answer: goal.question.answer } : {};
+  }
+
+  /**
+   * A person's decision on a goal that reached its budget: one more budget on
+   * top, and it goes on where it was; or leave it, and it stays as it is (a
+   * pull request stays open, a review that had not run is held).
+   */
+  async decideBudget(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "waiting" || goal.waitingFor !== "budget") throw new HttpError(409, "This goal is not waiting for more budget");
+    const at = new Date().toISOString();
+    if (body.allow === true) {
+      const updated = (await this.update(goalId, { status: "queued", waitingFor: undefined, budget: { extra: (goal.budget?.extra ?? 0) + 1 } })) ?? goal;
+      await this.record(goalId, [{ at, type: "budget.allowed", text: "You allowed this goal one more budget" }]);
+      void this.tick();
+      return updated;
+    }
+    const review = goal.review && (goal.review.state === "queued" || goal.review.state === "changes_requested") ? { review: { ...goal.review, state: "held" as const, reason: "the goal's budget was used up before the review was settled" } } : {};
+    const patch: Partial<Goal> = goal.prId !== undefined
+      ? { status: "pr_open", stage: "review", ...review }
+      : { status: "stopped", summary: "Left where it was when its budget was used up." };
+    const updated = (await this.update(goalId, { ...patch, waitingFor: undefined, followUp: undefined, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
+    await this.record(goalId, [{ at, type: goal.prId !== undefined ? "budget.left" : "factory.stopped", text: goal.prId !== undefined ? "You left it as it is; the pull request stays open" : "Left where it was when its budget was used up." }]);
+    void this.tick();
+    return updated;
+  }
+
+  /** A person's decision on a waiting plan: build it as it stands. (A reply instead has the task looked at again.) */
+  async acceptPlan(goalId: string): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "No plan is waiting for you on this goal");
+    const unclear = goal.plan.state === "unclear";
+    const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? "You said to build it with the questions left open" : "You accepted the plan" }]);
+    void this.tick();
+    return updated;
   }
 }
