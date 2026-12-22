@@ -16,6 +16,8 @@ brokerServer({
   apiUrl: requireEnv("API_INTERNAL_URL").replace(/\/+$/, ""),
   adoPat,
   copilotToken: requireEnv("COPILOT_GITHUB_TOKEN"),
+  // Optional: only a factory with sonarqube.url in factory.yaml has one.
+  ...(process.env.SONARQUBE_TOKEN ? { sonarToken: process.env.SONARQUBE_TOKEN } : {}),
   instructionsDir: process.env.INSTRUCTIONS_DIR ?? "/etc/factory-instructions",
   localReposDir: process.env.LOCAL_REPOS_DIR ?? "/var/lib/factory/local-repos",
 }).listen(port, () => log("broker listening", { port }));

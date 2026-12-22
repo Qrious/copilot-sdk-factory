@@ -217,3 +217,24 @@ test("config: tickets.create says where a drafted work item goes, and is off whe
   assert.throws(() => withTickets("{ project: Tickets, create: { type: \"a/b\" } }"), /azureDevOps\.tickets\.create\.type must be a work item type name/);
   assert.throws(() => withTickets("{ project: Tickets, create: { assign: maybe } }"), /azureDevOps\.tickets\.create\.assign/);
 });
+
+test("sonarqube: an https server, and a project key per repository", () => {
+  const withSonar = (server: string, repo: string) => `
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api${repo} }]
+${server}`;
+  assert.equal(parseConfig(withSonar("", "")).sonarqube, undefined);
+  const set = parseConfig(withSonar("sonarqube: { url: 'https://sonarqube.example.com/' }", ", sonarqube: orders_api:main"));
+  assert.deepEqual(set.sonarqube, { url: "https://sonarqube.example.com" });
+  assert.deepEqual(set.azureDevOps.repos[0]!.sonarqube, { project: "orders_api:main" });
+  assert.deepEqual(parseConfig(withSonar("sonarqube: { url: 'https://sonarqube.example.com/sonar' }", ", sonarqube: { project: orders }")).azureDevOps.repos[0]!.sonarqube, { project: "orders" });
+  // The token goes where this address says, so it is https and nothing else.
+  assert.throws(() => parseConfig(withSonar("sonarqube: { url: 'http://sonarqube.example.com' }", "")), /sonarqube\.url must be an https address/);
+  assert.throws(() => parseConfig(withSonar("sonarqube: { url: 'https://user:secret@sonarqube.example.com' }", "")), /sonarqube\.url must be an https address/);
+  assert.throws(() => parseConfig(withSonar("sonarqube: { url: sonarqube }", "")), /sonarqube\.url must be an address like/);
+  assert.throws(() => parseConfig(withSonar("sonarqube: {}", "")), /sonarqube\.url must be a non-empty string/);
+  assert.throws(() => parseConfig(withSonar("", ", sonarqube: orders")), /repos\[0\]\.sonarqube is set, but there is no sonarqube\.url/);
+  assert.throws(() => parseConfig(withSonar("sonarqube: { url: 'https://sonarqube.example.com' }", ", sonarqube: 'orders api'")), /must be the project's key in SonarQube/);
+});

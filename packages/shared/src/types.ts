@@ -191,6 +191,8 @@ export interface Assignment {
   openspec?: SessionOpenSpec;
   /** Set when `dotnet format` runs on what the session changed. */
   dotnetFormat?: DotnetFormat;
+  /** Set when the session can ask for SonarQube's findings on its pull request, with `factory-sonar`. */
+  sonarqube?: true;
   /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
   review?: ReviewAssignment;
 }

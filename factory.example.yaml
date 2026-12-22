@@ -155,3 +155,15 @@ review:
   significantFiles: 15          # and so does a change of more files than this, or one that changes behaviour
   # model: gpt-5                # the reviewer's model; left out, the goal's own
   # comment: true               # also post each round's outcome on the pull request as a comment; left out, a review stays on the board
+
+# SonarQube Server: every session can read what it found on the task's pull
+# request (issues, the quality gate, security hotspots) with the factory-sonar
+# command. The broker asks the server; the token is typed in when you run
+# bootstrap/deploy.sh and never reaches a session. Read only: the factory
+# changes nothing in SonarQube. Off when left out.
+# sonarqube:
+#   url: https://sonarqube.example.com
+# And on each repository that has a project there, its project key:
+#   repos:
+#     - id: orders-api
+#       sonarqube: orders-api

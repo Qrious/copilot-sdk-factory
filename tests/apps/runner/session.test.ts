@@ -95,3 +95,8 @@ test("the account's budget is read by asking, reported once per change, and neve
   assert.equal(sent.length, 2);
   assert.deepEqual(logged, ["The account's quota could not be read: not available for this account"]);
 });
+
+test("a session is told about factory-sonar only when its repository has a SonarQube project", () => {
+  assert.ok(!prompt(base).includes("factory-sonar"));
+  assert.match(prompt({ ...base, sonarqube: true }), /# SonarQube\n\nThis repository is analysed by SonarQube\. `factory-sonar` shows/);
+});

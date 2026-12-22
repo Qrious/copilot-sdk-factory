@@ -72,6 +72,9 @@ spec:
               valueFrom: { secretKeyRef: { name: cf-credentials, key: ado-pat } }
             - name: COPILOT_GITHUB_TOKEN
               valueFrom: { secretKeyRef: { name: cf-credentials, key: copilot-github-token } }
+            # Only there when factory.yaml has sonarqube.url and a token was typed in at deploy time.
+            - name: SONARQUBE_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-credentials, key: sonarqube-token, optional: true } }
             - { name: API_INTERNAL_URL, value: "http://cf-api:8081" }
             - { name: FACTORY_CONFIG, value: /etc/factory/factory.yaml }
             - { name: FEED_PROXY_TLS_DIR, value: /etc/feed-proxy-tls }

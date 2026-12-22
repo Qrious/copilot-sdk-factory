@@ -79,16 +79,20 @@ if $rotate_feed_cert || ! exists cf-feed-proxy-tls || ! kubectl -n cf-sessions g
 fi
 
 if $new_credentials || ! exists cf-credentials; then
-  echo "The two credentials are typed here and stored only as a Kubernetes Secret in cf-control."
+  echo "The credentials are typed here and stored only as a Kubernetes Secret in cf-control."
   echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read; Build read for feedback.builds):"
   read -rs ado_pat; echo
   echo "GitHub token for Copilot:"
   read -rs copilot_token; echo
   [ -n "$ado_pat" ] && [ -n "$copilot_token" ] || { echo "error: both are needed" >&2; exit 1; }
+  echo "SonarQube user token, with Browse permission on the projects (only with sonarqube.url in factory.yaml; Enter to skip):"
+  read -rs sonar_token; echo
+  sonar=()
+  [ -n "$sonar_token" ] && sonar=(--from-literal=sonarqube-token="$sonar_token")
   kubectl -n cf-control create secret generic cf-credentials \
-    --from-literal=ado-pat="$ado_pat" --from-literal=copilot-github-token="$copilot_token" \
+    --from-literal=ado-pat="$ado_pat" --from-literal=copilot-github-token="$copilot_token" ${sonar[@]+"${sonar[@]}"} \
     --dry-run=client -o yaml | kubectl apply -f -
-  unset ado_pat copilot_token
+  unset ado_pat copilot_token sonar_token sonar
 fi
 
 # Clones on this machine that sessions get alongside their repository

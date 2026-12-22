@@ -70,6 +70,8 @@ const NEVER: Array<[RegExp, string]> = [
 const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[|dotnet\s+(--info|--version|--list-sdks|--list-runtimes|(nuget\s+)?list\s+package|package\s+list|sln\s+list|workload\s+list)(\s|$))/;
 /** Running and looking at the product inside the session: the factory-app helper, the containers it started, and requests to it on localhost. */
 const PRODUCT = /^(factory-app(\s|$)|docker\s+(ps|logs|images|inspect|stats\s+--no-stream)(\s|$)|docker\s+compose\s+(ps|logs)(\s|$)|curl\s+(-[a-zA-Z]+\s+)*['"]?https?:\/\/(localhost|127\.0\.0\.1)[:/])/;
+/** The session image's own read of SonarQube, through the broker. It changes nothing. */
+const SONAR = /^factory-sonar(\s|$)/;
 const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;
@@ -135,7 +137,7 @@ export function decide(ask: Ask, policy: Policy): Decision {
         if (fetches) return deny("hard-deny", `${who(policy)} fetches nothing; work from the repository and the task`);
         return allow("rule", "a command in a session whose copy of the repository is thrown away");
       }
-      const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || declared(policy, part)));
+      const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || SONAR.test(part) || declared(policy, part)));
       if (unknown.length === 0) return allow("rule", "git, read-only, package restore, running the product, or a declared repository command");
       return byTier(policy, `command "${unknown[0]!.slice(0, 80)}"`);
     }

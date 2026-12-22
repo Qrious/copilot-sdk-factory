@@ -16,7 +16,7 @@ import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { NewDraft } from "./Draft.tsx";
 import { AutoFix, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
-import { createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
+import { setAutoFix, createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const VIEWS = [
   { id: "work", title: "Work" },
@@ -571,6 +571,28 @@ function PanelResizer({ width, onResize }: { width: number | undefined; onResize
   return <div className="detail-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the conversation panel" title="Drag to resize; double-click to reset" tabIndex={0} onPointerDown={drag} onKeyDown={keys} onDoubleClick={reset} />;
 }
 
+/** Auto-fix on a goal that is already there: the same switch as in the start form, kept on the goal. */
+function AutoFixSwitch({ goal }: { goal: Goal }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const on = goal.autoFix === true;
+  const change = (next: boolean) => {
+    setBusy(true);
+    setProblem("");
+    // The goal itself comes back over the board's live connection.
+    setAutoFix(goal.id, next).catch((e: Error) => setProblem(e.message)).finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <label className="switch inline">
+        <input type="checkbox" checked={on} disabled={busy} onChange={(e) => change(e.target.checked)} />
+        {on ? "On: conflicts are rebased away and failed builds answered" : "Off: a conflict or a failed build waits for you"}
+      </label>
+      {problem && <span className="field-error"> {problem}</span>}
+    </>
+  );
+}
+
 function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; panelWidth: number | undefined; onResize: (width: number | undefined) => void; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
   return (
@@ -617,10 +639,10 @@ function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onCl
               </dd>
             </>
           )}
-          {goal.autoFix && (
+          {!goal.reviewOnly && goal.status !== "merged" && goal.status !== "abandoned" && (
             <>
               <dt>Auto-fix</dt>
-              <dd>On: conflicts are rebased away and failed builds answered</dd>
+              <dd><AutoFixSwitch goal={goal} /></dd>
             </>
           )}
           <dt>Model</dt>

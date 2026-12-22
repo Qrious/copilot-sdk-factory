@@ -1422,6 +1422,28 @@ test("auto-fix: a conflict on the pull request starts a session in which the run
   assert.deepEqual((await store.getGoal(goal.id))!.feedback?.handledConflicts, ["aaa111", "bbb222"]);
 });
 
+test("auto-fix can be switched on for a goal that is already there: a conflict that was waiting starts its session at once", async () => {
+  const { seen, pullRequests } = fixWatcher();
+  const store = new MemoryStore();
+  // Checks of the pull request are an hour apart here: switching it on must not wait for the next one.
+  const factory = new Factory(plainRepo(), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 3_600_000 });
+  const goal = await openGoal(factory, {});
+  seen.conflicts = true;
+  await factory.tick();
+  assert.equal((await store.getGoal(goal.id))!.status, "pr_open", "without auto-fix the conflict waits");
+  await assert.rejects(factory.setAutoFix(goal.id, { on: "yes" }), /Say whether auto-fix is on/);
+  assert.equal((await factory.setAutoFix(goal.id, { on: true })).autoFix, true);
+  await factory.tick();
+  const started = (await store.getGoal(goal.id))!;
+  assert.deepEqual([started.status === "queued" || started.status === "running", started.feedback?.rebase], [true, { only: true }]);
+  assert.ok((await store.listEvents(goal.id)).some((e) => e.type === "person.autofix" && /switched auto-fix on/.test(e.text)));
+  // Off again, and the same answer twice changes nothing.
+  assert.equal((await factory.setAutoFix(goal.id, { on: false })).autoFix, undefined);
+  await factory.setAutoFix(goal.id, { on: false });
+  assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "person.autofix").length, 2);
+  await assert.rejects(factory.setAutoFix("nope", { on: true }), /No such goal/);
+});
+
 test("auto-fix: a failed build is answered for the task even with feedback.builds off, and the runner rebases first", async () => {
   const { seen, pullRequests } = fixWatcher();
   const store = new MemoryStore();

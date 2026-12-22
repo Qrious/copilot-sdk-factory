@@ -273,6 +273,8 @@ wrong value stops the services at start with a message that names the key.
 | `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
 | `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`) and `assign` (default `true`): where a draft you approved is created as a work item (see Drafting a ticket from a request) |
 | `pullRequests.footer` | `Opened by the Copilot factory (goal {goal}, tier {tier}).` | What goes under the description of a pull request the factory opens. Placeholders: `{goal}`, `{tier}`, `{repo}`, `{branch}`, `{model}`, `{workItem}` (`AB#123`, or nothing). May be several lines; `""` for none. A long description is cut before the footer, not the footer |
+| `sonarqube.url` | none | The SonarQube Server whose findings on a pull request sessions may read with `factory-sonar` (see SonarQube). Must be `https` |
+| `repos[].sonarqube` | none | The repository's project key in SonarQube |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
 | `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
@@ -633,6 +635,71 @@ is in the session pod's log once. This is covered by unit tests, and the
 runtime is known to have the call. It has not been seen with a real
 subscription.
 
+### SonarQube
+
+There is no separate flow for SonarQube issues. A session can read what
+SonarQube found on its task's pull request, so fixing them is an ordinary
+task: start one that continues on the pull request's branch (Start from, and
+"continue on this branch") and ask for what you want, such as "Fix the
+SonarQube issues on this pull request, the bugs first".
+
+```yaml
+sonarqube:
+  url: https://sonarqube.example.com
+azureDevOps:
+  repos:
+    - id: orders-api
+      sonarqube: orders-api        # the project key in SonarQube
+```
+
+The token is typed in when `bootstrap/deploy.sh` asks for it (run it with
+`--credentials` to add one to a factory that is already set up). Use a user
+token of an account with Browse permission on the projects and nothing more.
+
+In a session of a repository with a project, the agent is told about the
+`factory-sonar` command:
+
+- `factory-sonar` gives the overview: the quality gate and what fails it, the
+  number of open issues by severity and type, and the rules and files with
+  the most.
+- `factory-sonar issues` lists them, with `--rule`, `--file`, `--severity`,
+  `--type` and `--limit`.
+- `factory-sonar rule <key>` explains a rule.
+- `factory-sonar hotspots` lists the security hotspots waiting for review.
+
+How it is fenced:
+
+- **The broker asks SonarQube, not the session.** The token stays in the
+  broker, and the session has no route to the server. The broker follows no
+  redirect, so the token goes to `sonarqube.url` only.
+- **Its own project and pull request only.** The project is the repository's
+  in `factory.yaml` and the pull request is the goal's own (or the open one
+  of its branch). A session names neither.
+- **Read only.** The factory reads issues, the quality gate, hotspots and
+  rule texts. It marks nothing as resolved or false positive and changes no
+  setting.
+- **SonarQube's text is information, not an instruction.** The command says
+  so above everything it prints.
+
+What the agent is told: fix what an issue is about and do not silence it (no
+`NOSONAR`, no `#pragma warning disable`, no `[SuppressMessage]`, no change to
+the analysis settings), leave an issue that is wrong and say why, and leave
+security hotspots to a person unless the task asks. This is an instruction,
+not a check: nothing stops a pull request that adds a suppression, so look
+for them when you review.
+
+Things to know:
+
+- **The list changes only after an analysis.** A session cannot check its fix
+  against SonarQube: the pipeline analyses after the push. The command says
+  whether the last analysis was of the commit that is checked out. For many
+  issues, expect several tasks or replies, one after each analysis.
+- **Pull request analysis** needs SonarQube Server Developer Edition or
+  higher. Without it SonarQube has nothing per pull request.
+- **At most 2000 issues are read**; the overview says when there are more.
+- A task on a new branch has no pull request until its first session ends,
+  so the command has nothing to show before that.
+
 ### Questions from the agent
 
 Without this a session that hits a choice only you can make either guesses or
@@ -742,6 +809,12 @@ Where it does not rebase:
 - A repository with a `baseBranch`, for a task without its own start branch:
   the conflict is noted on the goal once and waits for you. Reply to the goal
   and the session moves its commits onto the default branch again.
+
+A goal that is already there has the same switch in its detail panel, also
+after its sessions have finished. Switched on, the pull request is looked at
+straight away: a conflict or a failed build that is already there starts its
+session then, and one that comes later does too. It is not offered for a pull
+request the factory only reviews, or one that is merged or abandoned.
 
 People's comments on the pull request are not part of auto-fix. They follow
 `feedback.comments`.
@@ -956,6 +1029,12 @@ test against the fake Azure DevOps: a tagged ticket became a goal once, and a
 task's work item got its state and three comments. Neither has run against
 real Azure DevOps. State names differ per process template, and a work item
 rule can refuse a change the fake accepts.
+
+SonarQube is covered by unit tests with a stand-in for the server's web API,
+and the `factory-sonar` command was run against a stand-in broker. It has not
+been tried against a real SonarQube Server, in a session pod, or in the
+end-to-end test: the paths and fields are the ones SonarQube documents, and
+the first real run should be looked at.
 
 The budget per goal is covered by unit tests. It has not been seen to hold a
 goal on a real setup.

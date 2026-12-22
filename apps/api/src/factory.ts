@@ -894,6 +894,29 @@ export class Factory {
    * session as any review, counted from round one, and what follows it is
    * the same too.
    */
+  /**
+   * Auto-fix switched on or off for a goal that is already there. It counts
+   * from the next look at the pull request: a conflict or a failed build that
+   * is there then is handled, whenever it came about.
+   */
+  async setAutoFix(goalId: string, input: unknown): Promise<Goal> {
+    const on = (typeof input === "object" && input !== null ? (input as Record<string, unknown>).on : undefined);
+    if (typeof on !== "boolean") throw new HttpError(400, "Say whether auto-fix is on: { on: true } or { on: false }");
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.reviewOnly) throw new HttpError(409, "The factory did not open this pull request and changes nothing on it, so there is nothing for auto-fix to do");
+    if (goal.status === "merged" || goal.status === "abandoned") throw new HttpError(409, `The goal is ${goal.status}; its pull request is closed`);
+    if ((goal.autoFix === true) === on) return goal;
+    const updated = (await this.update(goalId, { autoFix: on ? true : undefined })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "person.autofix", text: on ? "You switched auto-fix on: a conflict with the target branch is rebased away, and a failed build starts a session" : "You switched auto-fix off: a conflict or a failed build waits for you" }]);
+    // Looked at now, not at the next round: a conflict or a failed build that is already there starts its session at once.
+    if (on) {
+      this.prCheckedAt.delete(goalId);
+      void this.tick();
+    }
+    return updated;
+  }
+
   async requestReview(goalId: string): Promise<Goal> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");

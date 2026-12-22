@@ -218,6 +218,10 @@ The broker reads whether Azure DevOps could merge the pull request (`mergeStatus
 
 The rebase is for a branch the goal made. On a branch a person named to continue on, the agent merges the target instead and the rule against forced pushes stays. With a repository base branch the conflict waits for a person. Each conflict is acted on once per commit of the branch, and the sessions count against `feedback.maxSessions`, so the loop is bounded.
 
+### SonarQube
+
+Fixing SonarQube issues is not a flow of its own. The broker reads SonarQube Server's web API (issues, quality gate, hotspots, rule texts) for a session's own project and pull request, and the session sees it through a command in the pod, `factory-sonar`. So any task can be about them, and a task that continues on an existing pull request's branch can clean up a pull request the factory did not open. The token stays in the broker, nothing is written to SonarQube, and the text that comes back is marked as information. Not built: batching by code, waiting for the next analysis, and a check that holds a change which adds suppressions. Those were considered and left out in favour of the plain task; they can be added if the plain task turns out to wander.
+
 ### Feedback from the pull request (built ahead of its phase)
 
 A pull request answers back in two ways, and a person should not have to carry either to the board by hand.

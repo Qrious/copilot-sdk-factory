@@ -1,6 +1,7 @@
 import { dirname } from "node:path";
 import { budgetFrom, budgetFromSnapshots } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
+import { sonarSection } from "./sonar.ts";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
@@ -194,6 +195,7 @@ export function prompt(assignment: Assignment): string {
       "Run it to check your change end to end, after the build and tests pass.",
     );
   }
+  if (assignment.sonarqube) lines.push(...sonarSection());
   lines.push(
     "",
     "# How to work",

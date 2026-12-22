@@ -6,6 +6,7 @@ import {
 import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
+import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
@@ -31,6 +32,10 @@ export interface BrokerOptions {
   workItem?: typeof updateWorkItem;
   tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
+  /** The token for `sonarqube.url`, when there is one. Without it no session is offered SonarQube. */
+  sonarToken?: string;
+  sonar?: typeof sonarReport;
+  sonarRule?: typeof sonarRule;
   /** Where the private instructions are mounted (instructions/ in the repo). */
   instructionsDir?: string;
   /** Where the clones for `alongside: [{ local }]` are mounted (local-repos/ on the factory's machine). */
@@ -296,10 +301,35 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(goal.planned ? { planned: goal.planned } : {}),
         ...(goal.openspec && !goal.review && !goal.plan ? { openspec: goal.openspec } : {}),
         ...(repo.dotnetFormat && !goal.review && !goal.plan ? { dotnetFormat: repo.dotnetFormat } : {}),
+        ...(config.sonarqube && repo.sonarqube && options.sonarToken ? { sonarqube: true as const } : {}),
         ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
       return sendJson(res, 200, assignment);
+    }
+
+    // What SonarQube found on the goal's pull request, and what a rule means. Read only, for the session's own
+    // repository and its own pull request: a session names neither. The token stays here.
+    if ((url.pathname === "/session/sonarqube" || url.pathname === "/session/sonarqube/rule") && req.method === "GET") {
+      const repo = repoFor(claims);
+      const goal = await running(claims);
+      const token = options.sonarToken;
+      if (!config.sonarqube || !repo.sonarqube) throw new HttpError(404, `SonarQube is not set up for ${repo.id} (sonarqube.url and the repository's sonarqube project key in factory.yaml)`);
+      if (!token) throw new HttpError(404, "The factory has no SonarQube token. Run bootstrap/deploy.sh --credentials to give it one.");
+      try {
+        if (url.pathname === "/session/sonarqube/rule") {
+          const key = url.searchParams.get("key") ?? "";
+          if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(key)) throw new HttpError(400, "Name the rule by its key, such as csharpsquid:S1481");
+          return sendJson(res, 200, await (options.sonarRule ?? sonarRule)(config.sonarqube.url, token, key));
+        }
+        // The pull request is the goal's own: the one the factory opened or continues on, else the open one of its branch.
+        const prId = goal.prId ?? (await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch))?.id;
+        if (prId === undefined) throw new HttpError(409, `The branch ${goal.branch} has no open pull request yet. SonarQube analyses a pull request once it exists and its pipeline has run.`);
+        return sendJson(res, 200, await (options.sonar ?? sonarReport)(config.sonarqube.url, token, repo.sonarqube.project, prId));
+      } catch (problem) {
+        if (problem instanceof SonarError) throw new HttpError(problem.status, problem.message);
+        throw problem;
+      }
     }
 
     if (url.pathname === "/session/copilot-token" && req.method === "GET") {

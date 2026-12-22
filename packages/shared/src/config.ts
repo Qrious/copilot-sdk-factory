@@ -38,6 +38,8 @@ export interface RepoConfig {
   openspec?: boolean;
   /** Run `dotnet format` on the files a session changed, before its commits are delivered. */
   dotnetFormat?: DotnetFormat;
+  /** This repository's project in SonarQube (its project key), for what `sonarqube.url` analyses. */
+  sonarqube?: { project: string };
 }
 
 
@@ -197,6 +199,8 @@ export interface FactoryConfig {
    */
   goalBudget: { sessions?: number; tokens?: number; cost?: number };
   /** Questions an agent may park for a person in the middle of its work. */
+  /** The SonarQube server whose findings on a pull request sessions may read, through the broker. Absent: none. */
+  sonarqube?: { url: string };
   pullRequests: {
     /** What goes under the description of a pull request the factory opens, with placeholders (pullRequest.ts). Empty: nothing. */
     footer: string;
@@ -281,6 +285,7 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Array.isArray(ado.repos) || ado.repos.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
 
   const seen = new Set<string>();
+  const sonarqube = sonarServer(root.sonarqube);
   const repos = ado.repos.map((entry, i): RepoConfig => {
     const where = `azureDevOps.repos[${i}]`;
     const repo = obj(entry, where);
@@ -310,6 +315,7 @@ export function parseConfig(text: string): FactoryConfig {
       ...(repo.plan === undefined || repo.plan === null ? {} : { plan: flag(repo.plan, `${where}.plan`) }),
       ...(repo.openspec === undefined || repo.openspec === null ? {} : { openspec: flag(repo.openspec, `${where}.openspec`) }),
       ...dotnetFormat(repo.dotnetFormat, `${where}.dotnetFormat`, workspace),
+      ...sonarProject(repo.sonarqube, `${where}.sonarqube`, sonarqube !== undefined),
     };
   });
 
@@ -443,6 +449,7 @@ export function parseConfig(text: string): FactoryConfig {
       gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}),
     },
     goalBudget,
+    ...(sonarqube ? { sonarqube } : {}),
     pullRequests: { footer },
     questions: { enabled: questions.enabled === undefined ? false : flag(questions.enabled, "questions.enabled"), max: questionsMax, waitMinutes: questionsWait },
     feedback: {
@@ -476,6 +483,29 @@ function openspecSettings(value: unknown): FactoryConfig["openspec"] {
 }
 
 const INSIDE = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[A-Za-z0-9._\/ -]{1,200}$/;
+
+/** `sonarqube: { url }`: the server, over https only, since the broker sends its token there. */
+function sonarServer(value: unknown): { url: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = str(obj(value, "sonarqube").url, "sonarqube.url").replace(/\/+$/, "");
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new ConfigError(`sonarqube.url must be an address like https://sonarqube.example.com, not "${text}"`);
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new ConfigError("sonarqube.url must be an https address without a user name, query or fragment");
+  return { url: text };
+}
+
+/** `repos[].sonarqube`: the repository's project key, as a string or as `{ project }`. */
+function sonarProject(value: unknown, where: string, server: boolean): { sonarqube?: { project: string } } {
+  if (value === undefined || value === null) return {};
+  if (!server) throw new ConfigError(`${where} is set, but there is no sonarqube.url to ask`);
+  const project = typeof value === "string" ? str(value, where) : str(obj(value, where).project, `${where}.project`);
+  if (!/^[A-Za-z0-9_.:-]{1,400}$/.test(project)) throw new ConfigError(`${where} must be the project's key in SonarQube (letters, digits, "-", "_", "." and ":")`);
+  return { sonarqube: { project } };
+}
 
 /** `dotnetFormat: true`, or its settings. The .editorconfig may come from a repository alongside, named by its path. */
 function dotnetFormat(value: unknown, where: string, workspace: Pick<RepoConfig, "alongside">): { dotnetFormat?: DotnetFormat } {
