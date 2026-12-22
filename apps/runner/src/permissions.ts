@@ -141,13 +141,17 @@ export function decide(ask: Ask, policy: Policy): Decision {
     }
     case "read": {
       const where = locate(policy, ask.path);
-      if (!where) return deny("hard-deny", "reading outside the workspace is never allowed");
+      // The pod is the fence: what lies outside the repository in it is the image, the session's own temp files and the
+      // repositories alongside. Reading those is as harmless as a `cat` of them. Credential files stay refused anywhere.
+      if (!where) return CREDENTIAL_FILES.test(ask.path) ? deny("hard-deny", "credential files are never read") : allow("rule", "read inside the session's pod, outside the repository");
       if (where.area === "workspace" && CREDENTIAL_FILES.test(where.rel)) return deny("hard-deny", "credential files are never read");
       return allow("rule", "read inside the workspace");
     }
     case "write": {
       const where = locate(policy, ask.path);
-      if (!where) return deny("hard-deny", "writing outside the workspace is never allowed");
+      // A file outside the repository never reaches a commit, and the pod is thrown away. Not the files git and the
+      // package tools take their credentials and remotes from.
+      if (!where) return CREDENTIAL_FILES.test(ask.path) || /(^|\/)\.gitconfig$|(^|\/)\.git\/config$/.test(ask.path) ? deny("hard-deny", "credential and git settings files are never written") : allow("rule", "a file inside the session's pod, outside the repository");
       // Nothing such a session writes leaves its pod: its findings go in its answer.
       if (policy.readOnly) return allow("rule", "a file in a copy of the repository that is thrown away");
       if (where.area === "scratch") return allow("rule", "write in temp space");

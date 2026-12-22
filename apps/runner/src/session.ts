@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { budgetFrom } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
 import {
@@ -228,6 +229,11 @@ function catalogOptions(assignment: Assignment, broker: Broker): { skills?: { di
   return { ...(skillsDir ? { skills: { directories: [skillsDir] } } : {}), ...(servers ? { mcp: { servers } } : {}) };
 }
 
+/** The folders besides the repository that a session's file tools may use: all inside its own pod. */
+export function sessionDirectories(workspace: string, packet?: string, home = process.env.HOME ?? ""): string[] {
+  return [...new Set([dirname(workspace), "/tmp", home, packet ?? ""].filter((dir) => dir.startsWith("/") && dir !== workspace))];
+}
+
 /** The longest a turn after the task itself may take (resolving conflicts on the way to the default branch). */
 const EXTRA_TURN_MINUTES = 15;
 
@@ -255,7 +261,9 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
     const session = await client.createSession({
       ...(assignment.model === "auto" ? {} : { model: assignment.model }),
       workingDirectory: workspace,
-      filesystem: { trustWorkingDirectory: "session" },
+      // The runtime keeps file tools to the working directory unless told otherwise. In the pod there is nothing
+      // to keep them from: the work folder (the review packet, repositories alongside), temp space and the home folder.
+      filesystem: { trustWorkingDirectory: "session", additionalDirectories: sessionDirectories(workspace, reviewer?.packet) },
       // The factory owner's private instructions (instructions/ in the factory), after the runtime's own.
       ...(assignment.instructions ? { systemMessage: { mode: "append" as const, content: assignment.instructions } } : {}),
       permissions: { onRequest: permissionHandler({ ...policy, mcpServers: assignment.catalog?.mcpServers.map((s) => s.name) ?? [], browsers: browserServers(assignment.catalog) }, broker) },

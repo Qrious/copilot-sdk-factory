@@ -737,6 +737,15 @@ any command inside the workspace. `routine` and `critical` allow git, package
 restore, read-only commands and the repository's declared commands, and refuse
 the rest. Phase 3 adds asking a person.
 
+Files are not kept to the repository's folder. A session's file tools may read
+and write anywhere in its pod (the work folder with the repositories alongside,
+temp space, the home folder), because the pod is the fence and nothing outside
+the repository reaches a commit. Inside the repository the paths only a person
+changes stay refused, and credential files and git's settings files are
+refused wherever they are. This rule is covered by unit tests; that the
+Copilot runtime itself now lets its file tools out of the working folder
+(`additionalDirectories`) has not been tried in a real session.
+
 **Egress** is set in [apps/egress/allowlist.txt](apps/egress/allowlist.txt):
 the Copilot hosts, npm, nuget.org, and Azure Artifacts' download storage.
 

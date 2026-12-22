@@ -295,7 +295,7 @@ The runner is a small program in the session image. It:
 Each tool call goes through `onPreToolUse` and the permission callback. The
 handler resolves it at the first rung that has an answer:
 
-1. **Hard deny.** Never allowed in any tier: changing remotes, reading outside the workspace and temp, credential files, `az`, `kubectl`, deploy and publish commands, editing protected paths (pipelines, `openspec/specs/**` before the archive step, other goals' change folders, and artifacts of stages already accepted unless the update step is running).
+1. **Hard deny.** Never allowed in any tier: changing remotes, credential files wherever they are, `az`, `kubectl`, deploy and publish commands, editing protected paths (pipelines, `openspec/specs/**` before the archive step, other goals' change folders, and artifacts of stages already accepted unless the update step is running).
 2. **Rule allow.** Reads and writes inside the workspace; the repo's declared build, test, lint and format commands; git, including `git push` to the assigned repo; package restore through the feed proxy and the allowlisted public registries.
 3. **Tier policy.** Exploration allows unknown shell commands inside the workspace. Routine allows them if a classifier call (a cheap model, given the command, the plan and the tier) rates them consistent with the plan. Critical skips the classifier.
 4. **Ask a person.** The request is parked, shows up in the UI's inbox with the command, the plan step it belongs to and the classifier's view, and waits up to a timeout. No answer means deny, and the agent is told why so it can try another way.

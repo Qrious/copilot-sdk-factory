@@ -62,19 +62,28 @@ test("anything else depends on the tier", () => {
   assert.equal(decide({ kind: "other", what: "mcp tool x" }, policy("exploration")).verdict, "allow");
 });
 
-test("files: the workspace and temp space only, minus protected and credential paths", () => {
+test("files: anywhere in the pod, minus protected paths in the repository and credential files anywhere", () => {
   const read = (path: string) => decide({ kind: "read", path }, policy()).verdict;
   const write = (path: string) => decide({ kind: "write", path }, policy()).verdict;
   assert.equal(read("src/Orders.cs"), "allow");
   assert.equal(read("/work/repo/src/Orders.cs"), "allow");
-  assert.equal(read("/etc/passwd"), "deny");
-  assert.equal(read("../other/secret.txt"), "deny");
-  assert.equal(read("/work/repo-other/file"), "deny", "a sibling directory with the same prefix is outside");
+  // Outside the repository is still inside the pod, which is the fence: the image, repositories alongside, the home folder.
+  assert.equal(read("/etc/passwd"), "allow");
+  assert.equal(read("../other/src/Shared.cs"), "allow");
+  assert.equal(read("/work/repo-other/file"), "allow");
+  assert.equal(read("/home/node/.npmrc"), "deny", "credential files are refused wherever they are");
+  assert.equal(read("../other/.env"), "deny");
   assert.equal(read(".env"), "deny");
   assert.equal(read("/tmp/out.log"), "allow");
   assert.equal(write("src/Orders.cs"), "allow");
   assert.equal(write("/tmp/scratch.txt"), "allow");
-  assert.equal(write("/root/.bashrc"), "deny");
+  assert.equal(write("/home/node/notes.md"), "allow", "outside the repository nothing reaches a commit");
+  assert.equal(write("/work/other/src/a.ts"), "allow");
+  assert.equal(write("/home/node/.gitconfig"), "deny");
+  assert.equal(write("/work/other/.git/config"), "deny");
+  assert.equal(write("/home/node/.netrc"), "deny");
+  // A sibling folder is not the repository: its AGENTS.md is not this goal's instructions.
+  assert.equal(write("/work/repo-other/file"), "allow");
   assert.equal(write(".git/config"), "deny");
   assert.equal(write("azure-pipelines.yml"), "deny");
   for (const instructions of ["AGENTS.md", ".github/copilot-instructions.md", ".github/skills/openspec-apply/SKILL.md", "openspec/config.yaml"]) {
@@ -124,10 +133,11 @@ test("a review session may run commands in its own copy, and pushes and fetches 
   assert.match(ask("curl https://example.com/x").reason, /fetches nothing/);
   assert.equal(decide({ kind: "read", path: "src/a.ts" }, reviewer).verdict, "allow");
   assert.equal(decide({ kind: "read", path: "/work/review/change.diff" }, reviewer).verdict, "allow");
-  assert.equal(decide({ kind: "read", path: "/etc/passwd" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "read", path: "/etc/passwd" }, reviewer).verdict, "allow");
   assert.equal(decide({ kind: "write", path: "src/a.ts" }, reviewer).verdict, "allow", "its copy is thrown away");
   assert.equal(decide({ kind: "write", path: "/work/review/note.md" }, reviewer).verdict, "allow");
-  assert.equal(decide({ kind: "write", path: "/etc/passwd" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "write", path: "/tmp/notes.md" }, reviewer).verdict, "allow");
+  assert.equal(decide({ kind: "write", path: "/home/node/.gitconfig" }, reviewer).verdict, "deny");
   assert.equal(decide({ kind: "url", url: "https://example.com" }, reviewer).verdict, "deny");
   assert.equal(decide({ kind: "mcp", server: "docs", tool: "search", readOnly: true }, reviewer).verdict, "deny");
 });

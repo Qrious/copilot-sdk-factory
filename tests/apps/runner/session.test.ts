@@ -68,3 +68,10 @@ test("prompt: the agent is told how to ask the person only when questions are on
   assert.match(prompt({ ...base, questions: { max: 2, waitMinutes: 10 } }), /# Asking the person[\s\S]*```question/);
   assert.doesNotMatch(prompt(base), /Asking the person/);
 });
+
+test("a session's file tools may use its work folder, temp space, home and the review packet, besides the repository", async () => {
+  const { sessionDirectories } = await import("../../../apps/runner/src/session.ts");
+  assert.deepEqual(sessionDirectories("/work/repo", undefined, "/home/node"), ["/work", "/tmp", "/home/node"]);
+  assert.deepEqual(sessionDirectories("/work/repo", "/work/review", "/home/node"), ["/work", "/tmp", "/home/node", "/work/review"]);
+  assert.deepEqual(sessionDirectories("/work/repo", undefined, ""), ["/work", "/tmp"]);
+});
