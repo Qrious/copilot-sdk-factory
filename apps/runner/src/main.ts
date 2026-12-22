@@ -52,6 +52,7 @@ async function review(assignment: Assignment): Promise<ReviewReport> {
 /** A plan session: it reads the repository and reports whether the task is clear, and how it would be built. It changes nothing. */
 async function plan(assignment: Assignment): Promise<PlanReport> {
   broker.event("runner.start", `Plan session for "${assignment.title}" in ${assignment.repoId}, check ${assignment.plan!.round}`);
+  await requireNodeGuard();
   mkdirSync(workRoot, { recursive: true });
   const workspace = `${workRoot}/${assignment.path}`;
   const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
