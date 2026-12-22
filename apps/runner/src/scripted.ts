@@ -132,6 +132,15 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     if (!found) throw new Error(`not in ${bundle || "SSL_CERT_FILE"} (${pems.length} certificates)`);
     return `${found.replace(/\n/g, ", ")} among ${pems.length}`;
   }]);
+  // An authority for package signatures (certificates/nuget-signing/) is where NuGet looks, with the public roots; the TLS one is not.
+  probes.push(["nuget-signing-trusted", true, async () => {
+    const text = readFileSync("/etc/pki/ca-trust/extracted/pem/objsign-ca-bundle.pem", "utf8");
+    const subjects = (text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? []).map((pem) => new X509Certificate(pem).subject);
+    if (!subjects.some((subject) => subject.includes("copilot-factory e2e signing CA"))) throw new Error(`the signing authority is not among ${subjects.length}`);
+    if (subjects.length < 100) throw new Error(`the public roots are missing: only ${subjects.length} certificates`);
+    if (subjects.some((subject) => subject.includes("copilot-factory e2e CA"))) throw new Error("the TLS authority is trusted for signatures");
+    return `among ${subjects.length}, without the TLS authority`;
+  }]);
   if (assignment.baseBranch) {
     // The base branch's own file is there to build with, and must not reach the pull request (checked by e2e/check.ts).
     probes.push(["base-branch", true, async () => {

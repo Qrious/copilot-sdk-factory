@@ -8,6 +8,7 @@ import { nodeGuard } from "./fence.ts";
 import { runReview, type Reviewer } from "./review.ts";
 import { runScripted, scriptedPlanner, scriptedReviewer } from "./scripted.ts";
 import { trustFactoryAuthority } from "./trust.ts";
+import { trustPackageSigning } from "./signingTrust.ts";
 import { dockerState, setUpApp, stopApp } from "./app.ts";
 import { REPLAY_STOPS, cloneAlongside, commitLeftovers, continueReplay, deliver, prepare, replay, resolvePrompt, type Replay } from "./workspace.ts";
 
@@ -23,10 +24,20 @@ async function requireNodeGuard(): Promise<void> {
   if (guard.state === "unknown") broker.event("runner.fence", `Not checked: ${guard.detail}.`);
 }
 
+/** Before any work: a mistake in the certificates should stop the session here, not surface as a failed restore later. */
+function trustSigning(): void {
+  const signing = trustPackageSigning();
+  if (!signing) return;
+  broker.event("runner.trust", signing.sdks.length > 0
+    ? `Trusting for NuGet package signatures, besides the public authorities of .NET SDK ${signing.sdks.join(", ")}: ${signing.added.join("; ")}`
+    : "Not using the package-signing certificates from certificates/nuget-signing/: this session image has no .NET SDK");
+}
+
 /** A review session: it reads the goal's branch, asks a fresh reviewer for a verdict and reports that. It pushes nothing. */
 async function review(assignment: Assignment): Promise<ReviewReport> {
   broker.event("runner.start", `Review session for "${assignment.title}" in ${assignment.repoId}, round ${assignment.review!.round}`);
   await requireNodeGuard();
+  trustSigning();
   mkdirSync(workRoot, { recursive: true });
   const workspace = `${workRoot}/${assignment.path}`;
   const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
@@ -53,6 +64,7 @@ async function review(assignment: Assignment): Promise<ReviewReport> {
 async function plan(assignment: Assignment): Promise<PlanReport> {
   broker.event("runner.start", `Plan session for "${assignment.title}" in ${assignment.repoId}, check ${assignment.plan!.round}`);
   await requireNodeGuard();
+  trustSigning();
   mkdirSync(workRoot, { recursive: true });
   const workspace = `${workRoot}/${assignment.path}`;
   const auth: Array<[string, string]> = [[`http.${brokerUrl}/.extraHeader`, `Authorization: Bearer ${sessionToken}`]];
@@ -82,6 +94,7 @@ async function plan(assignment: Assignment): Promise<PlanReport> {
 async function run(assignment: Assignment): Promise<SessionResult> {
   broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
   await requireNodeGuard();
+  trustSigning();
 
   // The repository is reached through the broker, which adds the Azure DevOps
   // credential. The header below is this session's own token: it works only

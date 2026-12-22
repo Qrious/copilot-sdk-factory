@@ -140,10 +140,11 @@ test("the session job is fenced", async () => {
   assert.equal(pod.automountServiceAccountToken, false);
   assert.equal(pod.dnsPolicy, "None");
   assert.deepEqual(pod.dnsConfig, { nameservers: ["10.43.0.53"] });
-  // Only the public part of the factory's certificate authority is mounted.
+  // Only certificates are mounted, and those for package signatures apart from those for TLS.
   assert.deepEqual(pod.volumes, [
     { name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } },
     { name: "extra-ca", configMap: { name: "cf-extra-ca", optional: true } },
+    { name: "nuget-signing-ca", configMap: { name: "cf-nuget-signing-ca", optional: true } },
   ]);
   // A session is told nothing about the node it runs on; only the e2e test's stand-in agent gets the node's address, to check it is out of reach.
   const names = (j: unknown) => (j as { spec: { template: { spec: { containers: Array<{ env: Array<{ name: string }> }> } } } }).spec.template.spec.containers[0]!.env.map((e) => e.name);

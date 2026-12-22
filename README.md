@@ -320,6 +320,12 @@ run `bootstrap/deploy.sh`. The session pods (.NET, Node and npm, the Copilot
 runtime, curl, and a session's Docker engine) and the broker then trust it.
 Details in [certificates/README.md](certificates/README.md).
 
+That is for TLS only. If your organization signs its NuGet packages with its
+own authority (restore reports NU3018), put that authority's root certificate
+in `certificates/nuget-signing/` as well. It is a separate choice, on top of
+the .NET SDK's public signing roots; see
+[Package-signing certificates](certificates/README.md#package-signing-certificates).
+
 ### Private instructions
 
 Markdown files in `instructions/` are given to the agent as system
@@ -679,6 +685,14 @@ tested with the in-memory store; the Postgres statement that claims a state
 was tried by hand against Postgres 17 with one connection, not with two
 racing, and the Postgres transaction for the token write has not been run.
 
+Trust for package signatures (`certificates/nuget-signing/`) is covered by
+unit tests and by `e2e/nuget-signing.sh`. In the session image, as the
+unprivileged user and with verification required, both installed .NET 10 SDKs
+refused a signed and timestamped package before its authority was opted in and
+restored it after, and still accepted a package from nuget.org. That was a
+throwaway authority in plain Docker: it has not run under Sysbox, with a real
+company authority or with a private feed, nor with an SDK other than .NET 10.
+
 A repository alongside from a local clone is checked by unit tests with a real
 `git clone`, and by the end-to-end test with a clone inside its cluster. The
 `bootstrap/deploy.sh` step that mounts your `local-repos/` folder under WSL2,
@@ -721,7 +735,7 @@ notes under `docs/spikes/` yet):
 | `apps/web` | The board (React) |
 | `packages/shared` | Types, the `factory.yaml` loader, session tokens |
 | `instructions/` | Your private instructions for the agent (git-ignored, apart from the README and examples) |
-| `certificates/` | Extra certificate authorities, such as a company's TLS-inspecting proxy (git-ignored, apart from the README) |
+| `certificates/` | Extra certificate authorities, such as a company's TLS-inspecting proxy, and in `nuget-signing/` those trusted for NuGet package signatures (git-ignored, apart from the README) |
 | `deploy/` | Kubernetes manifests (kustomize) |
 | `bootstrap/` | WSL2 setup, image build, deploy, port-forward, certificates |
 | `e2e/` | The end-to-end test |

@@ -52,6 +52,14 @@ done
 rm -rf "$certs_dir"
 echo "Extra certificate authorities: $cert_count"
 
+# Authorities trusted for NuGet package signatures (certificates/nuget-signing/,
+# git-ignored). A separate opt-in: the ones above are for TLS and never count
+# here, and these are not trusted for TLS. Only session pods get them.
+signing_dir="$(mktemp -d)"
+bootstrap/signing-certs.sh certificates/nuget-signing "$signing_dir"
+kubectl -n cf-sessions create configmap cf-nuget-signing-ca --from-file="$signing_dir" --dry-run=client -o yaml | kubectl apply -f -
+rm -rf "$signing_dir"
+
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt --dry-run=client -o yaml | kubectl apply -f -
 
 exists() { kubectl -n cf-control get secret "$1" >/dev/null 2>&1; }

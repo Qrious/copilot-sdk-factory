@@ -67,6 +67,13 @@ ENV NODE_ENV=production \
     # does not pass; checking them online would only add timeouts to restore.
     NUGET_CERT_REVOCATION_MODE=offline \
     NUGET_XMLDOC_MODE=skip
+# Where NuGet looks for code-signing roots before an SDK's own. The link leads
+# nowhere, and NuGet uses the SDK's roots, unless the operator opted authorities
+# in (certificates/nuget-signing/): then the runner, which is not root, writes
+# the bundle it points to (apps/runner/src/signingTrust.ts).
+RUN install -d -o node -g node -m 0755 /var/lib/factory-trust \
+ && mkdir -p /etc/pki/ca-trust/extracted/pem \
+ && ln -s /var/lib/factory-trust/objsign-ca-bundle.pem /etc/pki/ca-trust/extracted/pem/objsign-ca-bundle.pem
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/

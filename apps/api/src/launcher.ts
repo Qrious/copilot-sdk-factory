@@ -71,6 +71,7 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
           volumes: [
             { name: "factory-trust", configMap: { name: "cf-session-trust", optional: true } },
             { name: "extra-ca", configMap: { name: "cf-extra-ca", optional: true } },
+            { name: "nuget-signing-ca", configMap: { name: "cf-nuget-signing-ca", optional: true } },
           ],
           containers: [
             {
@@ -92,6 +93,8 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
                 { name: "factory-trust", mountPath: "/etc/factory-trust", readOnly: true },
                 // Extra authorities, such as a company's TLS-inspecting proxy (certificates/).
                 { name: "extra-ca", mountPath: "/etc/factory-extra-ca", readOnly: true },
+                // Authorities trusted for NuGet package signatures only (certificates/nuget-signing/).
+                { name: "nuget-signing-ca", mountPath: "/etc/factory-nuget-signing-ca", readOnly: true },
               ],
               resources: {
                 requests: { memory, cpu: "250m" },

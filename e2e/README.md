@@ -41,6 +41,12 @@ most of it building the images (the runner carries the .NET SDK).
 
 The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
+A probe also checks that an authority for package signatures (`cf-nuget-signing-ca`) is in the bundle NuGet reads, with the SDKs' public roots and without the TLS authority.
+
+## Package signatures (`e2e/nuget-signing.sh`)
+
+A separate check of under a minute, without a cluster: it signs a package with a throwaway authority and restores it in the session image, with verification required and every installed SDK. It must be refused with nothing opted in, refused with the authority trusted for TLS only, and restored once opted in, while a package from nuget.org keeps verifying. Run it after changing `signingTrust.ts` or the .NET part of `Dockerfile.runner`. `IMAGE` names another runner image; `OFFLINE=1` leaves out the timestamp and the nuget.org package.
+
 ## Options
 
 - `KEEP=1` leaves the cluster running and prints its KUBECONFIG. Delete it with `docker rm -f cf-e2e`.
