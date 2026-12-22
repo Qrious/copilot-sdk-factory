@@ -257,7 +257,8 @@ export class Factory {
 
   async resume(): Promise<FactoryStatus> {
     // Failures before the resume have been looked at; the count starts again.
-    await this.store.setState({ paused: false, since: new Date().toISOString(), failuresInRow: 0 });
+    const { budget } = await this.store.getState();
+    await this.store.setState({ paused: false, since: new Date().toISOString(), failuresInRow: 0, ...(budget ? { budget } : {}) });
     await this.publishStatus();
     void this.tick();
     return this.status();
@@ -477,6 +478,8 @@ export class Factory {
     const budget = events.filter((event) => event.type === "session.quota").map((event) => budgetFrom(event.data, event.at)).findLast((b) => b !== undefined);
     if (budget) {
       this.budget = budget;
+      // Kept with the factory's state too, so the board still shows it after the API starts again.
+      await this.store.setState({ ...(await this.store.getState()), budget });
       await this.publishStatus();
     }
   }
@@ -972,7 +975,7 @@ export class Factory {
     const limit = this.config.sessions.pauseAfterFailures;
     if (failed && failuresInRow >= limit && !state.paused) {
       log("factory paused by stop trigger", { failuresInRow });
-      await this.store.setState({ paused: true, reason: `${failuresInRow} sessions in a row failed. Look at why before resuming.`, by: "trigger", since: new Date().toISOString(), failuresInRow });
+      await this.store.setState({ paused: true, reason: `${failuresInRow} sessions in a row failed. Look at why before resuming.`, by: "trigger", since: new Date().toISOString(), failuresInRow, ...(state.budget ? { budget: state.budget } : {}) });
     } else {
       await this.store.setState({ ...state, failuresInRow });
     }

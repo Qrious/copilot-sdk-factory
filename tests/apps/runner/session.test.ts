@@ -75,3 +75,23 @@ test("a session's file tools may use its work folder, temp space, home and the r
   assert.deepEqual(sessionDirectories("/work/repo", "/work/review", "/home/node"), ["/work", "/tmp", "/home/node", "/work/review"]);
   assert.deepEqual(sessionDirectories("/work/repo", undefined, ""), ["/work", "/tmp"]);
 });
+
+test("the account's budget is read by asking, reported once per change, and never fails a session", async () => {
+  const { readBudget } = await import("../../../apps/runner/src/session.ts");
+  const sent: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  const broker = { event: (type: string, _text: string, data?: Record<string, unknown>) => void sent.push({ type, ...(data ? { data } : {}) }) } as unknown as Parameters<typeof readBudget>[1];
+  const logged: string[] = [];
+  const snapshot = (left: number) => ({ quotaSnapshots: { premium_interactions: { isUnlimitedEntitlement: false, entitlementRequests: 300, usedRequests: 300 - left * 3, remainingPercentage: left, login: "someone" } } });
+  await readBudget(async () => snapshot(50), broker, (text) => logged.push(text));
+  await readBudget(async () => snapshot(50), broker, (text) => logged.push(text));
+  await readBudget(async () => snapshot(49), broker, (text) => logged.push(text));
+  assert.deepEqual(sent, [
+    { type: "session.quota", data: { unit: "requests", remainingPercent: 50, available: 150, entitled: 300 } },
+    { type: "session.quota", data: { unit: "requests", remainingPercent: 49, available: 147, entitled: 300 } },
+  ]);
+  // A read that fails, or holds nothing, is said once in the pod's log and nowhere else.
+  await readBudget(async () => { throw new Error("not available for this account"); }, broker, (text) => logged.push(text));
+  await readBudget(async () => ({ quotaSnapshots: {} }), broker, (text) => logged.push(text));
+  assert.equal(sent.length, 2);
+  assert.deepEqual(logged, ["The account's quota could not be read: not available for this account"]);
+});

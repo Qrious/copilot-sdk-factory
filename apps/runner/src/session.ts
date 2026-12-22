@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { budgetFrom } from "@cf/shared/usage";
+import { budgetFrom, budgetFromSnapshots } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
@@ -57,6 +57,36 @@ export function permissionHandler(policy: Policy, broker: Broker): PermissionHan
 
 let lastQuota = "";
 
+/** Only the amounts go on, nothing about the account, and only a change is worth an event. */
+function reportBudget(budget: ReturnType<typeof budgetFrom>, broker: Broker): boolean {
+  if (!budget) return false;
+  const { at: _at, ...amounts } = budget;
+  const text = JSON.stringify(amounts);
+  if (text !== lastQuota) broker.event("session.quota", "", amounts);
+  lastQuota = text;
+  return true;
+}
+
+/**
+ * Asks the runtime what the account has left. The observations that come with
+ * model calls may hold no amounts at all (an admission only), so the board
+ * would show nothing; this read does not depend on them. It is best effort:
+ * a session never fails over it, and the reason goes to the pod's log once.
+ */
+let quotaReadFailed = false;
+export async function readBudget(getQuota: () => Promise<{ quotaSnapshots?: unknown }>, broker: Broker, log: (text: string) => void = console.error): Promise<void> {
+  try {
+    const answer = await getQuota();
+    if (!reportBudget(budgetFromSnapshots(answer?.quotaSnapshots, new Date().toISOString()), broker) && !quotaReadFailed) {
+      quotaReadFailed = true;
+      log(`The account's quota holds nothing to show (${Object.keys((answer?.quotaSnapshots as object | undefined) ?? {}).join(", ") || "no quota types"})`);
+    }
+  } catch (problem) {
+    if (!quotaReadFailed) log(`The account's quota could not be read: ${problem instanceof Error ? problem.message : String(problem)}`.slice(0, 300));
+    quotaReadFailed = true;
+  }
+}
+
 /** Turns the SDK's event stream into the few lines the board shows. Everything else stays in the pod's log. */
 function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
   switch (event.type) {
@@ -86,18 +116,10 @@ function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
       broker.event(event.type, "", { model, inputTokens, outputTokens, cacheReadTokens, reasoningTokens, cost, duration });
       break;
     }
-    case "session.quota_observation": {
-      // What the subscription has left, for the board. Only the amounts go on: nothing about the account.
-      const budget = budgetFrom(event.data.observation as unknown as Record<string, unknown>, new Date().toISOString());
-      if (budget) {
-        const { at: _at, ...amounts } = budget;
-        // It comes with every model call; only a change is worth an event.
-        const text = JSON.stringify(amounts);
-        if (text !== lastQuota) broker.event("session.quota", "", amounts);
-        lastQuota = text;
-      }
+    case "session.quota_observation":
+      // What the subscription has left, for the board. It comes with every model call, and often without amounts.
+      reportBudget(budgetFrom(event.data.observation as unknown as Record<string, unknown>, new Date().toISOString()), broker);
       break;
-    }
     case "session.error":
       broker.event(event.type, JSON.stringify(event.data).slice(0, 1000));
       break;
@@ -270,6 +292,9 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       // Skills and MCP servers managed on the board (catalog.ts).
       ...catalogOptions(assignment, broker),
     });
+    // What the subscription has left: asked at the start, and again after each turn.
+    const budget = () => readBudget(() => client.rpc.account.getQuota({}), broker);
+    void budget();
     let onIdle = () => {};
     session.on((event) => {
       forward(event, broker, output);
@@ -286,6 +311,7 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       const ended = await Promise.race([idle, timeout]);
       clearTimeout(timer);
       if (ended === "timeout") await session.abort().catch(() => {});
+      await budget();
       return ended;
     };
     const ended = await turn(reviewer?.prompt ?? prompt(assignment), reviewer?.minutes ?? assignment.timeoutMinutes);

@@ -41,3 +41,41 @@ export function budgetFrom(data: Record<string, unknown> | undefined, at: string
     ...(reset !== undefined && reset > 0 && reset < 8.64e15 ? { resetAt: reset } : {}),
   };
 }
+
+/** The quota a person's requests to a model count against, when the account reports several. */
+const PREFERRED = ["premium_interactions", "premium_requests", "chat"];
+
+/**
+ * The same amounts from the account's quota snapshots (the SDK's
+ * `account.getQuota`), keyed by quota type. The one that is shown is the
+ * budget that model requests count against when it is there, else the one
+ * with the least left; unlimited only when every one of them is.
+ */
+export function budgetFromSnapshots(snapshots: unknown, at: string): Budget | undefined {
+  if (typeof snapshots !== "object" || snapshots === null) return undefined;
+  const all = Object.entries(snapshots as Record<string, unknown>).flatMap(([key, value]) => {
+    if (typeof value !== "object" || value === null) return [];
+    const snap = value as Record<string, unknown>;
+    const unlimited = snap.isUnlimitedEntitlement === true || snap.entitlementRequests === -1;
+    const percent = amount(snap.remainingPercentage);
+    if (!unlimited && percent === undefined) return [];
+    return [{ key, snap, unlimited, percent: percent ?? 100 }];
+  });
+  const limited = all.filter((entry) => !entry.unlimited);
+  if (all.length === 0) return undefined;
+  if (limited.length === 0) return { at, unlimited: true };
+  const chosen = PREFERRED.map((key) => limited.find((entry) => entry.key === key)).find((entry) => entry !== undefined) ?? limited.reduce((least, entry) => (entry.percent < least.percent ? entry : least));
+  const entitled = amount(chosen.snap.entitlementRequests);
+  const used = amount(chosen.snap.usedRequests);
+  const reset = typeof chosen.snap.resetDate === "string" ? Date.parse(chosen.snap.resetDate) : NaN;
+  return budgetFrom(
+    {
+      unit: "requests",
+      remainingPercent: chosen.percent,
+      ...(entitled !== undefined ? { entitled } : {}),
+      ...(entitled !== undefined && used !== undefined ? { available: Math.max(0, Math.round((entitled - used) * 100) / 100) } : {}),
+      ...(Number.isFinite(reset) ? { resetAt: reset } : {}),
+    },
+    at,
+  );
+}

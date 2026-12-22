@@ -285,6 +285,8 @@ export interface FactoryState {
   since?: string;
   /** Sessions that failed in a row, for the stop trigger. Reset by a good run and by resuming. */
   failuresInRow?: number;
+  /** What the subscription had left when a session last reported it. Kept here so it is still known after a restart. */
+  budget?: Budget;
 }
 
 /** What the board shows about the factory as a whole. */

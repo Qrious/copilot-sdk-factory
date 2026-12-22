@@ -405,6 +405,12 @@ test("usage: a goal adds up what its model calls used, and the status carries th
   // A report with nothing readable in it leaves the last budget in place.
   await factory.record(goal.id, [{ at, type: "session.quota", text: "", data: { remainingPercent: "all of it" } }]);
   assert.equal((await factory.status()).budget?.remainingPercent, 72);
+  // It is still known after the API starts again, and after a pause and a resume.
+  const restarted = new Factory(roomy, store, new FakeLauncher(), "key", { pullRequests: new FakePullRequests(), prCheckMs: 0 });
+  assert.equal((await restarted.status()).budget?.remainingPercent, 72);
+  await restarted.pause({});
+  await restarted.resume();
+  assert.equal((await restarted.status()).budget?.remainingPercent, 72);
 });
 
 test("branch names: from factory.yaml's pattern, then from the one set on the board; goals that exist keep theirs", async () => {

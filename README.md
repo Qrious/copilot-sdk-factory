@@ -617,6 +617,22 @@ off: one session can take a goal past a token or request limit, and
 `sessions.timeoutMinutes` is what bounds a single session. A model that
 reports no cost never reaches `goalBudget.cost`.
 
+### What the subscription has left
+
+The board's header shows the share of the Copilot subscription's budget that
+is left, as a session last reported it. The runner asks the Copilot runtime
+for the account's quota when a session starts and after each turn, and sends
+on only the amounts, nothing about the account. Where the account reports
+several quotas, the one for premium requests is shown, else the one with the
+least left. The figure is kept with the factory's state, so it is still there
+after the API restarts; it changes only when a session runs.
+
+When the runtime cannot say (the read fails, or the account reports no
+amounts), the board shows no figure rather than a wrong one, and the reason
+is in the session pod's log once. This is covered by unit tests, and the
+runtime is known to have the call. It has not been seen with a real
+subscription.
+
 ### Questions from the agent
 
 Without this a session that hits a choice only you can make either guesses or
