@@ -7,7 +7,7 @@ import {
 import type { MCPServerConfig } from "@microsoft/copilot-sdk";
 import { askingRule, type Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
-import { mcpServers, writeSkills } from "./catalog.ts";
+import { browserServers, mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
 import { ShellOutput } from "./shellOutput.ts";
 
@@ -258,7 +258,7 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       filesystem: { trustWorkingDirectory: "session" },
       // The factory owner's private instructions (instructions/ in the factory), after the runtime's own.
       ...(assignment.instructions ? { systemMessage: { mode: "append" as const, content: assignment.instructions } } : {}),
-      permissions: { onRequest: permissionHandler({ ...policy, mcpServers: assignment.catalog?.mcpServers.map((s) => s.name) ?? [] }, broker) },
+      permissions: { onRequest: permissionHandler({ ...policy, mcpServers: assignment.catalog?.mcpServers.map((s) => s.name) ?? [], browsers: browserServers(assignment.catalog) }, broker) },
       // Skills and MCP servers managed on the board (catalog.ts).
       ...catalogOptions(assignment, broker),
     });

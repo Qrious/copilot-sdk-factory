@@ -143,3 +143,13 @@ test("on a branch that was there before the task, a push that replaces or remove
   for (const command of ["git push -u origin feature/x", "git push origin feature/x", "git push"]) assert.equal(decide({ kind: "shell", command }, p).verdict, "allow", command);
   assert.equal(decide({ kind: "shell", command: "git push --force origin factory/abc" }, { ...p, keepHistory: false }).verdict, "allow", "a goal's own branch is its own");
 });
+
+test("the session image's own browser is usable in every tier, a server by another command is not, and nothing is installed", () => {
+  const routine = { workspace: "/work/repo", tier: "routine" as const, commands: {}, scratch: [], mcpServers: ["browser", "other"], browsers: ["browser"] };
+  const click = { kind: "mcp" as const, server: "browser", tool: "browser_click", readOnly: false };
+  assert.equal(decide(click, routine).verdict, "allow");
+  assert.equal(decide(click, { ...routine, tier: "critical" }).verdict, "allow");
+  assert.equal(decide({ ...click, server: "other" }, routine).verdict, "deny", "another server's changing tool still follows the tier");
+  assert.match(decide({ ...click, tool: "browser_install" }, routine).reason, /already in the session image/);
+  assert.equal(decide({ ...click, server: "unknown" }, { ...routine, browsers: ["unknown"] }).verdict, "deny", "only a server the factory configured");
+});

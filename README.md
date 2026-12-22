@@ -730,6 +730,31 @@ deleting it; sessions started after a change get it.
 - **Command MCP servers** (stdio, such as `npx -y <package>`): they run inside the session pod, so their environment is visible to the agent (never put a secret in it) and they reach only allowlisted hosts.
 - A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, tools that declare themselves read-only by rule, everything else by the goal's tier.
 
+#### A browser for the agent (Playwright)
+
+The session image carries the Playwright MCP server and the Chromium it
+drives, so the agent can open the product it started in the session
+(`run` in `factory.yaml`), click through it, read the page and its console,
+and take a snapshot. Nothing is downloaded in a session.
+
+It is off until you add it: in the Factory view choose "Add an MCP server",
+"A command in the session", then "Use the built-in browser". That fills in
+the command `factory-browser`; pick the repositories it is for, which is
+most useful for the ones with `run` configured. Extra Playwright MCP options
+go in the arguments.
+
+- The browser is headless, with a fresh profile each session, and has the
+  pod's network and no more: pages in the session itself, and hosts on the
+  egress allowlist.
+- Chromium's own sandbox is off (`--no-sandbox`), because it needs privileges
+  a session pod does not have. The pod is the fence.
+- Its tools are allowed in every tier, since they act inside the pod; other
+  servers' tools that change something still follow the tier.
+- Screenshots reach the model, not the board: agent text is shown without
+  images on purpose.
+- It adds about 1.5 GB to the session image. Build with
+  `--build-arg INSTALL_PLAYWRIGHT=false` to leave it out.
+
 ## Security model
 
 The pod, its network policies and the egress gateway are the boundary. The
@@ -780,6 +805,12 @@ the node's own address, a program on the node listening in the node port
 range, and the node and the other pods over link-local IPv6. `dotnet run` restores
 from a private feed and from nuget.org, builds and runs. Backpressure, pull
 request follow-up, and pause and stop all hold.
+
+The browser was tried in the session image by hand: as the unprivileged
+user, with no network, its MCP server started, opened a page served in the
+same container and returned its title and snapshot. Not tried: in a session
+with a real model, under Sysbox, or against a product started with
+`factory-app`; the end-to-end test does not use it.
 
 OAuth sign-in for MCP servers is checked by unit tests against a stand-in
 sign-in server, and its discovery step was tried once against a public MCP

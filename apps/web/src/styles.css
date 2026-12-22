@@ -90,7 +90,12 @@ button.danger { border-color: var(--bad); color: var(--bad); }
 .detail-status code { font-size: 0.8rem; color: var(--muted); }
 
 .layout { flex: 1; display: grid; grid-template-columns: 1fr; min-height: 0; }
-.layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(24rem, 32rem); }
+.layout.with-detail { grid-template-columns: minmax(0, 1fr) var(--detail-width, minmax(24rem, 32rem)); }
+.detail-resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; touch-action: none; z-index: 2; }
+.detail-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background 120ms ease; }
+.detail-resizer:hover::after, .detail-resizer:focus-visible::after, body.resizing .detail-resizer::after { background: var(--accent); }
+.detail-resizer:focus-visible { outline: none; }
+body.resizing { cursor: col-resize; user-select: none; }
 
 .board { display: flex; gap: 0.85rem; padding: 1.4rem 1.5rem; overflow-x: auto; align-items: flex-start; position: relative; }
 .column { flex: 1 1 0; display: flex; flex-direction: column; gap: 0.6rem; min-width: 12rem; }
@@ -142,6 +147,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 60rem) {
   .layout.with-detail { grid-template-columns: 1fr; }
   .detail { border-left: 0; border-top: 1px solid var(--line); height: 80vh; position: static; }
+  .detail-resizer { display: none; }
 }
 
 .tickets { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px dashed var(--line); }

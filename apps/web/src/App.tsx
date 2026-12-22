@@ -1,6 +1,8 @@
 import { ReviewChip, ReviewPanel } from "./Review.tsx";
 import { boardColumn } from "./review.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { PANEL_DEFAULT, clampPanel, savePanelWidth, savedPanelWidth } from "./panelWidth.ts";
 import { FINAL_STATUSES, type Budget, type FactoryStatus, type Goal, type GoalStatus, type SessionEvent, type Stage, type Ticket, type TicketList, type Tier } from "@cf/shared/types";
 import { Chat } from "./Chat.tsx";
 import { STATUS, age, budgetText, safeLink } from "./format.ts";
@@ -111,6 +113,7 @@ export function App() {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
+  const [panelWidth, setPanelWidth] = useState<number | undefined>(savedPanelWidth);
   const [creating, setCreating] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [office, setOffice] = useState(readOffice);
@@ -291,7 +294,7 @@ export function App() {
         <FactoryView info={info} status={status} tickets={ticketList} now={now} act={act} setStatus={setStatus} />
       )}
 
-      {view === "work" && <main className={selected ? "layout with-detail" : "layout"}>
+      {view === "work" && <main className={selected ? "layout with-detail" : "layout"} style={selected && panelWidth ? ({ "--detail-width": `${clampPanel(panelWidth, window.innerWidth)}px` } as CSSProperties) : undefined}>
         <div className="work">
         <div className="work-bar">
           <div className="segmented" role="group" aria-label="How Work is shown">
@@ -357,6 +360,8 @@ export function App() {
           <Detail
             key={selected.id}
             goal={selected}
+            panelWidth={panelWidth}
+            onResize={setPanelWidth}
             events={events}
             onClose={() => setSelectedId(undefined)}
             onStop={() => {
@@ -513,10 +518,49 @@ function TicketGroupCard({ group, inFactory, onOpen }: { group: TicketGroup; inF
   );
 }
 
-function Detail({ goal, events, maxFollowUps, models, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
+/** The panel's left edge: drag it, or use the arrow keys, to make the conversation wider or narrower. A double click puts it back. */
+function PanelResizer({ width, onResize }: { width: number | undefined; onResize: (width: number | undefined) => void }) {
+  const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add("resizing");
+    let latest = width;
+    const move = (e: PointerEvent) => {
+      latest = clampPanel(window.innerWidth - e.clientX, window.innerWidth);
+      onResize(latest);
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      document.body.classList.remove("resizing");
+      savePanelWidth(latest);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  };
+  const keys = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = clampPanel((width ?? event.currentTarget.parentElement?.offsetWidth ?? PANEL_DEFAULT) + (event.key === "ArrowLeft" ? 32 : -32), window.innerWidth);
+    onResize(next);
+    savePanelWidth(next);
+  };
+  const reset = () => {
+    onResize(undefined);
+    savePanelWidth(undefined);
+  };
+  return <div className="detail-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the conversation panel" title="Drag to resize; double-click to reset" tabIndex={0} onPointerDown={drag} onKeyDown={keys} onDoubleClick={reset} />;
+}
+
+function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; panelWidth: number | undefined; onResize: (width: number | undefined) => void; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
   return (
     <aside className="detail" aria-label="Goal">
+      <PanelResizer width={panelWidth} onResize={onResize} />
       <div className="detail-head">
         <h2>{goal.title}</h2>
         <button className="icon" onClick={onClose} aria-label="Close">

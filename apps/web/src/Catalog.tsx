@@ -387,6 +387,24 @@ function ServerForm({ server, repos, onDone }: { server?: McpServerView; repos: 
           </>
         ) : (
           <>
+            {!server && (
+              <p className="note">
+                <button
+                  type="button"
+                  className="small"
+                  onClick={() => {
+                    if (!name) setName("browser");
+                    setCommand("factory-browser");
+                    setArgs("");
+                    setEnv("");
+                  }}
+                >
+                  Use the built-in browser
+                </button>{" "}
+                Playwright with the Chromium that is in the session image: the agent can open the product it started in the session, click through it and read
+                the page. It downloads nothing and needs no secret.
+              </p>
+            )}
             <label>
               Command
               <input className="mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" required />

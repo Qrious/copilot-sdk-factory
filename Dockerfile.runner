@@ -50,6 +50,21 @@ RUN if [ "${INSTALL_DOCKER}" = "true" ]; then \
    && usermod -aG docker node \
    && rm -rf /var/lib/apt/lists/*; \
     fi
+# A browser for the agent: the Playwright MCP server and the Chromium its
+# Playwright version drives, with the system libraries Chromium loads. Baked
+# in, so a session downloads nothing; sessions use it through factory-browser
+# (apps/runner/bin), when it is added on the board as a command server. Pinned:
+# the browser build belongs to the package's Playwright. false leaves it out
+# (several hundred megabytes).
+ARG INSTALL_PLAYWRIGHT=true
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN if [ "${INSTALL_PLAYWRIGHT}" = "true" ]; then \
+      npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
+   && node "$(npm root -g)/@playwright/mcp/node_modules/playwright/cli.js" install --with-deps chromium \
+   && chmod -R a+rX /opt/ms-playwright \
+   && npm cache clean --force && rm -rf /var/lib/apt/lists/*; \
+    fi
 ENV NODE_ENV=production \
     COPILOT_TELEMETRY_DISABLED=true \
     OPENSPEC_TELEMETRY=0 \
@@ -89,7 +104,7 @@ COPY apps/web/package.json apps/web/
 RUN npm ci --omit=dev -w @cf/runner -w @cf/shared && npm cache clean --force
 COPY packages packages
 COPY apps/runner apps/runner
-RUN install -m 0755 apps/runner/bin/factory-app apps/runner/bin/factory-session /usr/local/bin/ \
+RUN install -m 0755 apps/runner/bin/factory-app apps/runner/bin/factory-session apps/runner/bin/factory-browser /usr/local/bin/ \
  && mkdir /work && chown node:node /work
 USER node
 ENV HOME=/home/node WORK_DIR=/work

@@ -32,6 +32,14 @@ export function writeSkills(catalog: SessionCatalog | undefined, dir = SKILLS_DI
   return dir;
 }
 
+/** The command of the browser that is baked into the session image (apps/runner/bin/factory-browser). */
+export const BROWSER_COMMAND = "factory-browser";
+
+/** The names of the catalog's servers that are the image's own browser. */
+export function browserServers(catalog: SessionCatalog | undefined): string[] {
+  return (catalog?.mcpServers ?? []).filter((s) => s.transport === "stdio" && s.command === BROWSER_COMMAND).map((s) => s.name);
+}
+
 /** The SDK's MCP configuration, or undefined when there are no servers. */
 export function mcpServers(catalog: SessionCatalog | undefined, brokerUrl: string, sessionToken: string): Record<string, MCPServerConfig> | undefined {
   const servers = catalog?.mcpServers ?? [];

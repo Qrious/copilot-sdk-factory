@@ -1,0 +1,16 @@
+#!/bin/sh
+# A browser for the agent: the Playwright MCP server with the Chromium that is
+# baked into the session image, so nothing is downloaded in a session. Added
+# on the board as a command server (command: factory-browser).
+#
+# Headless, with a fresh profile each time that is kept in memory. Chromium's
+# own sandbox is off: it needs privileges a session pod does not have, and the
+# pod is the fence. The browser has the pod's network and nothing more: the
+# product running in the session, and the hosts on the egress allowlist.
+set -eu
+if ! command -v playwright-mcp >/dev/null 2>&1; then
+  echo "factory-browser: this session image was built without Playwright (INSTALL_PLAYWRIGHT=false in Dockerfile.runner)." >&2
+  exit 1
+fi
+mkdir -p "${FACTORY_BROWSER_OUTPUT:=/tmp/factory-browser}"
+exec playwright-mcp --browser chromium --headless --isolated --no-sandbox --output-dir "$FACTORY_BROWSER_OUTPUT" "$@"

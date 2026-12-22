@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mcpServers, writeSkills } from "../../../apps/runner/src/catalog.ts";
+import { browserServers, mcpServers, writeSkills } from "../../../apps/runner/src/catalog.ts";
 import { decide, type Policy } from "../../../apps/runner/src/permissions.ts";
 
 test("catalog: skills become SKILL.md files with the factory's own frontmatter", () => {
@@ -45,4 +45,16 @@ test("permissions: MCP tools from configured servers only; read-only by rule, th
   assert.equal(decide(ask("issues", false), policy("exploration")).verdict, "allow");
   assert.equal(decide(ask("issues", false), policy("routine")).verdict, "deny");
   assert.match(decide(ask("issues", false), policy("routine")).reason, /MCP tool issues-create_issue/);
+});
+
+test("catalog: the image's own browser is the command server that runs factory-browser, whatever it is named", () => {
+  assert.deepEqual(browserServers(undefined), []);
+  assert.deepEqual(browserServers({
+    skills: [],
+    mcpServers: [
+      { name: "web", transport: "stdio", command: "factory-browser", args: [], env: {} },
+      { name: "fs", transport: "stdio", command: "npx", args: ["factory-browser"], env: {} },
+      { name: "remote", transport: "http", brokerPath: "/mcp/m1" },
+    ],
+  }), ["web"]);
 });

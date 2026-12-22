@@ -35,6 +35,8 @@ export interface Policy {
   keepHistory?: boolean;
   /** The MCP servers the session was configured with (from the board). */
   mcpServers?: string[];
+  /** Those of them that are the session image's own browser (factory-browser). */
+  browsers?: string[];
   /** A review session: it reads the workspace and its scratch folders, and changes nothing. */
   readOnly?: boolean;
   /** What a read-only session is called in a refusal: "a review session" unless said otherwise. */
@@ -160,6 +162,12 @@ export function decide(ask: Ask, policy: Policy): Decision {
       if (!(policy.mcpServers ?? []).includes(ask.server)) return deny("hard-deny", `the MCP server "${ask.server.slice(0, 60)}" is not one the factory configured`);
       // A tool that says it only reads is allowed; one that changes something depends on the tier.
       if (ask.readOnly) return allow("rule", `read-only tool of the MCP server ${ask.server}`);
+      // The image's own browser acts inside the pod, on pages the fence lets it reach: usable in every tier.
+      // It is baked in, so installing one is never the answer (and would be a download).
+      if ((policy.browsers ?? []).includes(ask.server)) {
+        if (/install/i.test(ask.tool)) return deny("hard-deny", "the browser is already in the session image; nothing is installed in a session");
+        return allow("rule", `the session's own browser (${ask.tool.slice(0, 60)})`);
+      }
       return byTier(policy, `MCP tool ${ask.server}-${ask.tool.slice(0, 60)}`);
     case "other":
       if (policy.readOnly) return deny("hard-deny", `${who(policy)} only reads the repository (${ask.what.slice(0, 60)})`);
