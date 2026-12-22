@@ -67,6 +67,11 @@ azureDevOps:
         whitespaceOnly: true
         editorconfig: { repo: Orders.Aspire, path: style/.editorconfig }
 
+# Off by default: a review stays on the board. On here, so the comment on the
+# pull request is covered too.
+review:
+  comment: true
+
 openspec:
   tasksPerSession: 1
   maxSessions: 3

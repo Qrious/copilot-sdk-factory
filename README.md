@@ -263,7 +263,7 @@ wrong value stops the services at start with a message that names the key.
 | `review.significantLines` | `400` | A change of more lines than this gets a second reviewer |
 | `review.significantFiles` | `15` | And so does a change of more files than this |
 | `review.model` | the goal's model | The model the reviewer runs with |
-| `review.comment` | `true` | Post each round's outcome on the pull request as a comment |
+| `review.comment` | `false` | Also post each round's outcome on the pull request as a comment. Left off, a review stays on the board, where it is kept with the goal |
 | `openspec.enabled` | `false` | Whether goals are built from an OpenSpec change (see OpenSpec, by tier) |
 | `repos[].openspec` | `openspec.enabled` | The same, for one repository |
 | `openspec.tiers` | `[routine, critical]` | The tiers whose goals need a change |
@@ -452,7 +452,7 @@ the review stands.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
 - **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, or one the first reviewer says changes behaviour a user can observe. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
 - **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of the Inbox.
-- **A comment, never an approval.** Each round's outcome is posted on the pull request as a comment (`review.comment`), open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
+- **On the board, never an approval.** Each round's outcome and its findings are kept with the goal and shown on the board. Nothing is posted on the pull request unless you set `review.comment: true`; then each round's outcome is also a comment there, open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
 
 A reviewer's verdict is the one JSON block its answer ends with, and it has to
 carry a random text that only that run's prompt has. A reviewer reads the diff,

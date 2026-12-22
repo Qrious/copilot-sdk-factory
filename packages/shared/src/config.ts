@@ -434,7 +434,8 @@ export function parseConfig(text: string): FactoryConfig {
       enabled: review.enabled === undefined ? false : flag(review.enabled, "review.enabled"),
       maxRounds, significantLines, significantFiles,
       ...(reviewModel ? { model: reviewModel } : {}),
-      comment: review.comment === undefined ? true : flag(review.comment, "review.comment"),
+      // A review stays on the board unless asked for: what goes on a pull request is read by everyone who follows it.
+      comment: review.comment === undefined ? false : flag(review.comment, "review.comment"),
     },
     openspec: openspecSettings(root.openspec),
     plan: {

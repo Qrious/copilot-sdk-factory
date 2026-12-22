@@ -10,7 +10,7 @@ azureDevOps:
   organization: https://dev.azure.com/contoso
   tickets: { project: Tickets }
   repos: [{ id: orders-api, project: Source A, repository: orders-api }]
-review: { enabled: true, model: gpt-5 }
+review: { enabled: true, model: gpt-5, comment: true }
 `);
 
 let api: Server;

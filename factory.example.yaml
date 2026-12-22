@@ -154,4 +154,4 @@ review:
   significantLines: 400         # a change of more lines than this gets a second reviewer, who does not see the first one's answer
   significantFiles: 15          # and so does a change of more files than this, or one that changes behaviour
   # model: gpt-5                # the reviewer's model; left out, the goal's own
-  comment: true                 # post each round's outcome on the pull request as a comment
+  # comment: true               # also post each round's outcome on the pull request as a comment; left out, a review stays on the board

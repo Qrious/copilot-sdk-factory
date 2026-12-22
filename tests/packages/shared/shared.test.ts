@@ -148,7 +148,7 @@ azureDevOps:
     - { id: portal-web, project: Source, repository: portal-web }
 ${extra}`;
   const off = parseConfig(yaml(""));
-  assert.deepEqual(off.review, { enabled: false, maxRounds: 3, significantLines: 400, significantFiles: 15, comment: true });
+  assert.deepEqual(off.review, { enabled: false, maxRounds: 3, significantLines: 400, significantFiles: 15, comment: false });
   assert.equal(reviewOn(off, findRepo(off, "orders-api")), false);
 
   const one = parseConfig(yaml("", ", review: true"));
