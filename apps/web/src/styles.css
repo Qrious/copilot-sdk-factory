@@ -369,6 +369,8 @@ table.reasons tr.none th, table.reasons tr.none td { color: var(--muted); font-w
 .draft-card select { padding: 0.4rem 0.6rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
 .draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .draft-actions .muted { margin-left: auto; font-size: 0.82rem; }
+.draft-here .draft-card { max-width: none; }
+.draft-here .draft-actions .muted { margin-left: 0; flex-basis: 100%; }
 .plan-list { margin: 0.2rem 0 0; padding-left: 1.2rem; font-size: 0.88rem; display: flex; flex-direction: column; gap: 0.15rem; }
 .inbox-card { padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
 .inbox-card.bad { border-color: var(--bad); }

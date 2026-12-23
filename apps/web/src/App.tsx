@@ -379,6 +379,7 @@ export function App() {
             onReply={(text, instruction, model) => replyToGoal(selected.id, text, instruction, model)}
             maxFollowUps={status?.maxFollowUps ?? 2}
             models={info?.models ?? { default: "auto", offered: ["auto"] }}
+            info={info}
           />
         )}
       </main>}
@@ -593,7 +594,7 @@ function AutoFixSwitch({ goal }: { goal: Goal }) {
   );
 }
 
-function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; panelWidth: number | undefined; onResize: (width: number | undefined) => void; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
+function Detail({ goal, events, maxFollowUps, models, info, panelWidth, onResize, onClose, onStop, onRemove, onReply }: { goal: Goal; events: SessionEvent[]; maxFollowUps: number; models: FactoryInfo["models"]; info?: FactoryInfo; panelWidth: number | undefined; onResize: (width: number | undefined) => void; onClose: () => void; onStop: () => void; onRemove: () => void; onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown> }) {
   const pr = safeLink(goal.prUrl);
   return (
     <aside className="detail" aria-label="Goal">
@@ -677,7 +678,7 @@ function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onCl
         </dl>
       </details>
       <ReviewPanel goal={goal} />
-      <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} models={models} onReply={onReply} />
+      <Chat goal={goal} events={events} maxFollowUps={maxFollowUps} models={models} info={info} onReply={onReply} />
     </aside>
   );
 }

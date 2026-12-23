@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { acceptPlan, chatControl, openChat, type FactoryInfo } from "./api.ts";
 import { CHAT_REASONS } from "@cf/shared/chat";
 import { liveChat } from "./live.ts";
+import { DraftCard } from "./Draft.tsx";
 import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -239,13 +240,15 @@ export interface ChatProps {
   maxFollowUps: number;
   /** The models a reply can switch to; the follow-up session and any after it use the choice. */
   models: FactoryInfo["models"];
+  /** Where an approved draft is created, for the draft's own buttons. */
+  info?: FactoryInfo;
   onReply: (text: string, saveAsInstruction?: string, model?: string) => Promise<unknown>;
 }
 
 const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped", "waiting"];
 const OPENABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
 
-export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps) {
+export function Chat({ goal, events, maxFollowUps, models, info, onReply }: ChatProps) {
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
   const outputs = useMemo(() => toolOutputs(events), [events]);
   const working = goal.status === "running" || goal.status === "queued";
@@ -397,6 +400,12 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               );
           }
         })}
+        {goal.status === "waiting" && goal.waitingFor === "draft" && goal.draft && (
+          <div className="outcome draft-here">
+            <strong>{goal.draft.item ? "The draft, for you to approve" : "No usable draft yet"}</strong>
+            <DraftCard goal={goal} info={info} onReply={() => thread.current?.parentElement?.querySelector<HTMLTextAreaElement>(".composer-box textarea")?.focus()} />
+          </div>
+        )}
         {busy && (
           <div className="msg agent typing" aria-label="Copilot is working">
             <div className="bubble">
@@ -422,6 +431,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
         {problem && <p className="banner" role="alert">{problem}</p>}
         {asking && <p className="waiting-note"><span>The agent asked you something and its session is waiting. Answer within a few minutes and it goes on where it stopped; after that it finishes what is certain and your answer starts a new session.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "budget" && <p className="waiting-note"><span>This goal has used its budget and starts nothing more. Allow it more, or leave it, in the Inbox.</span></p>}
+        {goal.status === "waiting" && goal.waitingFor === "draft" && <p className="waiting-note"><span>{goal.draft?.item ? "Edit the draft above and create the work item, or reply to have the request drafted again." : "Reply to have the request drafted again."}</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "question" && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "plan" && (
           <p className="waiting-note">
