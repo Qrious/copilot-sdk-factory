@@ -302,6 +302,7 @@ wrong value stops the services at start with a message that names the key.
 | `review.significantFiles` | `15` | And so does a change of more files than this |
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `false` | Also post each round's outcome on the pull request as a comment. Left off, a review stays on the board, where it is kept with the goal |
+| `review.publish` | `true` | Set to `false` and nothing of a review ever goes on a pull request: no comment per round (`review.comment` together with it is refused), and no publishing of the findings you pick on somebody else's pull request. The broker refuses to post, whoever asks |
 | `openspec.enabled` | `false` | Whether goals are built from an OpenSpec change (see OpenSpec, by tier) |
 | `repos[].openspec` | `openspec.enabled` | The same, for one repository |
 | `openspec.tiers` | `[routine, critical]` | The tiers whose goals need a change |
@@ -464,6 +465,13 @@ a plan, the answer to a review, and what auto-fix or feedback start run by
 themselves. Parked questions (`questions.enabled`) are not used in an
 interactive session, since the agent can simply ask and end its turn.
 
+No AI review follows a conversation by itself, also where review is on for
+the repository: you were there for all of it. The pull request waits for you
+as it is, and "Ask for a review" on the goal starts one when you want it.
+The sessions the factory starts on the goal by itself afterwards (auto-fix,
+feedback) are reviewed as usual. A review from before the conversation stays
+on the goal as it was, and is about the change as it was then.
+
 An open conversation holds one of the `sessions.maxConcurrent` places for as
 long as it is open, which is why it ends when you leave it. Tickets the
 factory picks up by itself (intake) never start as interactive.
@@ -589,7 +597,9 @@ from Azure DevOps, and it becomes a goal on the board that is only reviewed:
   one comment, or publish nothing. A finding you left out is not in the
   comment, and neither is the count of what the reviewer found. A review
   without findings can be published as its outcome. This does not depend on
-  `review.comment`, which is for the factory's own changes.
+  `review.comment`, which is for the factory's own changes. With
+  `review.publish: false` there is nothing to choose: the review stays on the
+  board and the goal says so.
 - Findings never send a session in: the review is held for you, and the
   factory builds and pushes nothing on that branch. Replying to such a goal
   is refused, and neither comments, builds nor conflicts on the pull request

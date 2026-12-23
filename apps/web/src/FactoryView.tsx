@@ -79,7 +79,7 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
       <p className="muted hint">
         With AI review on, a separate session that can only read reviews each change before it waits for you: at most {info.review.maxRounds} round{info.review.maxRounds === 1 ? "" : "s"} with the author,
         a second reviewer for a change of more than {info.review.significantLines} lines or {info.review.significantFiles} files or one that changes behaviour
-        {info.review.model ? <>, with the model <code>{info.review.model}</code></> : ""}. {info.review.comment ? "Each round's outcome is posted on the pull request as a comment." : "Outcomes stay on the board and are not posted on the pull request."} Set
+        {info.review.model ? <>, with the model <code>{info.review.model}</code></> : ""}. {info.review.comment ? "Each round's outcome is posted on the pull request as a comment." : info.review.publish ? "Outcomes stay on the board and are not posted on the pull request." : "Nothing of a review is ever posted on a pull request (review.publish is off)."} No review follows a conversation by itself; ask for one on the board. Set
         under <code>review</code> in factory.yaml, and per repository with <code>review: true</code> or <code>false</code>.
       </p>
 

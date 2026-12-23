@@ -92,6 +92,7 @@ const OUTCOME_TITLE: Record<string, string> = {
   "review.requested": "Review asked for",
   "review.published": "Published on the pull request",
   "review.kept": "Nothing published",
+  "review.skipped": "No AI review",
   "person.autofix": "Auto-fix",
   "feedback.conflict": "Conflict with the target branch",
 };

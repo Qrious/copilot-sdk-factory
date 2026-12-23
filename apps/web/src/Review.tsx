@@ -47,7 +47,7 @@ export function ReviewPullRequest({ info, onClose, onCreated }: { info: FactoryI
         <div className="dialog-head">
           <h2>Review a pull request</h2>
           <p className="muted">
-            For a pull request somebody opened themselves. A separate session that only reads reviews it as it is now, and the outcome goes on the pull request as a comment. Nothing is built,
+            For a pull request somebody opened themselves. A separate session that only reads reviews it as it is now. The outcome stays on the board; nothing goes on the pull request unless you publish it. Nothing is built,
             pushed, approved or merged.
           </p>
         </div>
@@ -209,6 +209,7 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
       {review.state === "held" && !goal.reviewOnly && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
       {review.state === "held" && goal.reviewOnly && <p className="muted hint">The factory did not open this pull request and changes nothing on it.</p>}
       {goal.reviewOnly && review.publication && goal.status === "pr_open" && <Publication goal={goal} chosen={chosen} onChoose={setChosen} />}
+      {goal.reviewOnly && !review.publication && goal.status === "pr_open" && review.state !== "queued" && review.state !== "running" && <p className="muted hint">This review stays on the board: publishing on a pull request is off (<code>review.publish</code> in factory.yaml).</p>}
       {review.state === "passed" && <p className="muted hint">This is a check by a separate AI session, not an approval. The pull request is still a draft for you to review.</p>}
       <AskReview goal={goal} />
     </section>

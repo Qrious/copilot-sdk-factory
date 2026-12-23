@@ -128,6 +128,7 @@ export function brokerServer(options: BrokerOptions): Server {
     if (publish) {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
       if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      if (!config.review.publish) throw new HttpError(403, "Publishing a review on a pull request is off (review.publish in factory.yaml)");
       const repo = findRepo(config, publish[1]!);
       if (!repo) throw new HttpError(404, `No repository "${publish[1]}" in factory.yaml`);
       const body = (await readJson(req)) as { text?: unknown; open?: unknown } | undefined;
@@ -393,7 +394,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const { review, prId } = answer.goal;
       // Each round's outcome goes on the pull request as a comment. Not posting it changes nothing about the outcome.
       // A pull request the factory did not open gets nothing until a person has chosen what to publish.
-      if (config.review.comment && prId !== undefined && review && !answer.goal.reviewOnly) {
+      if (config.review.publish && config.review.comment && prId !== undefined && review && !answer.goal.reviewOnly) {
         try {
           await comment(config.azureDevOps.organization, repoFor(claims), adoPat, prId, answer.comment, review.state !== "passed");
         } catch (error) {

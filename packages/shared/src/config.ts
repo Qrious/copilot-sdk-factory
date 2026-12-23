@@ -167,6 +167,8 @@ export interface FactoryConfig {
     model?: string;
     /** Whether each round's outcome is posted as a comment on the pull request. */
     comment: boolean;
+    /** Whether anything of a review may go on a pull request at all: the comment above, and the findings a person picks on somebody else's pull request. */
+    publish: boolean;
   };
   /**
    * The OpenSpec flow: goals of the listed tiers are built from an OpenSpec
@@ -415,6 +417,9 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(feedbackSessions) || feedbackSessions < 1 || feedbackSessions > 20) throw new ConfigError("feedback.maxSessions must be a whole number from 1 to 20");
 
   const review = root.review === undefined || root.review === null ? {} : obj(root.review, "review");
+  const reviewComment = review.comment === undefined ? false : flag(review.comment, "review.comment");
+  const reviewPublish = review.publish === undefined ? true : flag(review.publish, "review.publish");
+  if (reviewComment && !reviewPublish) throw new ConfigError("review.comment is on while review.publish is off: with review.publish: false nothing of a review goes on a pull request. Take one of the two out");
   const maxRounds = Number(review.maxRounds ?? 3);
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 10) throw new ConfigError("review.maxRounds must be a whole number from 1 to 10");
   const significantLines = Number(review.significantLines ?? 400);
@@ -456,7 +461,8 @@ export function parseConfig(text: string): FactoryConfig {
       maxRounds, significantLines, significantFiles,
       ...(reviewModel ? { model: reviewModel } : {}),
       // A review stays on the board unless asked for: what goes on a pull request is read by everyone who follows it.
-      comment: review.comment === undefined ? false : flag(review.comment, "review.comment"),
+      comment: reviewComment,
+      publish: reviewPublish,
     },
     openspec: openspecSettings(root.openspec),
     plan: {

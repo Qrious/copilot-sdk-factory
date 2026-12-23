@@ -129,3 +129,32 @@ test("the API can have a chosen comment posted on a pull request; a session toke
   assert.equal(comments.length, before + 1);
   assert.equal((await fetch(`${base}/internal/pull-requests/nope/41/comment`, { method: "POST", headers: { authorization: "Bearer internal", "content-type": "application/json" }, body: "{}" })).status, 404);
 });
+
+test("with review.publish off the broker posts nothing of a review, whoever asks", async () => {
+  const quiet = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+review: { enabled: true, publish: false }
+`);
+  const posted: string[] = [];
+  const other = brokerServer({
+    config: quiet, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token",
+    apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
+    change: async () => ({ head: "0123456789abcdef", files: [], lines: 0, guards: [], checks: [] }),
+    comment: async (_org, _repo, _pat, _id, content) => void posted.push(content),
+  });
+  await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+  try {
+    const at = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+    const refused = await fetch(`${at}/internal/pull-requests/orders-api/41/comment`, { method: "POST", headers: { authorization: "Bearer internal", "content-type": "application/json" }, body: JSON.stringify({ text: "**Factory review**", open: true }) });
+    assert.equal(refused.status, 403);
+    assert.match(JSON.stringify(await refused.json()), /review\.publish in factory\.yaml/);
+    const sent = await fetch(`${at}/session/review`, { method: "POST", headers: auth(), body: JSON.stringify({ verdicts: [] }) });
+    assert.equal(sent.status, 200, "the review itself is taken as always");
+    assert.equal(posted.length, 0);
+  } finally {
+    other.close();
+  }
+});

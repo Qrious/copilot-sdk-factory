@@ -148,14 +148,14 @@ azureDevOps:
     - { id: portal-web, project: Source, repository: portal-web }
 ${extra}`;
   const off = parseConfig(yaml(""));
-  assert.deepEqual(off.review, { enabled: false, maxRounds: 3, significantLines: 400, significantFiles: 15, comment: false });
+  assert.deepEqual(off.review, { enabled: false, maxRounds: 3, significantLines: 400, significantFiles: 15, comment: false, publish: true });
   assert.equal(reviewOn(off, findRepo(off, "orders-api")), false);
 
   const one = parseConfig(yaml("", ", review: true"));
   assert.deepEqual([reviewOn(one, findRepo(one, "orders-api")), reviewOn(one, findRepo(one, "portal-web"))], [true, false]);
 
   const all = parseConfig(yaml("review: { enabled: true, maxRounds: 2, model: gpt-5, comment: false, significantLines: 200, significantFiles: 8 }", ", review: false"));
-  assert.deepEqual(all.review, { enabled: true, maxRounds: 2, significantLines: 200, significantFiles: 8, model: "gpt-5", comment: false });
+  assert.deepEqual(all.review, { enabled: true, maxRounds: 2, significantLines: 200, significantFiles: 8, model: "gpt-5", comment: false, publish: true });
   assert.deepEqual([reviewOn(all, findRepo(all, "orders-api")), reviewOn(all, findRepo(all, "portal-web"))], [false, true]);
 
   assert.throws(() => parseConfig(yaml("review: { enabled: yes please }")), /review\.enabled must be true or false/);
@@ -164,6 +164,9 @@ ${extra}`;
   assert.throws(() => parseConfig(yaml("review: { significantFiles: many }")), /review\.significantFiles/);
   assert.throws(() => parseConfig(yaml("review: { model: 'not a model' }")), /review\.model/);
   assert.throws(() => parseConfig(yaml("review: { comment: 1 }")), /review\.comment must be true or false/);
+  assert.equal(parseConfig(yaml("review: { publish: false }")).review.publish, false);
+  assert.throws(() => parseConfig(yaml("review: { publish: no way }")), /review\.publish must be true or false/);
+  assert.throws(() => parseConfig(yaml("review: { comment: true, publish: false }")), /review\.comment is on while review\.publish is off/);
   assert.throws(() => parseConfig(yaml("", ", review: sometimes")), /azureDevOps\.repos\[0\]\.review must be true or false/);
 });
 

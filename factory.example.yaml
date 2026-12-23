@@ -158,6 +158,7 @@ review:
   significantFiles: 15          # and so does a change of more files than this, or one that changes behaviour
   # model: gpt-5                # the reviewer's model; left out, the goal's own
   # comment: true               # also post each round's outcome on the pull request as a comment; left out, a review stays on the board
+  # publish: false              # nothing of a review ever goes on a pull request: no comment per round, and no publishing of findings you pick on somebody else's pull request
 
 # SonarQube Server: every session can read what it found on the task's pull
 # request (issues, the quality gate, security hotspots) with the factory-sonar

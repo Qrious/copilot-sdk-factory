@@ -152,7 +152,7 @@ export function publicServer(options: PublicServerOptions): Server {
           id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default,
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}), review: reviewOn(config, repo),
         })),
-        review: { maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, ...(config.review.model ? { model: config.review.model } : {}), comment: config.review.comment },
+        review: { maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, ...(config.review.model ? { model: config.review.model } : {}), comment: config.review.comment, publish: config.review.publish },
         feeds: config.azureDevOps.feeds,
         models: { default: config.sessions.model, offered: offeredModels(config) },
         branchName: { ...(await factory.branchPattern()), placeholders: BRANCH_PLACEHOLDERS },

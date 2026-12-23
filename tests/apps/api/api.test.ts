@@ -1760,19 +1760,54 @@ test("interactive: a session that is not one gets no messages, and its goal's re
   await assert.rejects(factory.reply(goal.id, { text: "Hello?" }), /The session is still going/);
 });
 
-test("interactive: the session that answers a review runs alone", async () => {
+test("interactive: no review follows a conversation by itself; one a person asks for runs alone", async () => {
   const store = new MemoryStore();
   const launcher = new FakeLauncher();
   const factory = new Factory(withChat("review: { enabled: true }"), store, launcher, "key");
   const goal = await factory.createAdhocGoal({ ...task, interactive: true });
   await factory.tick();
-  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/4", prId: 4 }, 1);
+  const done = await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/4", prId: 4 }, 1);
+  assert.deepEqual([done.status, done.review], ["pr_open", undefined], "the person was there for all of it");
+  assert.ok((await store.listEvents(goal.id)).some((e) => e.type === "review.skipped"));
   await factory.tick();
-  // The review session: read only, and nobody talks to it.
+  assert.equal(launcher.launched.length, 1);
+  // Asked for on the board, it is a review like any other: read only, and nobody talks to it.
+  await factory.requestReview(goal.id);
+  await factory.tick();
   assert.equal(verifySessionToken(launcher.launched.at(-1)!.token, "key")?.review, true);
   assert.equal((await factory.goalForSession(goal.id)).interactive, undefined);
   assert.equal((await store.getGoal(goal.id))?.chat, undefined);
   await assert.rejects(factory.chatTake(goal.id, 2, true), /not an interactive one/);
+});
+
+test("a goal that runs by itself is still reviewed, with a conversation setting on the factory", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat("review: { enabled: true }"), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  const done = await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/6", prId: 6 }, 1);
+  assert.deepEqual([done.status, done.review?.state], ["queued", "queued"]);
+});
+
+test("with review.publish off nothing of a review on somebody's pull request can be published", async () => {
+  const posted: string[] = [];
+  const { pullRequests } = handWatcher();
+  pullRequests.comment = async (_goal, text) => void posted.push(text);
+  const store = new MemoryStore();
+  const factory = new Factory(parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+review: { publish: false }
+`), store, new FakeLauncher(), "key", { pullRequests, prCheckMs: 60_000 });
+  const goal = await factory.reviewPullRequest({ repoId: "orders-api", pullRequest: "41" });
+  await factory.tick();
+  const done = (await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", concerns: ["The file is read twice"] })]))).goal;
+  assert.equal(done.review?.findings.length, 1, "the review is kept on the board");
+  assert.equal(done.review?.publication, undefined, "and nothing waits to be published");
+  await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1"] }), /Publishing a review on a pull request is off \(review\.publish in factory\.yaml\)/);
+  assert.equal(posted.length, 0);
 });
 
 test("open chat: a goal that ran by itself becomes a conversation, with why the person stepped in kept", async () => {

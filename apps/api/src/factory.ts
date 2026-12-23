@@ -880,6 +880,8 @@ export class Factory {
   private afterAuthor(goal: Goal, body: Record<string, unknown>, patch: Partial<Goal>): { patch: Partial<Goal>; events: NewSessionEvent[] } | undefined {
     if (!reviewOn(this.config, findRepo(this.config, goal.repoId))) return undefined;
     const at = new Date().toISOString();
+    // A conversation was worked on with a person watching: no review follows by itself. They ask for one on the board when they want it.
+    if (this.chatting(goal)) return body.outcome === "pushed" ? { patch: {}, events: [{ at, type: "review.skipped", text: "No AI review after a conversation. Ask for one on the board when you want it" }] } : undefined;
     const answering = isFix(goal);
     let findings = goal.review?.findings ?? [];
     const round = goal.followUp ? 0 : goal.review?.round ?? 0;
@@ -962,6 +964,7 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     const review = goal.review;
+    if (!this.config.review.publish) throw new HttpError(403, "Publishing a review on a pull request is off (review.publish in factory.yaml)");
     if (!goal.reviewOnly || !review?.publication) throw new HttpError(409, "This goal has no review that waits to be published");
     if (review.publication.state !== "waiting") throw new HttpError(409, review.publication.state === "published" ? "This review is already on the pull request" : "You chose to publish nothing of this review. Ask for the review again to get a new one");
     if (this.publishing.has(goalId)) throw new HttpError(409, "This review is being published");
@@ -1078,7 +1081,7 @@ export class Factory {
       state: judged.state, round, head: report.facts.head, ruleVersion: ruleVersion(), reviewers: report.verdicts.length,
       reason: judged.reason, findings: judged.findings, ...(report.verdicts[0]?.summary ? { summary: report.verdicts[0].summary.slice(0, 1000) } : {}),
       // Somebody else's pull request: the person picks what is published there, if anything.
-      ...(goal.reviewOnly ? { publication: { state: "waiting" as const } } : {}),
+      ...(goal.reviewOnly && this.config.review.publish ? { publication: { state: "waiting" as const } } : {}),
     };
     const back = judged.state === "changes_requested";
     const updated = (await this.update(goalId, back ? { status: "queued", stage: "build", review } : { status: "pr_open", stage: "review", review })) ?? goal;
