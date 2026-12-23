@@ -67,6 +67,12 @@ export interface Goal {
    */
   autoFix?: boolean;
   /**
+   * Chosen when the task was started, on a repository with review on: no AI
+   * review follows this task's sessions by itself. A person can still ask
+   * for one. It only ever switches a review off.
+   */
+  noReview?: boolean;
+  /**
    * Chosen when the task was started: its sessions stay open after each turn
    * and wait for the person's next message, instead of ending with one answer.
    */

@@ -30,6 +30,30 @@ export function AutoFix({ value, onChange }: { value: boolean; onChange: (on: bo
   );
 }
 
+/**
+ * Whether this task's change is reviewed by a separate session, on a
+ * repository where that is on. It can only be switched off here; where review
+ * is off for the repository there is nothing to choose, and nothing is shown.
+ */
+export function ReviewChoice({ repo, value, interactive, onChange }: { repo: { review: boolean } | undefined; value: boolean; interactive: boolean; onChange: (on: boolean) => void }) {
+  if (!repo?.review) return null;
+  return (
+    <fieldset className="choice">
+      <label className="switch">
+        <input type="checkbox" checked={value && !interactive} disabled={interactive} onChange={(e) => onChange(e.target.checked)} />
+        AI review of its change
+      </label>
+      <p className="field-hint">
+        {interactive
+          ? "No review follows a conversation by itself. You can ask for one on the goal."
+          : value
+            ? "A separate session that only reads reviews the change before it waits for you, and the author answers its findings."
+            : "Off: the pull request waits for you as the session left it. You can still ask for a review on the goal."}
+      </p>
+    </fieldset>
+  );
+}
+
 /** How the task is worked on: by the factory alone, or in a conversation with you. Its own choice for every task. */
 export function Interactive({ value, onChange }: { value: boolean; onChange: (on: boolean) => void }) {
   return (

@@ -15,7 +15,7 @@ import { Office } from "./Office.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { NewDraft } from "./Draft.tsx";
-import { AutoFix, Interactive, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
+import { AutoFix, Interactive, ReviewChoice, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import { setAutoFix, createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const VIEWS = [
@@ -646,6 +646,12 @@ function Detail({ goal, events, maxFollowUps, models, info, panelWidth, onResize
               <dd><AutoFixSwitch goal={goal} /></dd>
             </>
           )}
+          {goal.noReview && (
+            <>
+              <dt>AI review</dt>
+              <dd>Switched off for this task when it was started. Ask for one below when you want it.</dd>
+            </>
+          )}
           {goal.interactive && (
             <>
               <dt>Runs</dt>
@@ -697,6 +703,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
   const [model, setModel] = useState(info.models.default);
   const [start, setStart] = useState<Start>(NO_START);
   const [autoFix, setAutoFix] = useState(false);
+  const [review, setReview] = useState(true);
   const [interactive, setInteractive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -709,7 +716,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });
@@ -740,6 +747,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
         <StartBranch repo={info.repos.find((repo) => repo.id === repoId)} value={start} onChange={setStart} />
         <Interactive value={interactive} onChange={setInteractive} />
         <AutoFix value={autoFix} onChange={setAutoFix} />
+        <ReviewChoice repo={info.repos.find((repo) => repo.id === repoId)} value={review} interactive={interactive} onChange={setReview} />
         <fieldset className="choice">
           <legend>Tier</legend>
           <div className="segmented wide">

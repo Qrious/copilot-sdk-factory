@@ -1789,6 +1789,27 @@ test("a goal that runs by itself is still reviewed, with a conversation setting 
   assert.deepEqual([done.status, done.review?.state], ["queued", "queued"]);
 });
 
+test("a task started with its review switched off is not reviewed by itself; one a person asks for gets its rounds", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withChat("review: { enabled: true }"), store, launcher, "key");
+  const goal = await factory.createAdhocGoal({ ...task, review: false });
+  assert.equal(goal.noReview, true);
+  assert.equal((await factory.createAdhocGoal({ ...task, review: true })).noReview, undefined, "there is nothing to switch on");
+  await factory.tick();
+  const done = await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/8", prId: 8 }, 1);
+  assert.deepEqual([done.status, done.review], ["pr_open", undefined]);
+  assert.ok((await store.listEvents(goal.id)).some((e) => e.type === "review.skipped" && /switched off for this task/.test(e.text)));
+  // Asked for on the board, the review runs, and what it finds goes to the author and comes back to the reviewer.
+  await factory.requestReview(goal.id);
+  await factory.tick();
+  const asked = (await factory.finishReview(goal.id, reviewReport([verdict({ verdict: "changes_requested", concerns: ["The file is read twice"] })]))).goal;
+  assert.deepEqual([asked.status, asked.review?.state], ["queued", "changes_requested"]);
+  await factory.tick();
+  const fixed = await factory.finish(goal.id, { outcome: "pushed", summary: "Fixed", prUrl: "https://dev.azure.com/pr/8", prId: 8, answers: [{ id: "r1-1", kind: "fixed" }] }, (await store.getGoal(goal.id))!.sessions);
+  assert.deepEqual([fixed.status, fixed.review?.state], ["queued", "queued"], "the reviewer looks again");
+});
+
 test("with review.publish off nothing of a review on somebody's pull request can be published", async () => {
   const posted: string[] = [];
   const { pullRequests } = handWatcher();

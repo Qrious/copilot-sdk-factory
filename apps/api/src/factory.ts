@@ -398,7 +398,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
+      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.review === false ? { noReview: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
       // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? (await this.branchFor({ goalId: id, title })), createdAt: now, updatedAt: now,
     };
@@ -457,7 +457,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.review === false ? { noReview: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
@@ -881,6 +881,8 @@ export class Factory {
     if (!reviewOn(this.config, findRepo(this.config, goal.repoId))) return undefined;
     const at = new Date().toISOString();
     // A conversation was worked on with a person watching: no review follows by itself. They ask for one on the board when they want it.
+    // Switched off for this task when it was started. A review a person asked for still gets its rounds with the author.
+    if (goal.noReview && !isFix(goal)) return body.outcome === "pushed" ? { patch: {}, events: [{ at, type: "review.skipped", text: "No AI review: it was switched off for this task. Ask for one on the board when you want it" }] } : undefined;
     if (this.chatting(goal)) return body.outcome === "pushed" ? { patch: {}, events: [{ at, type: "review.skipped", text: "No AI review after a conversation. Ask for one on the board when you want it" }] } : undefined;
     const answering = isFix(goal);
     let findings = goal.review?.findings ?? [];
