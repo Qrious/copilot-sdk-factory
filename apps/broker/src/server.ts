@@ -18,7 +18,8 @@ export interface BrokerOptions {
   signingKey: string;
   internalKey: string;
   apiUrl: string;
-  adoPat: string;
+  /** The Azure DevOps credential: a PAT, or a function that gives the current one (an Entra token is replaced about every hour). */
+  adoPat: string | (() => string);
   copilotToken: string;
   /** Replaceable in tests. */
   openPullRequest?: typeof createDraftPullRequest;
@@ -66,7 +67,8 @@ export function modelFor(config: FactoryConfig, goal: { model?: string; review?:
 
 /** The only service a session pod can reach, and the only one that holds credentials. */
 export function brokerServer(options: BrokerOptions): Server {
-  const { config, signingKey, internalKey, apiUrl, adoPat, copilotToken } = options;
+  const { config, signingKey, internalKey, apiUrl, copilotToken } = options;
+  const adoCredential = options.adoPat;
   const openPullRequest = options.openPullRequest ?? createDraftPullRequest;
   const findPullRequest = options.findPullRequest ?? findOpenPullRequest;
   const pullRequestState = options.pullRequestState ?? getPullRequestState;
@@ -115,6 +117,8 @@ export function brokerServer(options: BrokerOptions): Server {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // As it is now. One that is missing or expired is refused where it is used, in words (adoAuth.ts).
+    const adoPat = typeof adoCredential === "function" ? adoCredential() : adoCredential;
     const url = new URL(req.url ?? "/", "http://broker");
     if (url.pathname === "/healthz") return sendJson(res, 200, { ok: true });
 

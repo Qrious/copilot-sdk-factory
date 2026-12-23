@@ -1,8 +1,8 @@
+import { adoAuthHeader } from "./adoAuth.ts";
 import { OWN_COMMENT, type BuildFailure, type DraftItem, type PrBuild, type PrComment, type PrFeedback, type PullRequestState, type RepoConfig } from "@cf/shared";
 
-function basic(pat: string): string {
-  return `Basic ${Buffer.from(`:${pat}`).toString("base64")}`;
-}
+/** Every request to Azure DevOps gets its header here: a PAT, or an Entra token (adoAuth.ts). */
+const basic = adoAuthHeader;
 
 export function repoGitUrl(organization: string, repo: Pick<RepoConfig, "project" | "repository">): string {
   return `${organization}/${encodeURIComponent(repo.project)}/_git/${encodeURIComponent(repo.repository)}`;

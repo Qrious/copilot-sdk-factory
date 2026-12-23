@@ -69,7 +69,8 @@ spec:
             - name: INTERNAL_KEY
               valueFrom: { secretKeyRef: { name: cf-keys, key: internal-key } }
             - name: ADO_PAT
-              valueFrom: { secretKeyRef: { name: cf-credentials, key: ado-pat } }
+              # Not there with azureDevOps.auth: entra; the token below is used then.
+              valueFrom: { secretKeyRef: { name: cf-credentials, key: ado-pat, optional: true } }
             - name: COPILOT_GITHUB_TOKEN
               valueFrom: { secretKeyRef: { name: cf-credentials, key: copilot-github-token } }
             # Only there when factory.yaml has sonarqube.url and a token was typed in at deploy time.
@@ -96,10 +97,15 @@ spec:
             - { name: feed-proxy-tls, mountPath: /etc/feed-proxy-tls, readOnly: true }
             - { name: instructions, mountPath: /etc/factory-instructions, readOnly: true }
             - { name: extra-ca, mountPath: /etc/extra-ca, readOnly: true }
+            - { name: ado-token, mountPath: /etc/ado-token, readOnly: true }
             - { name: local-repos, mountPath: /var/lib/factory/local-repos, readOnly: true }
       volumes:
         - name: config
           configMap: { name: factory-config }
+        # With azureDevOps.auth: entra: the Entra ID token bootstrap/ado-token.sh keeps fresh. Mounted as a
+        # file, not an environment variable, so that a new token reaches the broker without a restart.
+        - name: ado-token
+          secret: { secretName: cf-ado-token, optional: true }
         # Made by deploy.sh (bootstrap/feed-proxy-cert.sh).
         - name: feed-proxy-tls
           secret: { secretName: cf-feed-proxy-tls, optional: true }

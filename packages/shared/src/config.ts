@@ -107,6 +107,12 @@ export interface FactoryConfig {
   azureDevOps: {
     /** For example https://dev.azure.com/contoso, without a trailing slash. */
     organization: string;
+    /**
+     * What the broker shows Azure DevOps: a personal access token, or a
+     * Microsoft Entra ID token from the owner's sign-in, for an organization
+     * whose conditional access policy refuses a PAT.
+     */
+    auth: "pat" | "entra";
     /** The organization's name, as it appears in Azure DevOps URLs. */
     organizationName: string;
     /**
@@ -260,6 +266,8 @@ export function parseConfig(text: string): FactoryConfig {
   const organization = str(ado.organization, "azureDevOps.organization").replace(/\/+$/, "");
   if (!/^https:\/\//.test(organization)) throw new ConfigError("azureDevOps.organization must be an https URL");
   const organizationName = orgName(organization);
+  const auth = ado.auth === undefined || ado.auth === null ? "pat" : ado.auth;
+  if (auth !== "pat" && auth !== "entra") throw new ConfigError("azureDevOps.auth must be pat or entra");
   const packagesUrl = (optStr(ado.packagesUrl, "azureDevOps.packagesUrl") ?? `https://pkgs.dev.azure.com/${organizationName}`).replace(/\/+$/, "");
   if (!/^https:\/\//.test(packagesUrl)) throw new ConfigError("azureDevOps.packagesUrl must be an https URL");
   const feeds = (ado.feeds === undefined || ado.feeds === null ? [] : ado.feeds) as unknown;
@@ -428,7 +436,7 @@ export function parseConfig(text: string): FactoryConfig {
 
   return {
     azureDevOps: {
-      organization, organizationName, packagesUrl,
+      organization, auth, organizationName, packagesUrl,
       tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}), ...(create ? { create } : {}) }, repos, feeds: feedList,
     },
     sessions: {

@@ -111,7 +111,7 @@ function forward(req: IncomingMessage, res: ServerResponse, target: FeedTarget, 
 
 export interface FeedProxyOptions {
   config: FactoryConfig;
-  adoPat: string;
+  adoPat: string | (() => string);
   cert: Buffer;
   key: Buffer;
 }
@@ -124,7 +124,8 @@ export function feedProxyServer({ config, adoPat, cert, key }: FeedProxyOptions)
       log("feed refused", { host: req.headers.host, path: (req.url ?? "").slice(0, 200), why: target.refused });
       return sendError(res, new HttpError(target.status, target.refused));
     }
-    forward(req, res, target, adoPat).catch((error) => {
+    // The header is made inside forward(), so a sign-in that has expired is answered like any other error.
+    Promise.resolve().then(() => forward(req, res, target, typeof adoPat === "function" ? adoPat() : adoPat)).catch((error) => {
       if (res.headersSent) res.destroy();
       else sendError(res, error);
     });

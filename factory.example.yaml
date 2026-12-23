@@ -1,6 +1,9 @@
 # Copy to factory.yaml and fill in. bootstrap/deploy.sh loads it into the cluster.
 azureDevOps:
   organization: https://dev.azure.com/your-org
+  # auth: entra                   # use a Microsoft Entra ID token from your az sign-in in place of the PAT, for an
+  #                               # organization whose conditional access policy refuses PATs (VS403463).
+  #                               # Keep it fresh with bootstrap/ado-token.sh; see the README.
   tickets:                      # the board's Plan column lists these, from every project in the organization
     project: Tickets            # where new PBIs go (used later in Phase 2); optional
     timeZone: UTC               # whose "today" decides the current sprint, e.g. Europe/London

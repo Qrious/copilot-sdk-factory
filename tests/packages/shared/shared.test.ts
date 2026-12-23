@@ -246,3 +246,10 @@ test("chat: an interactive session waits 20 minutes for a message and lasts four
   assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 0 }\n`), /chat\.idleMinutes must be a whole number from 1 to 240/);
   assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 30, maxMinutes: 10 }\n`), /chat\.maxMinutes must be a whole number from chat\.idleMinutes to 1440/);
 });
+
+test("azureDevOps.auth: a PAT unless factory.yaml asks for an Entra ID token", () => {
+  const base = (auth: string) => `azureDevOps:\n  organization: https://dev.azure.com/contoso\n${auth}  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n`;
+  assert.equal(parseConfig(base("")).azureDevOps.auth, "pat");
+  assert.equal(parseConfig(base("  auth: entra\n")).azureDevOps.auth, "entra");
+  assert.throws(() => parseConfig(base("  auth: oauth\n")), /azureDevOps\.auth must be pat or entra/);
+});

@@ -109,6 +109,43 @@ Secret that the broker reads:
 - An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) when failed builds should start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
 
+#### When your organization refuses PATs
+
+Some organizations block personal access tokens with a conditional access
+policy. Azure DevOps then answers `VS403463: The conditional access policy
+defined by your Microsoft Entra administrator has failed`, and the board
+lists no tickets. A Microsoft Entra ID token from your own sign-in is
+accepted where the PAT is not, and the broker can use one in its place:
+
+1. Set `auth: entra` under `azureDevOps` in `factory.yaml`.
+2. Sign in with the Azure CLI inside WSL: `az login --scope 499b84ac-1321-427f-aa17-267ca6975798/.default` (that id is Azure DevOps itself, the same for every organization).
+3. Run `bootstrap/deploy.sh --credentials`. It asks for no PAT now.
+4. Run `bootstrap/ado-token.sh` and leave it running, for example in its own terminal or tmux window.
+
+`ado-token.sh` asks the Azure CLI for a token and puts it in a Secret the
+broker reads (`cf-ado-token`), then looks again every two minutes and
+replaces it when the CLI has a new one. A token lasts about an hour. The
+broker picks a new one up without a restart, and everything that used the
+PAT uses the token: tickets, pull requests, git and package feeds.
+
+What to know about it:
+
+- **You sign in again when your organization says so.** If it limits how
+  long a sign-in lasts (ten hours is common), `az` needs an interactive
+  `az login` after that. The script says so once and goes on by itself when
+  you have signed in. Until then the factory cannot reach Azure DevOps: the
+  board says the sign-in has expired, and a session that needs git at that
+  moment fails.
+- **The script has to run.** When it stops, the factory works for the rest
+  of the token's hour and then no more. Nothing starts it for you.
+- **The token is yours.** What the factory does in Azure DevOps shows under
+  your name, as it did with the PAT, and it can do whatever you can, since
+  an Entra token has no scopes like a PAT's. It is still held only by the
+  broker and never reaches a session pod.
+- **`VS403463` can also be about where a request comes from.** If a token
+  from `az` is refused from WSL as well, this does not help; requests then
+  have to leave through Windows.
+
 ## Configuration
 
 One file, `factory.yaml` ([example](factory.example.yaml)):
@@ -224,6 +261,7 @@ wrong value stops the services at start with a message that names the key.
 | Setting | Default | What it does |
 |---|---|---|
 | `azureDevOps.organization` | required | The organization's address, `https://dev.azure.com/your-org` |
+| `azureDevOps.auth` | `pat` | What the broker shows Azure DevOps: `pat`, or `entra` for a Microsoft Entra ID token from your `az` sign-in, kept fresh by `bootstrap/ado-token.sh` (see When your organization refuses PATs) |
 | `azureDevOps.tickets.query` | assigned to you and not finished | The WHERE clause of the WIQL query behind the Plan column |
 | `azureDevOps.tickets.timeZone` | `UTC` | Whose "today" decides the current sprint, for example `Europe/London` |
 | `azureDevOps.tickets.startTasks` | `false` | `true` lets a single task be started as a goal, not only a PBI or Bug |
@@ -1098,6 +1136,14 @@ end-to-end test. Not tried with a real model: stopping a turn there aborts the
 Copilot session's turn (`session.abort()`), and how cleanly the runtime goes
 on after that has not been seen. The same goes for a turn that runs into its
 time limit.
+
+The Entra ID sign-in for Azure DevOps (`azureDevOps.auth: entra`) is covered
+by unit tests, and the manifests render with the token's volume. By hand it
+was seen that an organization which refuses a PAT from WSL with `VS403463`
+answers a REST call from WSL made with a token from `az`. The broker using
+that token, `bootstrap/ado-token.sh` itself, and git and package feeds with
+a bearer token have not been run against real Azure DevOps. The end-to-end
+test uses a PAT.
 
 The budget per goal is covered by unit tests. It has not been seen to hold a
 goal on a real setup.

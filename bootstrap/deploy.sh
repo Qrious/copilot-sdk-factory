@@ -78,21 +78,32 @@ if $rotate_feed_cert || ! exists cf-feed-proxy-tls || ! kubectl -n cf-sessions g
   rm -rf "$certs"
 fi
 
+# With azureDevOps.auth: entra the broker uses a token from your az sign-in, kept fresh by bootstrap/ado-token.sh.
+entra=false
+grep -Eq '^[[:space:]]+auth:[[:space:]]*"?entra"?[[:space:]]*(#.*)?$' factory.yaml && entra=true
+
 if $new_credentials || ! exists cf-credentials; then
   echo "The credentials are typed here and stored only as a Kubernetes Secret in cf-control."
-  echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read; Build read for feedback.builds):"
-  read -rs ado_pat; echo
+  if $entra; then
+    echo "Azure DevOps: azureDevOps.auth is entra, so no PAT is asked for. Run bootstrap/ado-token.sh after this."
+    ado_pat=""
+  else
+    echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read; Build read for feedback.builds):"
+    read -rs ado_pat; echo
+  fi
   echo "GitHub token for Copilot:"
   read -rs copilot_token; echo
-  [ -n "$ado_pat" ] && [ -n "$copilot_token" ] || { echo "error: both are needed" >&2; exit 1; }
+  { $entra || [ -n "$ado_pat" ]; } && [ -n "$copilot_token" ] || { echo "error: both are needed" >&2; exit 1; }
+  pat=()
+  [ -n "$ado_pat" ] && pat=(--from-literal=ado-pat="$ado_pat")
   echo "SonarQube user token, with Browse permission on the projects (only with sonarqube.url in factory.yaml; Enter to skip):"
   read -rs sonar_token; echo
   sonar=()
   [ -n "$sonar_token" ] && sonar=(--from-literal=sonarqube-token="$sonar_token")
   kubectl -n cf-control create secret generic cf-credentials \
-    --from-literal=ado-pat="$ado_pat" --from-literal=copilot-github-token="$copilot_token" ${sonar[@]+"${sonar[@]}"} \
+    ${pat[@]+"${pat[@]}"} --from-literal=copilot-github-token="$copilot_token" ${sonar[@]+"${sonar[@]}"} \
     --dry-run=client -o yaml | kubectl apply -f -
-  unset ado_pat copilot_token sonar_token sonar
+  unset ado_pat copilot_token sonar_token sonar pat
 fi
 
 # Clones on this machine that sessions get alongside their repository
@@ -128,4 +139,5 @@ kubectl -n cf-control rollout restart deploy/cf-api deploy/cf-broker
 kubectl -n cf-egress rollout restart deploy/cf-egress
 kubectl -n cf-control rollout status deploy/cf-api deploy/cf-broker --timeout=180s
 kubectl -n cf-egress rollout status deploy/cf-egress --timeout=120s
+if $entra; then echo "azureDevOps.auth is entra: keep bootstrap/ado-token.sh running, or the factory cannot reach Azure DevOps."; fi
 echo "Deployed. Run bootstrap/open.sh and open http://localhost:8080 in Windows."
