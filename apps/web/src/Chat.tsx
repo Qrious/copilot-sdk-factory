@@ -8,6 +8,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Goal, SessionEvent } from "@cf/shared/types";
 import { toolOutputs, type ToolOutput } from "./output.ts";
+import { stepOf, summarize, type StepKind } from "./steps.ts";
 
 /**
  * A goal's sessions as a conversation: the task and your replies on the
@@ -95,15 +96,6 @@ const OUTCOME_TITLE: Record<string, string> = {
   "feedback.conflict": "Conflict with the target branch",
 };
 
-function label(event: SessionEvent): { tag: string; tone: "ok" | "bad" | "muted" } {
-  if (event.type === "permission.deny") return { tag: "Refused", tone: "bad" };
-  if (event.type === "permission.allow") return { tag: "Allowed", tone: "ok" };
-  if (event.type.startsWith("tool.")) return { tag: event.type === "tool.execution_failed" ? "Tool failed" : "Tool", tone: event.type === "tool.execution_failed" ? "bad" : "muted" };
-  if (event.type.startsWith("probe.")) return { tag: event.data?.pass === false ? "Probe failed" : "Probe", tone: event.data?.pass === false ? "bad" : "muted" };
-  if (/error|timeout|conflict/.test(event.type)) return { tag: "Problem", tone: "bad" };
-  return { tag: "Factory", tone: "muted" };
-}
-
 /**
  * No images in what an agent writes: the browser would fetch an image's address
  * from wherever it points, which is a way out of the fence for whatever the
@@ -153,24 +145,46 @@ function Output({ output, working }: { output: ToolOutput; working: boolean }) {
   );
 }
 
+const ICONS: Record<StepKind, React.ReactNode> = {
+  read: <path d="M4 2.5h5.5L12 5v8.5H4zM9.5 2.5V5H12" />,
+  edit: <path d="M3 13l.6-2.9 6.9-6.9a1.4 1.4 0 0 1 2 2L5.6 12.1zM9.6 4.1l2 2" />,
+  shell: <path d="M2.5 3.5h11v9h-11zM5 6.5l2 1.5-2 1.5M8.5 9.8H11" />,
+  search: <path d="M7 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zM10.3 10.3l3.2 3.2" />,
+  web: <path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12" />,
+  tool: <path d="M9.5 2.5a3.5 3.5 0 0 0-3.3 4.6L2.5 10.8l2.7 2.7 3.7-3.7a3.5 3.5 0 0 0 4.6-3.3l-2.2 1.7-2-2z" />,
+  allowed: <path d="M3.5 8.5l3 3 6-7" />,
+  refused: <path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4" />,
+  problem: <path d="M8 2.5l6 10.5H2zM8 6.5v3M8 11.2v.3" />,
+  probe: <path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 5v3.5l2 1.5" />,
+  factory: <path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z" />,
+};
+
+function StepIcon({ kind }: { kind: StepKind }) {
+  return <svg className="tl-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[kind]}</svg>;
+}
+
+/** What the session did between two messages: one quiet line, and a timeline of the steps when opened. */
 function Activity({ events, live, outputs, working }: { events: SessionEvent[]; live: boolean; outputs: Map<string, ToolOutput>; working: boolean }) {
-  const last = events.at(-1)!;
-  const problems = events.filter((e) => label(e).tone === "bad").length;
+  const steps = events.map((event) => ({ event, step: stepOf(event) }));
+  const problems = steps.filter(({ step }) => step.bad).length;
+  const last = steps.at(-1)!.step;
   return (
     <details className="activity" open={live}>
       <summary>
-        <span className="activity-count">{events.length} step{events.length === 1 ? "" : "s"}</span>
+        <svg className="chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        <span className={live ? "activity-line shimmer" : "activity-line"}>{live ? [last.title, last.detail].filter(Boolean).join(" ") : summarize(steps.map(({ step }) => step))}</span>
         {problems > 0 && <span className="activity-problems">{problems} refused or failed</span>}
-        <span className="activity-last">{last.text}</span>
       </summary>
-      <ol>
-        {events.map((event) => {
-          const { tag, tone } = label(event);
+      <ol className="timeline">
+        {steps.map(({ event, step }) => {
           const output = event.type === "tool.execution_start" && typeof event.data?.toolCallId === "string" ? outputs.get(event.data.toolCallId) : undefined;
           return (
-            <li key={event.seq}>
-              <span className={`tag ${tone}`}>{tag}</span>
-              <span className="activity-text">{event.text}</span>
+            <li key={event.seq} className={`tl ${step.kind}${step.bad ? " bad" : ""}`}>
+              <StepIcon kind={step.kind} />
+              <span className="tl-text">
+                <span className="tl-title">{step.title}</span>
+                {step.detail && <code className="tl-detail">{step.detail}</code>}
+              </span>
               <time>{time(event.at)}</time>
               {output && <Output output={output} working={working} />}
             </li>
@@ -180,6 +194,42 @@ function Activity({ events, live, outputs, working }: { events: SessionEvent[]; 
     </details>
   );
 }
+
+/** A button that copies a text and says so for a moment. */
+function Copy({ text, label = "Copy" }: { text: () => string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="copy"
+      onClick={() => void navigator.clipboard?.writeText(text()).then(() => {
+        setDone(true);
+        setTimeout(() => setDone(false), 1500);
+      }, () => {})}
+    >
+      {done ? "Copied" : label}
+    </button>
+  );
+}
+
+/** A code block in what the agent writes: its language as a heading, and a button to copy it. */
+function CodeBlock({ children }: { children?: React.ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null);
+  const child = Array.isArray(children) ? children[0] : children;
+  const className = typeof child === "object" && child !== null && "props" in child ? String((child as { props: { className?: string } }).props.className ?? "") : "";
+  const language = /language-([\w+#.-]+)/.exec(className)?.[1];
+  return (
+    <div className="code-block">
+      <div className="code-head">
+        <span>{language ?? "code"}</span>
+        <Copy text={() => pre.current?.textContent ?? ""} />
+      </div>
+      <pre ref={pre}>{children}</pre>
+    </div>
+  );
+}
+
+const MARKDOWN = { a: SafeLink, pre: CodeBlock };
 
 export interface ChatProps {
   goal: Goal;
@@ -217,11 +267,15 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   useEffect(() => setModel(current), [current]);
   const thread = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // Scrolled up to read: new messages do not pull you down, and a button brings you back.
+  const [away, setAway] = useState(false);
 
   // Follow new messages while you are at the bottom; leave you alone when you have scrolled up.
   const onScroll = () => {
     const el = thread.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setAway(!stick.current);
   };
   useLayoutEffect(() => {
     const el = thread.current;
@@ -229,7 +283,15 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   }, [items.length, working]);
   useEffect(() => {
     stick.current = true;
+    setAway(false);
   }, [goal.id]);
+  const toLatest = () => {
+    const el = thread.current;
+    if (!el) return;
+    stick.current = true;
+    setAway(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
 
   const send = () => {
     const text = draft.trim();
@@ -300,11 +362,14 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               return (
                 <div key={item.key} className="msg agent">
                   <div className="bubble markdown">
-                    <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }} disallowedElements={NO_IMAGES}>
+                    <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN} disallowedElements={NO_IMAGES}>
                       {item.text}
                     </Markdown>
                   </div>
-                  <time>{time(item.at)}</time>
+                  <div className="msg-actions">
+                    <Copy text={() => item.text} />
+                    <time>{time(item.at)}</time>
+                  </div>
                 </div>
               );
             case "activity":
@@ -322,7 +387,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                   {/* The session's own closing report, which it writes in Markdown like its messages. */}
                   {item.event.text && (
                     <div className="markdown">
-                      <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }} disallowedElements={NO_IMAGES}>
+                      <Markdown remarkPlugins={[remarkGfm]} components={MARKDOWN} disallowedElements={NO_IMAGES}>
                         {item.event.text}
                       </Markdown>
                     </div>
@@ -335,9 +400,14 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
           <div className="msg agent typing" aria-label="Copilot is working">
             <div className="bubble">
               <span className="dots"><i /><i /><i /></span>
-              <span className="muted">{goal.status === "queued" ? "Waiting for a free session" : live?.state === "finishing" ? "Delivering its work" : live?.stopping ? "Stopping this turn" : "Working"}</span>
+              <span className="shimmer">{goal.status === "queued" ? "Waiting for a free session" : live?.state === "finishing" ? "Delivering its work" : live?.stopping ? "Stopping this turn" : "Working"}</span>
             </div>
           </div>
+        )}
+        {away && (
+          <button type="button" className="to-latest" onClick={toLatest} aria-label="Jump to the latest message" title="Jump to the latest">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v9.5M3.5 8.5 8 13l4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
         )}
       </div>
 

@@ -398,9 +398,11 @@ In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up h
 ### Watching a session, and replying
 
 Click a goal to see its sessions as a conversation: the task and your replies,
-what Copilot says (rendered as Markdown), and what it did in between (tools,
-permission decisions, the runner's steps), folded into compact blocks. It
-updates live. Under a shell command, "Output" opens what the command printed,
+what Copilot says (rendered as Markdown, code blocks with a Copy button), and
+what it did in between, folded into one line such as "Read 2 files, ran 1
+command". Open the line for the steps in order: what was read, edited, run,
+allowed and refused. It updates live, and when you have scrolled up to read,
+a button brings you back to the latest. Under a shell command, "Output" opens what the command printed,
 growing while it runs. A command sends at most 100,000 characters while it
 runs, then the end of the rest when it finishes; the session's own tokens are
 taken out before the output leaves the pod.

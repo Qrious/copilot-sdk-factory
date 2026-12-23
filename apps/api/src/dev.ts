@@ -209,7 +209,7 @@ export class SimulatedLauncher implements Launcher {
             ["tool.execution_start", `bash {"command":"npm test"}`, { ...call, toolName: "bash", shell: true }],
             ["tool.output", "ℹ tests 4\nℹ pass 4\nℹ fail 0\n", call],
             ["tool.execution_complete", "", { ...call, success: true, exitCode: 0 }],
-            ["assistant.message", `Done, and committed. I changed \`src/example.ts\` for it and added a test; all ${3 + turns} tests pass (simulated).\n\nAnything else?`],
+            ["assistant.message", `Done, and committed. I changed \`src/example.ts\` for it and added a test; all ${3 + turns} tests pass (simulated):\n\n\`\`\`ts\nexport function toCsv(rows: Order[], options: ExportOptions = {}): string {\n  const shown = options.archived ? rows : rows.filter((row) => !row.archived);\n  return [HEADER, ...shown.map(line)].join("\\n");\n}\n\`\`\`\n\nAnything else?`],
           ]);
         }
         if (Date.now() - waitingSince > idleMs) return end("No message for 10 minutes; the session delivers what it has and ends. Reply to go on in a new session");
