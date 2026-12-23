@@ -371,6 +371,8 @@ const file = async (path: string) => (await call<{ text: string }>(ADO, `/_e2e/f
 assert.match(await file(`${folder}/proposal.md`), /## Why[\s\S]*## What Changes/);
 assert.match(await file(`${folder}/specs/factory-e2e/spec.md`), /## ADDED Requirements[\s\S]*### Requirement: End-to-end note[\s\S]*#### Scenario: After the task/);
 assert.match(await file(`${folder}/tasks.md`), /- \[x\] 1\.1 [\s\S]*- \[x\] 1\.2 /, "both tasks are ticked on the branch");
+// The shared .editorconfig was above the repository for the whole session.
+assert.ok(specEvents.some((e) => e.type === "runner.format" && /The shared \.editorconfig is at \/work\/\.editorconfig for this session/.test(e.text)), specEvents.filter((e) => e.type === "runner.format").map((e) => e.text).join(" | "));
 // dotnet format ran on the goal's file by the shared .editorconfig (two spaces), which is not part of the change.
 assert.ok(specEvents.some((e) => e.type === "runner.format" && /dotnet format changed 1 of the 1 files/.test(e.text)), specEvents.filter((e) => e.type === "runner.format").map((e) => e.text).join(" | "));
 assert.equal(await file("src/FactoryE2e.cs"), "namespace Orders;\n\npublic class FactoryE2e\n{\n  public int Size()\n  {\n    return 1;\n  }\n}\n");

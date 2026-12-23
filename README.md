@@ -696,9 +696,15 @@ not something a model spends turns on or a review finds.
 - `editorconfig.path` takes the `.editorconfig` from another place in the
   repository. With `editorconfig.repo` it comes from a repository alongside
   (its `path` under `alongside`), for a code style kept in one shared
-  repository. The file is put in the repository's root for the run and taken
-  away again, so it is never committed, and a root `.editorconfig` of the
-  repository's own is put back.
+  repository. For the whole session a copy sits in the folder above the
+  repository (`/work/.editorconfig`), where `dotnet build` and `dotnet format`
+  find it by themselves, so the agent's own work follows the shared style
+  too; outside the repository it cannot be committed. Where the repository
+  has an `.editorconfig` of its own, that one wins rule by rule, and with
+  `root = true` in it the shared file is not read at all during the session.
+  The runner's formatting at the end does not depend on that: for that run
+  the shared file is put in the repository's root and taken away again, and
+  a root `.editorconfig` of the repository's own is put back.
 - `whitespaceOnly: true` runs `dotnet format whitespace` by folder, which
   needs no project and no package restore. Without it the style and analyzer
   rules run too, which needs the project to restore through the feed proxy.

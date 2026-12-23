@@ -1,6 +1,7 @@
 import { dirname } from "node:path";
 import { budgetFrom, budgetFromSnapshots } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
+import { editorconfigSection } from "./format.ts";
 import { sonarSection } from "./sonar.ts";
 import { chatSection } from "./chat.ts";
 import {
@@ -154,6 +155,7 @@ export function prompt(assignment: Assignment): string {
     }
   }
   if (assignment.openspec) lines.push(...openspecSection(assignment));
+  lines.push(...editorconfigSection(assignment.dotnetFormat));
   if (assignment.followUp) {
     lines.push("", "# Earlier on this task", "");
     lines.push(assignment.followUp.branchExists

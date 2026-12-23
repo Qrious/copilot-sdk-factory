@@ -192,7 +192,7 @@ A person can start a task from a branch other than the repository's own start, i
 
 ### dotnet format by the runner
 
-Formatting is deterministic, so the runner does it, not the agent: `dotnet format` on the files the goal changed, after the session and before delivery, as a commit of its own. The `.editorconfig` may come from a repository alongside, so that one shared style serves many repositories without being copied into them.
+Formatting is deterministic, so the runner does it, not the agent: `dotnet format` on the files the goal changed, after the session and before delivery, as a commit of its own. The `.editorconfig` may come from a repository alongside, so that one shared style serves many repositories without being copied into them. A copy sits in the folder above the repository for the whole session, where tools find it and git does not, so the agent's own builds follow it too; the runner's run at the end puts it in the root for that run, so a repository's own `root = true` does not switch the shared style off.
 
 ### A budget per goal
 

@@ -4,7 +4,7 @@ import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
 import { chat } from "./chat.ts";
 import { fixPrompt, validateChange, writeChange } from "./openspec.ts";
-import { runDotnetFormat } from "./format.ts";
+import { runDotnetFormat, shareEditorconfig } from "./format.ts";
 import type { NextTurn } from "./session.ts";
 import { Broker } from "./broker.ts";
 import { nodeGuard } from "./fence.ts";
@@ -112,6 +112,10 @@ async function run(assignment: Assignment): Promise<SessionResult> {
     : `Cloned ${assignment.repoId}${assignment.followUp?.branchExists || assignment.fix ? ` and continued ${assignment.branch}` : assignment.existingBranch ? ` and continued on ${assignment.branch}, which was there already` : ` and created ${assignment.branch} from ${assignment.defaultBranch}`}`);
   for (const repo of await cloneAlongside(assignment, brokerUrl, workRoot, auth)) {
     broker.event(repo.error ? "runner.error" : "runner.clone", repo.error ? `Could not clone ${repo.name} alongside: ${repo.error}` : `Cloned ${repo.name} alongside, read only, into ${repo.path}`);
+  }
+  if (assignment.dotnetFormat) {
+    const shared = shareEditorconfig(assignment.dotnetFormat, workRoot, workspace);
+    if (shared) broker.event("runner.format", "problem" in shared ? `No shared .editorconfig for this session: ${shared.problem}` : `The shared .editorconfig is at ${shared.path} for this session, above the repository: tools follow it, and it cannot be committed`);
   }
   if (assignment.run) {
     await setUpApp(assignment.run, workRoot);

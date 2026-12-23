@@ -32,6 +32,34 @@ export function editorconfigSource(format: DotnetFormat, workRoot: string, works
   return join(format.editorconfig.repo ? join(workRoot, format.editorconfig.repo) : workspace, format.editorconfig.path);
 }
 
+/**
+ * The configured .editorconfig, put in the folder above the repository for
+ * the whole session. Tools look for an .editorconfig in every folder above a
+ * source file, so the agent's own builds and formatting follow the shared
+ * rules too, and a file outside the repository cannot be committed. Where the
+ * repository's own .editorconfig says `root = true` the tools stop there and
+ * this one is not read; the runner's formatting at the end does not depend on it.
+ * Returns where it was put, or why it was not.
+ */
+export function shareEditorconfig(format: DotnetFormat, workRoot: string, workspace: string): { path: string } | { problem: string } | undefined {
+  const source = editorconfigSource(format, workRoot, workspace);
+  if (!source) return undefined;
+  const label = `${format.editorconfig!.repo ? `${format.editorconfig!.repo}/` : ""}${format.editorconfig!.path}`;
+  if (!existsSync(source)) return { problem: `the .editorconfig to format by was not found (${label})` };
+  const path = join(workRoot, ".editorconfig");
+  if (source !== path) copyFileSync(source, path);
+  return { path };
+}
+
+/** What a build session is told about the shared rules, when there are any. */
+export function editorconfigSection(format: DotnetFormat | undefined, workRoot = process.env.WORK_DIR ?? "/work"): string[] {
+  if (!format?.editorconfig) return [];
+  return [
+    "", "# Code style", "",
+    `The code style for this work is the .editorconfig at ${join(workRoot, ".editorconfig")}, in the folder above the repository, where dotnet build and dotnet format find it by themselves. Do not copy it into the repository and do not commit one. When you are done, the runner formats the files you changed by it.`,
+  ];
+}
+
 export interface Formatted {
   /** Files that were given to dotnet format. */
   files: number;
@@ -65,6 +93,8 @@ export async function runDotnetFormat(format: DotnetFormat, workRoot: string, wo
   const own = source && existsSync(root) ? readFileSync(root) : undefined;
   let result: Awaited<ReturnType<RunDotnet>>;
   try {
+    // Fresh from where it is kept: what the session did to its copy above the repository does not count.
+    shareEditorconfig(format, workRoot, workspace);
     if (source) copyFileSync(source, root);
     result = await run(formatArgs(format, files), workspace);
   } finally {

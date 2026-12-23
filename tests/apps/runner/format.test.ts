@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { editorconfigSource, formatArgs, formattable, runDotnetFormat, type RunDotnet } from "../../../apps/runner/src/format.ts";
+import { editorconfigSection, editorconfigSource, formatArgs, formattable, runDotnetFormat, shareEditorconfig, type RunDotnet } from "../../../apps/runner/src/format.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -79,4 +79,40 @@ test("dotnet format: a shared .editorconfig is taken away again where the reposi
   assert.equal(readFileSync(join(workspace, "src/New.cs"), "utf8"), "class  New {}\n", "half a run is not kept");
   assert.match((await runDotnetFormat({ whitespaceOnly: false }, root, workspace, "main", async () => ({ code: "missing", output: "" }))).problem!, /no dotnet command/);
   assert.match((await runDotnetFormat({ whitespaceOnly: false, editorconfig: { repo: "Nope", path: ".editorconfig" } }, root, workspace, "main", unchanged)).problem!, /was not found \(Nope\/\.editorconfig\)/);
+});
+
+test("the shared .editorconfig is put above the repository for the session, where tools find it and git does not", async () => {
+  const { root, workspace, git } = workFolder();
+  mkdirSync(join(root, "Style/dotnet"), { recursive: true });
+  writeFileSync(join(root, "Style/dotnet/.editorconfig"), "root = true\n# shared\n");
+  const format = { whitespaceOnly: true, editorconfig: { repo: "Style", path: "dotnet/.editorconfig" } };
+  assert.deepEqual(shareEditorconfig(format, root, workspace), { path: join(root, ".editorconfig") });
+  assert.match(readFileSync(join(root, ".editorconfig"), "utf8"), /# shared/);
+  assert.ok(!existsSync(join(workspace, ".editorconfig")), "nothing is put in the repository");
+  assert.equal(git("status", "--porcelain"), "", "and git sees nothing of it");
+  // What the session did to its copy does not count when the runner formats at the end.
+  writeFileSync(join(root, ".editorconfig"), "# changed by the agent\n");
+  let above = "";
+  const run: RunDotnet = async () => {
+    above = readFileSync(join(root, ".editorconfig"), "utf8");
+    return { code: 0, output: "" };
+  };
+  await runDotnetFormat(format, root, workspace, "main", run);
+  assert.match(above, /# shared/);
+  // From a path in the repository itself it works the same; nothing configured, or a file that is not there, puts nothing.
+  mkdirSync(join(workspace, "build"));
+  writeFileSync(join(workspace, "build/shared.editorconfig"), "# from the repository\n");
+  assert.deepEqual(shareEditorconfig({ whitespaceOnly: false, editorconfig: { path: "build/shared.editorconfig" } }, root, workspace), { path: join(root, ".editorconfig") });
+  assert.match(readFileSync(join(root, ".editorconfig"), "utf8"), /# from the repository/);
+  assert.equal(shareEditorconfig({ whitespaceOnly: false }, root, workspace), undefined);
+  assert.deepEqual(shareEditorconfig({ whitespaceOnly: false, editorconfig: { repo: "Nope", path: ".editorconfig" } }, root, workspace), { problem: "the .editorconfig to format by was not found (Nope/.editorconfig)" });
+});
+
+test("a session is told where the shared code style is, and only when there is one", () => {
+  assert.deepEqual(editorconfigSection(undefined, "/work"), []);
+  assert.deepEqual(editorconfigSection({ whitespaceOnly: false }, "/work"), []);
+  const told = editorconfigSection({ whitespaceOnly: false, editorconfig: { repo: "Style", path: ".editorconfig" } }, "/work").join("\n");
+  assert.match(told, /# Code style/);
+  assert.match(told, /the \.editorconfig at \/work\/\.editorconfig, in the folder above the repository/);
+  assert.match(told, /Do not copy it into the repository/);
 });
