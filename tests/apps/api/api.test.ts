@@ -1252,6 +1252,48 @@ test("openspec: a critical proposal waits for a person; without a usable proposa
   assert.equal((await store.getGoal(routine.id))!.status, "waiting");
 });
 
+test("start branch: a branch made for the task, a name for the task's own branch, and a named branch for the pull request", async () => {
+  const store = new MemoryStore();
+  const made: string[][] = [];
+  const there = new Set(["main", "release/1", "feature/taken"]);
+  const branches = {
+    create: async (repoId: string, branch: string, from: string) => {
+      if (from === "gone") throw new Error("orders-api has no branch gone");
+      made.push([repoId, branch, from]);
+      there.add(branch);
+      return { commit: "c".repeat(40) };
+    },
+    tip: async (_repoId: string, branch: string) => (there.has(branch) ? "a".repeat(40) : undefined),
+  };
+  const factory = new Factory(config, store, new FakeLauncher(), "key", { branches });
+  // A release branch that is not there yet: made by the control side when the task starts, and the task goes back into it.
+  const cut = await factory.createAdhocGoal({ ...task, startBranch: "release/2", createFrom: "main" });
+  assert.deepEqual(made, [[cut.repoId, "release/2", "main"]]);
+  assert.deepEqual([cut.startBranch, cut.createFrom, cut.createdCommit, cut.sameBranch, cut.targetBranch], ["release/2", "main", "c".repeat(40), undefined, undefined]);
+  assert.match((await store.listEvents(cut.id))[0]!.text, /Starts from release\/2; its pull request goes into release\/2\. release\/2 was created for this task, from main \(commit cccccccccc\)/);
+  // Made and continued on: the commits go onto the new branch itself.
+  const on = await factory.createAdhocGoal({ ...task, startBranch: "release/3", sameBranch: true, createFrom: "c".repeat(40) });
+  assert.deepEqual([on.branch, on.sameBranch, on.createFrom], ["release/3", true, "c".repeat(40)]);
+  // What is refused is refused before anything is made.
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "release/4", createFrom: "gone" }), (e: { status: number; message: string }) => e.status === 502 && /has no branch gone/.test(e.message));
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "release/5", createFrom: "main", targetBranch: "nowhere" }), /has no branch nowhere for the pull request to go into/);
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "release/5", createFrom: "main", branchName: "feature/taken" }), /already has a branch feature\/taken/);
+  assert.equal(made.length, 2, "nothing was made for a task that was refused");
+
+  // A name for the task's own branch, and a named target.
+  const named = await factory.createAdhocGoal({ ...task, branchName: "fix/rounding", targetBranch: "release/1" });
+  assert.deepEqual([named.branch, named.targetBranch, named.startBranch], ["fix/rounding", "release/1", undefined]);
+  assert.equal((await factory.goalForSession(named.id)).targetBranch, "release/1", "the broker opens the pull request into it");
+  assert.equal("branchName" in named, false);
+  await assert.rejects(factory.createAdhocGoal({ ...task, branchName: "fix/rounding" }), (e: { status: number; message: string }) => e.status === 409 && /already works on the branch fix\/rounding\. Give this task's branch another name/.test(e.message));
+  await assert.rejects(factory.createAdhocGoal({ ...task, branchName: "main" }), /never pushes to main/);
+
+  // Without a broker to ask (the simulated factory has one that only makes): names are taken as given, and nothing can be made without it.
+  const alone = new Factory(config, new MemoryStore(), new FakeLauncher(), "key");
+  assert.equal((await alone.createAdhocGoal({ ...task, targetBranch: "release/9" })).targetBranch, "release/9");
+  await assert.rejects(alone.createAdhocGoal({ ...task, startBranch: "release/9", createFrom: "main" }), /needs the broker/);
+});
+
 test("start branch: a task can start from a branch a person picks, on its own branch or on that branch itself", async () => {
   const store = new MemoryStore();
   const factory = new Factory(config, store, new FakeLauncher(), "key");

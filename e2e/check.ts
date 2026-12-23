@@ -429,10 +429,28 @@ const sameTree = await call<{ sinceMain: string[] }>(ADO, `/_e2e/tree/Source/ord
 assert.deepEqual(sameTree.sinceMain.filter((subject) => /e2e$/.test(subject)), ["Same branch e2e", "Start branch e2e"], "added on top of what was there");
 assert.ok((await goal(same.id)).events.some((e) => e.type === "runner.clone" && e.text.includes(`continued on ${own.branch}, which was there already`)));
 console.log(`started from linux -> ${builtOwn.prUrl}; continued on ${own.branch} -> ${builtSame.prUrl}`);
-
-step("A request is drafted into a work item by a read-only session, and created only when a person approves it");
+// The review queue holds one: the pull request that was continued on is merged before the next task starts.
 await call(ADO, `/_e2e/prs/${builtSame.prId}/complete`, {});
 await waitForStatus(same.id, "merged", 60);
+// A release branch that is not there yet: the control side makes it from main when the task starts, the task's
+// own branch has the name a person gave it, and the pull request goes into the new branch.
+await assert.rejects(call(API, "/api/goals", { ...start, title: "Over a branch", startBranch: own.branch, createFrom: "main" }), /already has a branch/, "never over a branch that is there");
+await assert.rejects(call(API, "/api/goals", { ...start, title: "Into nowhere", targetBranch: "release/nowhere" }), /has no branch release\/nowhere for the pull request to go into/);
+await assert.rejects(call(API, "/api/goals", { ...start, title: "A taken name", branchName: own.branch }), /already has a branch/);
+await assert.rejects(call<unknown>(ADO, "/_e2e/tree/Source/orders-api/release/e2e"), "the release branch is not there before the task");
+const cut = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Release branch e2e", startBranch: "release/e2e", createFrom: "main", branchName: "fix/e2e-named" })).goal;
+assert.deepEqual([cut.branch, cut.startBranch, cut.createFrom, cut.createdCommit?.length], ["fix/e2e-named", "release/e2e", "main", 40]);
+const releaseTree = await call<{ onMain: boolean; sinceMain: string[] }>(ADO, "/_e2e/tree/Source/orders-api/release/e2e");
+assert.deepEqual([releaseTree.onMain, releaseTree.sinceMain], [true, []], "made at main's commit, with no commit of its own, before any session ran");
+const builtCut = await waitForStatus(cut.id, "pr_open", 240);
+const cutPr = (await call<FakePr[]>(ADO, "/_e2e/prs")).find((pr) => pr.pullRequestId === builtCut.prId)!;
+assert.deepEqual([cutPr.sourceRefName, cutPr.targetRefName], ["refs/heads/fix/e2e-named", "refs/heads/release/e2e"], "from the named branch into the new release branch");
+assert.deepEqual((await call<{ sinceMain: string[] }>(ADO, "/_e2e/tree/Source/orders-api/release/e2e")).sinceMain, [], "no session pushed to the release branch");
+await call(ADO, `/_e2e/prs/${builtCut.prId}/complete`, {});
+await waitForStatus(cut.id, "merged", 60);
+console.log(`release/e2e created from main; fix/e2e-named -> ${builtCut.prUrl}`);
+
+step("A request is drafted into a work item by a read-only session, and created only when a person approves it");
 const waitingDraft = (id: string, questions: number) => waitFor("a draft to approve", async () => {
   const current = (await goal(id)).goal;
   if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);

@@ -91,7 +91,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
           e.preventDefault();
           setBusy(true);
           setProblem(undefined);
-          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onStarted, (err: Error) => {
+          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start, info.repos.find((repo) => repo.id === repoId)?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onStarted, (err: Error) => {
             setProblem(err.message);
             setBusy(false);
           });

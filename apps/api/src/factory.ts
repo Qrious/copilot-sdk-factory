@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -39,6 +39,16 @@ export interface PullRequestSeen {
 }
 
 /** Writes on a work item in Azure DevOps, through the broker, which holds the credential. */
+/**
+ * Branches in a goal's repository, through the broker: making one a person
+ * asked for when they started a task, and looking one up. `tip` is left out
+ * where there is no repository to ask (the simulated factory).
+ */
+export interface BranchMaker {
+  create(repoId: string, branch: string, from: string): Promise<{ commit: string }>;
+  tip?(repoId: string, branch: string): Promise<string | undefined>;
+}
+
 export interface WorkItemWriter {
   update(id: number, change: { state?: string; comment?: string }): Promise<void>;
   /** Makes a work item of an item a person approved. Where and of which type is the broker's to say, from factory.yaml. */
@@ -159,11 +169,13 @@ export class Factory {
 
   private prCheckMs: number;
   private workItems: WorkItemWriter | undefined;
+  private branches: BranchMaker | undefined;
   /** Tickets that could not be taken in, said once each. */
   private intakeSkipped = new Set<number>();
 
-  constructor(config: FactoryConfig, store: Store, launcher: Launcher, signingKey: string, options: { pullRequests?: PullRequestWatcher; prCheckMs?: number; workItems?: WorkItemWriter } = {}) {
+  constructor(config: FactoryConfig, store: Store, launcher: Launcher, signingKey: string, options: { pullRequests?: PullRequestWatcher; prCheckMs?: number; workItems?: WorkItemWriter; branches?: BranchMaker } = {}) {
     this.workItems = options.workItems;
+    this.branches = options.branches;
     this.config = config;
     this.store = store;
     this.launcher = launcher;
@@ -204,15 +216,35 @@ export class Factory {
    * start branch to continue on. Continuing makes that branch the goal's own,
    * so no other goal that is still going may have it. A goal taken off the
    * board is finished and gets no session any more, so it holds no branch.
+   *
+   * A person may also give the task's own branch a name, name the branch the
+   * pull request goes into, and have a start branch that is not there yet
+   * made for the task. That last one is the only thing here that changes the
+   * repository, so it comes last, when nothing else can still be refused.
    */
-  private async startFor(body: Record<string, unknown>, repo: RepoConfig): Promise<StartChoice & { branch?: string }> {
+  private async startFor(body: Record<string, unknown>, repo: RepoConfig): Promise<Omit<StartChoice, "branchName"> & { branch?: string; createdCommit?: string }> {
     const read = readStart(body, repo);
     if ("problem" in read) throw new HttpError(400, read.problem);
-    const { choice } = read;
-    if (!choice.sameBranch) return choice;
-    const other = (await this.store.listGoals()).find((goal) => goal.repoId === repo.id && goal.branch === choice.startBranch && !goal.removedAt && !["merged", "abandoned"].includes(goal.status));
-    if (other) throw new HttpError(409, `The task "${other.title}" already works on the branch ${choice.startBranch}. Reply to that task to go on with it, or take it off the board first (stop it if a session is running, then Remove)`);
-    return { ...choice, branch: choice.startBranch };
+    const { branchName: named, ...choice } = read.choice;
+    // The branch this task gets by name: one it continues on, or its own under a name a person gave.
+    const picked = choice.sameBranch ? choice.startBranch : named;
+    if (picked) {
+      const other = (await this.store.listGoals()).find((goal) => goal.repoId === repo.id && goal.branch === picked && !goal.removedAt && !["merged", "abandoned"].includes(goal.status));
+      if (other) throw new HttpError(409, `The task "${other.title}" already works on the branch ${picked}. ${choice.sameBranch ? "Reply to that task to go on with it, or take it off the board first (stop it if a session is running, then Remove)" : "Give this task's branch another name"}`);
+    }
+    const asked = async <T>(what: Promise<T>): Promise<T> => what.catch((error: unknown) => {
+      throw new HttpError(502, error instanceof Error ? error.message : String(error));
+    });
+    // Asked of the repository itself where that can be done, so that a mistyped name is said now and not after a session's work.
+    const tip = this.branches?.tip?.bind(this.branches);
+    if (tip && named && (await asked(tip(repo.id, named)))) throw new HttpError(409, `${repo.repository} already has a branch ${named}. To add this task's commits to it, start from it and choose to continue on it; otherwise give the task's branch another name`);
+    if (tip && choice.targetBranch && !(await asked(tip(repo.id, choice.targetBranch)))) throw new HttpError(400, `${repo.repository} has no branch ${choice.targetBranch} for the pull request to go into. To have it made for this task, start from it and say what it is created from`);
+    let createdCommit: string | undefined;
+    if (choice.createFrom) {
+      if (!this.branches) throw new HttpError(501, "Creating a branch for a task needs the broker, which this factory runs without");
+      createdCommit = (await asked(this.branches.create(repo.id, choice.startBranch!, choice.createFrom))).commit;
+    }
+    return { ...choice, ...(picked ? { branch: picked } : {}), ...(createdCommit ? { createdCommit } : {}) };
   }
 
   /** The subscription's budget as a session last reported it. Not stored: the next session reports it again. */
@@ -583,7 +615,7 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     const base = {
-      id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, ...(goal.startBranch ? { startBranch: goal.startBranch } : {}), ...(goal.sameBranch ? { sameBranch: true } : {}), prUrl: goal.prUrl, prId: goal.prId,
+      id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, ...(goal.startBranch ? { startBranch: goal.startBranch } : {}), ...(goal.sameBranch ? { sameBranch: true } : {}), ...(goal.targetBranch ? { targetBranch: goal.targetBranch } : {}), prUrl: goal.prUrl, prId: goal.prId,
       workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}), ...(this.chatting(goal) ? { interactive: true } : {}),
       // Only the session that is running now is served by the broker.
       ...(goal.status === "running" && goal.sessions !== undefined ? { session: goal.sessions } : {}),
@@ -1284,12 +1316,13 @@ export class Factory {
     }
     const sent = new Set(comments.map((c) => c.id));
     const repo = findRepo(this.config, goal.repoId);
-    const target = repo ? branchesFor(repo, goal).defaultBranch : "the default branch";
+    const target = repo ? targetFor(repo, goal) : "the default branch";
     // On a branch the goal made, the runner rebases before anything else: for a conflict, and with auto-fix also before
     // a failed build is looked at, since a build can fail on what the target has since changed.
-    const rebases = (conflict !== undefined || (goal.autoFix === true && build !== undefined)) && !goal.sameBranch && !(repo?.baseBranch && !goal.startBranch);
+    // Not where a person named another branch for the pull request to go into: the runner rebases onto where the task started.
+    const rebases = (conflict !== undefined || (goal.autoFix === true && build !== undefined)) && !goal.sameBranch && !goal.targetBranch && !(repo?.baseBranch && !goal.startBranch);
     const rest = build || comments.length > 0 ? feedbackMessage(build, comments) : "";
-    const message = [conflict ? conflictMessage(target, goal.sameBranch === true) : "", rest].filter(Boolean).join("\n\n");
+    const message = [conflict ? conflictMessage(target, goal.sameBranch === true || goal.targetBranch !== undefined) : "", rest].filter(Boolean).join("\n\n");
     const feedback: GoalFeedback = { ...state, handledBuilds, pending: state.pending.filter((c) => !sent.has(c.id)), sessions: state.sessions + 1, running: true, limitNoted: false, rebase: rebases ? { only: rest === "" } : undefined };
     const updated = (await this.update(goal.id, { status: "queued", stage: "build", followUp: message, feedback })) ?? goal;
     await this.record(goal.id, [{ at, type: "feedback.sent", text: message, data: { ...(build ? { build: build.id } : {}), comments: comments.length, ...(conflict ? { conflict } : {}), line: feedbackLine(build, comments, conflict !== undefined) } }]);

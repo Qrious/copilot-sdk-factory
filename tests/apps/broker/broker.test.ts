@@ -334,6 +334,53 @@ test("start branch: a goal whose branch is the default branch is never pushed fo
   }
 });
 
+test("start branch: the pull request goes into the branch a person named, whatever the task started from", async () => {
+  const post = (body: unknown) => fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify(body) });
+  goalExtra = { startBranch: "feature/orders", targetBranch: "release/2" };
+  try {
+    await post({ outcome: "pushed", summary: "Built on the feature, for the release." });
+    assert.equal(targets.at(-1), "release/2");
+    assert.equal(comparedWith.at(-1), "feature/orders", "what the task changed is still what it added to where it started");
+  } finally {
+    goalExtra = {};
+  }
+});
+
+test("branches: the broker makes or looks up a branch for the API alone, and never one the repository's tasks start from", async () => {
+  const made: unknown[] = [];
+  const server = brokerServer({
+    config: parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: orders-api, project: Source A, repository: orders-api, baseBranch: linux }]\n"),
+    signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: "http://127.0.0.1:9",
+    newBranch: async (_org, repo, _pat, branch, from) => {
+      made.push([repo.id, branch, from]);
+      if (from === "gone") throw new Error("orders-api has no branch gone");
+      return { commit: "c".repeat(40) };
+    },
+    tipOf: async (_org, _repo, _pat, branch) => (branch === "main" ? "a".repeat(40) : undefined),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/branches`;
+  const send = (body: unknown, key = "internal") => fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await send({ repoId: "orders-api", branch: "release/2", from: "main" }, token())).status, 401, "a session token is not the internal key");
+    assert.deepEqual(await (await send({ repoId: "orders-api", branch: "release/2", from: "main" })).json(), { commit: "c".repeat(40) });
+    assert.deepEqual(made, [["orders-api", "release/2", "main"]]);
+    assert.deepEqual(await (await send({ repoId: "orders-api", branch: "main" })).json(), { commit: "a".repeat(40) }, "without from: where the branch is");
+    assert.deepEqual(await (await send({ repoId: "orders-api", branch: "release/9" })).json(), { commit: null });
+    for (const [body, status] of [
+      [{ repoId: "elsewhere", branch: "release/2", from: "main" }, 404],
+      [{ repoId: "orders-api", branch: "two words", from: "main" }, 400],
+      [{ repoId: "orders-api", branch: "release/2", from: "abc def" }, 400],
+      [{ repoId: "orders-api", branch: "main", from: "c".repeat(40) }, 400],
+      [{ repoId: "orders-api", branch: "linux", from: "main" }, 400],
+      [{ repoId: "orders-api", branch: "release/3", from: "gone" }, 502],
+    ] as const) assert.equal((await send(body)).status, status, JSON.stringify(body));
+    assert.equal(made.length, 2, "only the two that were let through reached Azure DevOps");
+  } finally {
+    server.close();
+  }
+});
+
 test("draft: the broker creates a work item for the API alone, only when factory.yaml says where, and checks the item itself", async () => {
   const made: unknown[] = [];
   const item = { title: "Export the orders list", description: "Sales managers want the orders they see as a file.", acceptanceCriteria: ["A download holds the rows shown"], outOfScope: [] };

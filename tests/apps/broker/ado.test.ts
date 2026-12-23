@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { branchTip, createBranch, createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -220,4 +220,45 @@ test("creating a work item: the configured area and iteration go in the patch, a
   asked = answer(routes());
   assert.equal((await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, iteration: "current" }, draft, "2027-02-01")).iteration, undefined);
   assert.equal(fields(asked)["System.IterationPath"], undefined);
+});
+
+const tipA = "a".repeat(40);
+const tipB = "b".repeat(40);
+const refsOf = (...refs: Array<[string, string]>) => ({ value: refs.map(([name, objectId]) => ({ name: `refs/heads/${name}`, objectId })) });
+
+test("a branch's commit is read for that very name: the filter also matches longer names", async () => {
+  answer([["/refs?filter=heads%2Frelease", refsOf(["release/2", tipB], ["release", tipA])]]);
+  assert.equal(await branchTip(org, repo, "pat", "release"), tipA);
+  answer([["/refs?filter=heads%2Frelease", refsOf(["release/2", tipB])]]);
+  assert.equal(await branchTip(org, repo, "pat", "release"), undefined);
+  answer([["/refs?filter", "", 401]]);
+  await assert.rejects(branchTip(org, repo, "pat", "main"), /rejected the access token/);
+});
+
+test("creating a branch: at a commit by its whole name or at a branch's tip, as a new branch only, and a refused update is an error", async () => {
+  const update = (asked: ReturnType<typeof answer>) => asked.filter((call) => call.init.method === "POST").map((call) => JSON.parse(String(call.init.body)));
+  // From a branch: its tip is looked up, and Azure DevOps is told the new branch must not be there.
+  let asked = answer([["filter=heads%2Fmain", refsOf(["main", tipA])], ["filter=heads%2Frelease%2F2", refsOf()], ["/refs?api-version", { value: [{ success: true, updateStatus: "succeeded" }] }]]);
+  assert.deepEqual(await createBranch(org, repo, "pat", "release/2", "main"), { commit: tipA });
+  assert.deepEqual(update(asked), [[{ name: "refs/heads/release/2", oldObjectId: "0".repeat(40), newObjectId: tipA }]]);
+  assert.ok(asked.every((call) => call.url.startsWith("https://dev.azure.com/contoso/Source%20A/_apis/git/repositories/orders-api/refs?")));
+  // From a commit: no look-up of where it is.
+  asked = answer([["filter=heads%2Frelease%2F2", refsOf()], ["/refs?api-version", { value: [{ success: true }] }]]);
+  assert.deepEqual(await createBranch(org, repo, "pat", "release/2", tipB.toUpperCase()), { commit: tipB });
+  assert.equal(update(asked)[0][0].newObjectId, tipB);
+  // Already there at that commit: nothing to do. At another: refused, and nothing is sent.
+  asked = answer([["filter=heads%2Frelease%2F2", refsOf(["release/2", tipB])]]);
+  assert.deepEqual(await createBranch(org, repo, "pat", "release/2", tipB), { commit: tipB });
+  assert.deepEqual(update(asked), []);
+  asked = answer([["filter=heads%2Frelease%2F2", refsOf(["release/2", tipA])]]);
+  await assert.rejects(createBranch(org, repo, "pat", "release/2", tipB), /already has a branch release\/2, at commit aaaaaaaaaa/);
+  assert.deepEqual(update(asked), []);
+  // What it is created from is not there.
+  answer([["filter=heads%2Fnope", refsOf()]]);
+  await assert.rejects(createBranch(org, repo, "pat", "release/2", "nope"), /has no branch nope\. If you meant a commit, give all 40 characters/);
+  // Azure DevOps answers 200 and says no.
+  answer([["filter=heads%2Frelease%2F2", refsOf()], ["/refs?api-version", { value: [{ success: false, updateStatus: "createBranchPermissionRequired" }] }]]);
+  await assert.rejects(createBranch(org, repo, "pat", "release/2", tipB), /did not create the branch release\/2 \(createBranchPermissionRequired\)/);
+  answer([["filter=heads%2Frelease%2F2", refsOf()], ["/refs?api-version", "nope", 500]]);
+  await assert.rejects(createBranch(org, repo, "pat", "release/2", tipB), /did not create the branch release\/2 \(500\)/);
 });

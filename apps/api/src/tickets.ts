@@ -74,6 +74,43 @@ export class BrokerWorkItems {
 }
 
 /** Dev mode's stand-in: nothing is written anywhere, and a made-up number comes back. */
+/** Branches in a repository, through the broker (see BranchMaker in factory.ts). */
+export class BrokerBranches {
+  private url: string;
+  private internalKey: string;
+
+  constructor(url: string, internalKey: string) {
+    this.url = url.replace(/\/+$/, "");
+    this.internalKey = internalKey;
+  }
+
+  private async ask(body: { repoId: string; branch: string; from?: string }): Promise<string | undefined> {
+    const response = await fetch(`${this.url}/internal/branches`, {
+      method: "POST", headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000),
+    });
+    const answer = (await response.json().catch(() => ({}))) as { commit?: unknown; error?: string };
+    if (!response.ok) throw new Error(answer.error ?? `the broker answered ${response.status}`);
+    return typeof answer.commit === "string" && /^[0-9a-f]{40}$/.test(answer.commit) ? answer.commit : undefined;
+  }
+
+  async create(repoId: string, branch: string, from: string): Promise<{ commit: string }> {
+    const commit = await this.ask({ repoId, branch, from });
+    if (!commit) throw new Error(`the broker did not say where ${branch} was created`);
+    return { commit };
+  }
+
+  tip(repoId: string, branch: string): Promise<string | undefined> {
+    return this.ask({ repoId, branch });
+  }
+}
+
+/** The simulated factory has no repository: a branch is "made" at a made-up commit, and none is looked up. */
+export class SimulatedBranches {
+  async create(): Promise<{ commit: string }> {
+    return { commit: "5d1f0c2e9a7b4c3d8e6f1a2b3c4d5e6f7a8b9c0d" };
+  }
+}
+
 export class SimulatedWorkItems {
   private next = 9001;
   async update(): Promise<void> {}

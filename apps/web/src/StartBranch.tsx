@@ -3,14 +3,28 @@ import type { FactoryInfo } from "./api";
 export interface Start {
   branch: string;
   same: boolean;
+  /** The start branch is not there yet: it is made for this task. */
+  create: boolean;
+  /** What it is made from: a branch or a commit. Empty: the default branch. */
+  from: string;
+  /** A name for the task's own branch. Empty: the name the branch pattern makes. */
+  name: string;
+  /** The branch the pull request goes into. Empty: where the task started. */
+  target: string;
 }
 
-export const NO_START: Start = { branch: "", same: false };
+export const NO_START: Start = { branch: "", same: false, create: false, from: "", name: "", target: "" };
+
+export interface StartBody { startBranch?: string; sameBranch?: boolean; createFrom?: string; branchName?: string; targetBranch?: string }
 
 /** What goes to the API: nothing when the task starts where the repository's tasks always start. */
-export function startBody(start: Start): { startBranch?: string; sameBranch?: boolean } {
+export function startBody(start: Start, defaultBranch = "main"): StartBody {
   const branch = start.branch.trim();
-  return branch === "" ? {} : { startBranch: branch, ...(start.same ? { sameBranch: true } : {}) };
+  return {
+    ...(branch === "" ? {} : { startBranch: branch, ...(start.same ? { sameBranch: true } : {}), ...(start.create ? { createFrom: start.from.trim() || defaultBranch } : {}) }),
+    ...(start.name.trim() !== "" && !(branch !== "" && start.same) ? { branchName: start.name.trim() } : {}),
+    ...(start.target.trim() !== "" ? { targetBranch: start.target.trim() } : {}),
+  };
 }
 
 /** The task's own switch for keeping its pull request mergeable and green without you. */
@@ -79,7 +93,13 @@ export function Interactive({ value, onChange }: { value: boolean; onChange: (on
 export function StartBranch({ repo, value, onChange }: { repo: FactoryInfo["repos"][number] | undefined; value: Start; onChange: (start: Start) => void }) {
   const usual = repo?.baseBranch ?? repo?.defaultBranch ?? "the default branch";
   const branch = value.branch.trim();
-  const into = repo?.defaultBranch ?? "the default branch";
+  const fallback = repo?.defaultBranch ?? "the default branch";
+  // Where the pull request goes when nothing is said about it, and where it goes now.
+  const usualTarget = branch === "" || value.same ? fallback : branch;
+  const into = value.target.trim() || usualTarget;
+  const own = !(branch !== "" && value.same);
+  const from = value.from.trim() || fallback;
+  const text = { spellCheck: false, autoCapitalize: "off", maxLength: 200 } as const;
   return (
     <fieldset className="choice">
       <legend>Start from</legend>
@@ -93,6 +113,15 @@ export function StartBranch({ repo, value, onChange }: { repo: FactoryInfo["repo
         maxLength={200}
       />
       {branch !== "" && (
+        <label className="switch">
+          <input type="checkbox" checked={value.create} onChange={(e) => onChange({ ...value, create: e.target.checked })} />
+          This branch is not there yet: create it
+        </label>
+      )}
+      {branch !== "" && value.create && (
+        <input value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} placeholder={`${fallback}, another branch, or a commit (all 40 characters)`} aria-label="Branch or commit to create it from" {...text} />
+      )}
+      {branch !== "" && (
         <div className="segmented wide">
           <button type="button" className={value.same ? "" : "on"} aria-pressed={!value.same} onClick={() => onChange({ ...value, same: false })}>
             A branch of its own
@@ -104,11 +133,24 @@ export function StartBranch({ repo, value, onChange }: { repo: FactoryInfo["repo
       )}
       <p className="field-hint">
         {branch === ""
-          ? `Left empty, the task starts from ${usual} and gets a branch and a pull request of its own.`
+          ? `Left empty, the task starts from ${usual} and gets a branch and a pull request of its own${into === fallback ? "" : `, into ${into}`}.`
           : value.same
             ? `The commits are added to ${branch} and show in its open pull request. When it has none, a draft is opened into ${into}.`
-            : `The task gets its own branch, cut from ${branch}, and a draft pull request into ${branch}.`}
+            : `The task gets its own branch, cut from ${branch}, and a draft pull request into ${into}.`}
+        {branch !== "" && value.create && ` The factory creates ${branch} at ${from} when you start the task. Nothing is created over a branch that is there.`}
       </p>
+      <div className="branch-names">
+        {own && (
+          <label>
+            Branch name
+            <input value={value.name} onChange={(e) => onChange({ ...value, name: e.target.value })} placeholder="From the branch pattern" aria-label="Name of the task's own branch" {...text} />
+          </label>
+        )}
+        <label>
+          Pull request into
+          <input value={value.target} onChange={(e) => onChange({ ...value, target: e.target.value })} placeholder={usualTarget} aria-label="Branch the pull request goes into" {...text} />
+        </label>
+      </div>
     </fieldset>
   );
 }

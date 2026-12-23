@@ -497,6 +497,32 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
 
+  // /{org}/{project}/_apis/git/repositories/{repo}/refs: the branches whose names start with the filter, and
+  // ref updates. An update names the commit the ref must be at now (all zeros: it must not be there), and one
+  // that does not hold is answered 200 with success false, as Azure DevOps does.
+  if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "refs" && rest.length === 4) {
+    const dir = gitDir(project, rest[2]!);
+    if (!existsSync(dir)) return json(res, 404, { message: "TF401019: no such repository" });
+    if (req.method === "GET") {
+      const filter = url.searchParams.get("filter") ?? "";
+      const refs = run(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]).trim().split("\n").filter(Boolean).map((line) => line.split(" ") as [string, string]);
+      return json(res, 200, { value: refs.filter(([name]) => name.startsWith(`refs/${filter}`)).map(([name, objectId]) => ({ name, objectId })), count: refs.length });
+    }
+    if (req.method === "POST") {
+      const updates = JSON.parse(await readBody(req)) as Array<{ name: string; oldObjectId: string; newObjectId: string }>;
+      return json(res, 200, { value: updates.map((update) => {
+        try {
+          if (!/^refs\/heads\/[A-Za-z0-9._\/-]+$/.test(update.name) || !/^[0-9a-f]{40}$/.test(update.newObjectId) || !/^[0-9a-f]{40}$/.test(update.oldObjectId)) throw new Error("invalid");
+          run(dir, ["cat-file", "-e", `${update.newObjectId}^{commit}`]);
+          run(dir, ["update-ref", update.name, update.newObjectId, update.oldObjectId]);
+          return { name: update.name, oldObjectId: update.oldObjectId, newObjectId: update.newObjectId, success: true, updateStatus: "succeeded" };
+        } catch {
+          return { name: update.name, success: false, updateStatus: "staleOldObjectId" };
+        }
+      }) });
+    }
+  }
+
   // /{org}/{project}/_apis/git/repositories/{repo}/pullrequests[/{id}]
   if (kind === "_apis" && rest[0] === "git" && rest[1] === "repositories" && rest[3] === "pullrequests") {
     const repository = rest[2]!;

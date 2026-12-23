@@ -59,6 +59,12 @@ export interface Goal {
   startBranch?: string;
   /** The work goes onto `startBranch` itself, and into its pull request, instead of a branch of the goal's own. */
   sameBranch?: boolean;
+  /** `startBranch` did not exist: the control side made it for this task, at this commit or this branch's tip. */
+  createFrom?: string;
+  /** The commit `startBranch` was made at. */
+  createdCommit?: string;
+  /** The pull request goes into this branch, when a person named one that is not where the task started. */
+  targetBranch?: string;
   /**
    * Auto-fix, chosen when the task was started: the factory keeps the pull
    * request mergeable and green by itself. A conflict with the target is
@@ -293,7 +299,7 @@ export interface ChatTake {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model" | "interactive"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "targetBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model" | "interactive"> & {
   followUp?: FollowUp;
   /** The number of the session that is running for the goal now, when one is. A token for another session is refused. */
   session?: number;

@@ -549,6 +549,32 @@ protect a branch in Azure DevOps when that matters. A branch name that is not
 in the repository fails the first session with a message that says so; the
 board does not list branches.
 
+Three more things can be said in the same place, each by itself:
+
+- **This branch is not there yet: create it.** For a start branch that does
+  not exist, such as a release branch cut for this task. Say what it is
+  created from: a branch (left empty: the default branch) or a commit by all
+  40 characters of its name. The factory makes the branch when you start the
+  task, before any session runs, and then the task goes on as with any start
+  branch: on a branch of its own with a pull request into the new branch, or
+  on the new branch itself. Nothing is made over a branch that is there; a
+  branch that already sits at that very commit is taken as made. The branch
+  stays when the task fails or is removed. Making a branch can start
+  pipelines and policies in Azure DevOps that watch such names; the factory
+  does nothing about those. The access token needs the right to create
+  branches in the repository.
+- **Branch name.** A name for the task's own branch, in place of the one the
+  branch pattern makes. It must be new: a name the repository or another
+  task that is still going already has is refused when you start the task.
+  It is never the default or the base branch.
+- **Pull request into.** The branch the draft pull request goes into, when
+  that is not where the task started. The review still compares the change
+  with where the task started, so a pull request into another branch can
+  show more than the task's own commits. With auto-fix, a conflict on such a
+  pull request goes to the agent, which merges the target in; the runner
+  rebases by itself only onto where the task started. A branch that is not
+  in the repository is refused when you start the task.
+
 ### AI review
 
 With `review.enabled: true` (or `review: true` on a repository), a change is
@@ -1144,6 +1170,14 @@ branch, and a second task continued on that branch and its commit showed in a
 pull request opened there by hand, with no second one opened. Not tried
 against Azure DevOps: the search for a branch's open pull request is written
 from its REST reference and has only met the test's stand-in.
+
+Creating the start branch, naming the task's branch and naming the pull
+request's target are covered by unit tests and by the end-to-end test: a
+release branch was made from the default branch before any session ran, and a
+task on a branch with a given name got a pull request into it, with nothing
+pushed to the release branch. Not tried against Azure DevOps: looking up and
+creating a branch are written from its REST reference (`refs`), and what it
+answers when it refuses has only met the test's stand-in.
 
 The OpenSpec flow and dotnet format are covered by unit tests and by the
 end-to-end test with a scripted planner and agent: the change was written,

@@ -4,7 +4,7 @@ import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
 import { Catalog, MemoryCatalogStore, PgCatalogStore, type CatalogStore } from "./catalog.ts";
-import { BrokerTickets, BrokerWorkItems, SimulatedWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
+import { BrokerBranches, BrokerTickets, BrokerWorkItems, SimulatedBranches, SimulatedWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
@@ -47,6 +47,7 @@ const factory = new Factory(config, store, launcher, signingKey, {
   prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,
   // In dev mode there is no Azure DevOps to write on: a stand-in takes the writes.
   workItems: dev ? new SimulatedWorkItems() : new BrokerWorkItems(requireEnv("BROKER_INTERNAL_URL"), internalKey),
+  branches: dev ? new SimulatedBranches() : new BrokerBranches(requireEnv("BROKER_INTERNAL_URL"), internalKey),
 });
 if (simulated) simulated.factory = factory;
 

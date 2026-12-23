@@ -49,6 +49,9 @@ export interface NewTask {
   model?: string;
   startBranch?: string;
   sameBranch?: boolean;
+  createFrom?: string;
+  branchName?: string;
+  targetBranch?: string;
   autoFix?: boolean;
   /** false: no AI review of this task by itself. Left out: as the repository has it. */
   review?: boolean;
@@ -106,7 +109,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; autoFix?: boolean; review?: boolean; interactive?: boolean }) =>
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; createFrom?: string; branchName?: string; targetBranch?: string; autoFix?: boolean; review?: boolean; interactive?: boolean }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.

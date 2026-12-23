@@ -637,7 +637,18 @@ function Detail({ goal, events, maxFollowUps, models, info, panelWidth, onResize
               <dd>
                 <code>{goal.startBranch}</code>
                 {goal.sameBranch ? ", and continues on it" : ", on a branch of its own"}
+                {goal.createFrom && (
+                  <>
+                    . Created for this task from <code>{/^[0-9a-f]{40}$/.test(goal.createFrom) ? goal.createFrom.slice(0, 10) : goal.createFrom}</code>
+                  </>
+                )}
               </dd>
+            </>
+          )}
+          {goal.targetBranch && (
+            <>
+              <dt>Pull request into</dt>
+              <dd><code>{goal.targetBranch}</code></dd>
             </>
           )}
           {!goal.reviewOnly && goal.status !== "merged" && goal.status !== "abandoned" && (
@@ -716,7 +727,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start, info.repos.find((repo) => repo.id === repoId)?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });

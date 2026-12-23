@@ -78,6 +78,68 @@ export async function findOpenPullRequest(organization: string, repo: RepoConfig
   return { id: own.pullRequestId!, url: `${repoGitUrl(organization, repo)}/pullrequest/${own.pullRequestId}`, targetBranch: String(own.targetRefName ?? "").replace(/^refs\/heads\//, "") };
 }
 
+function refsApi(organization: string, repo: Pick<RepoConfig, "project" | "repository">): string {
+  return `${organization}/${encodeURIComponent(repo.project)}/_apis/git/repositories/${encodeURIComponent(repo.repository)}/refs`;
+}
+
+const WHOLE_COMMIT = /^[0-9a-f]{40}$/;
+/** What Azure DevOps takes as "there is no such branch yet": the update is refused when there is one. */
+const NO_COMMIT = "0".repeat(40);
+
+/** The commit a branch is at, or undefined when the repository has no branch of that name. */
+export async function branchTip(organization: string, repo: RepoConfig, pat: string, branch: string): Promise<string | undefined> {
+  const response = await fetch(`${refsApi(organization, repo)}?filter=${encodeURIComponent(`heads/${branch}`)}&api-version=7.1`, {
+    headers: { authorization: basic(pat), accept: "application/json" }, signal: AbortSignal.timeout(30_000), redirect: "error",
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (!response.ok) throw new Error(`Azure DevOps did not list the branches of ${repo.repository} (${response.status})`);
+  // The filter matches every name that starts like this one: the branch itself is picked out here.
+  const found = ((await response.json()) as { value?: Array<{ name?: unknown; objectId?: unknown }> }).value?.find((ref) => ref.name === `refs/heads/${branch}`);
+  const commit = String(found?.objectId ?? "").toLowerCase();
+  return WHOLE_COMMIT.test(commit) ? commit : undefined;
+}
+
+/**
+ * Makes a branch at a commit that is already in the repository: the commit a
+ * person gave by its whole name, or the tip of the branch they named. Never
+ * over a branch that is there: Azure DevOps is told the branch must be new,
+ * and refuses the update otherwise. A branch that is already at that very
+ * commit counts as made, so that asking twice does no harm.
+ *
+ * For the API alone, for a task a person started on the board. Nothing is
+ * merged and no commit is made.
+ */
+export async function createBranch(organization: string, repo: RepoConfig, pat: string, branch: string, from: string): Promise<{ commit: string }> {
+  const commit = WHOLE_COMMIT.test(from.toLowerCase()) ? from.toLowerCase() : await branchTip(organization, repo, pat, from);
+  if (!commit) throw new Error(`${repo.repository} has no branch ${from}. If you meant a commit, give all 40 characters of its name`);
+  const there = await branchTip(organization, repo, pat, branch);
+  if (there === commit) return { commit };
+  if (there) throw new Error(`${repo.repository} already has a branch ${branch}, at commit ${there.slice(0, 10)}. Start from it without creating it, or give another name`);
+  const response = await fetch(`${refsApi(organization, repo)}?api-version=7.1`, {
+    method: "POST",
+    headers: { authorization: basic(pat), "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify([{ name: `refs/heads/${branch}`, oldObjectId: NO_COMMIT, newObjectId: commit }]),
+    signal: AbortSignal.timeout(30_000),
+    // The request carries the PAT: it goes where it was sent and nowhere a redirect points.
+    redirect: "error",
+  });
+  const text = await response.text();
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
+  if (!response.ok) throw new Error(`Azure DevOps did not create the branch ${branch} (${response.status}): ${text.slice(0, 200)}`);
+  let result: { success?: unknown; updateStatus?: unknown; customMessage?: unknown } | undefined;
+  try {
+    result = (JSON.parse(text) as { value?: Array<{ success?: unknown; updateStatus?: unknown; customMessage?: unknown }> }).value?.[0];
+  } catch {
+    result = undefined;
+  }
+  // Azure DevOps answers 200 for an update it refused, and says so in the answer.
+  if (result?.success !== true) {
+    const why = [result?.updateStatus, result?.customMessage].filter((part): part is string => typeof part === "string" && part !== "").join(": ").slice(0, 200);
+    throw new Error(`Azure DevOps did not create the branch ${branch}${why ? ` (${why})` : ""}. The commit ${commit.slice(0, 10)} may not be in ${repo.repository}, or the access token may not create branches there`);
+  }
+  return { commit };
+}
+
 /**
  * Adds a comment thread to a pull request. `open` leaves the thread active,
  * for something that still needs doing; otherwise it is posted closed, as a note.

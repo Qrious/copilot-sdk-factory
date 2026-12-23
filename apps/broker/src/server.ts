@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { commentOnPullRequest, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
+import { branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
@@ -25,6 +25,8 @@ export interface BrokerOptions {
   openPullRequest?: typeof createDraftPullRequest;
   findPullRequest?: typeof findOpenPullRequest;
   newWorkItem?: typeof createWorkItem;
+  newBranch?: typeof createBranch;
+  tipOf?: typeof branchTip;
   pullRequestState?: typeof getPullRequestState;
   pullRequestDetails?: typeof getPullRequestDetails;
   comment?: typeof commentOnPullRequest;
@@ -170,6 +172,28 @@ export function brokerServer(options: BrokerOptions): Server {
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new HttpError(/answered 404/.test(reason) ? 404 : 502, reason);
+      }
+    }
+
+    // A branch a person asked for on the board: made at a commit that is already in the repository, or looked up.
+    // For the API alone; a session token gets nothing here, and a session makes a branch only by pushing its own.
+    if (url.pathname === "/internal/branches") {
+      if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
+      if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      const asked = ((await readJson(req)) ?? {}) as { repoId?: unknown; branch?: unknown; from?: unknown };
+      const repo = typeof asked.repoId === "string" ? findRepo(config, asked.repoId) : undefined;
+      if (!repo) throw new HttpError(404, `No repository "${String(asked.repoId).slice(0, 80)}" in factory.yaml`);
+      if (typeof asked.branch !== "string" || !usableBranch(asked.branch)) throw new HttpError(400, "Not a branch name");
+      try {
+        // Without `from`: where the branch is, if it is there at all.
+        if (asked.from === undefined) return sendJson(res, 200, { commit: (await (options.tipOf ?? branchTip)(config.azureDevOps.organization, repo, adoPat, asked.branch)) ?? null });
+        if (typeof asked.from !== "string" || !(isCommit(asked.from) || usableBranch(asked.from))) throw new HttpError(400, "A branch is created from a branch or from a commit by its whole name");
+        // Checked again here, whoever calls: the branches every task starts from are never made or moved.
+        if (asked.branch === repo.defaultBranch || asked.branch === repo.baseBranch) throw new HttpError(400, `${asked.branch} is the repository's own branch and is not created`);
+        return sendJson(res, 200, await (options.newBranch ?? createBranch)(config.azureDevOps.organization, repo, adoPat, asked.branch, asked.from));
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
       }
     }
 
@@ -455,7 +479,8 @@ export function brokerServer(options: BrokerOptions): Server {
             workItemIds: [goal.workItemId, goal.parentWorkItemId].filter((id): id is number => id !== undefined),
             sourceBranch: goal.branch,
             // A task that started from a branch a person picked goes back into that branch, so the pull request holds its own commits only.
-            targetBranch: branchesFor(repo, goal).defaultBranch,
+            // A person may also have named the branch it goes into.
+            targetBranch: targetFor(repo, goal),
             title: goal.title,
             description: prDescription(goal.description, report.summary, prFooter(config.pullRequests.footer, goal, sessionModel(config, goal.model))),
           });

@@ -153,6 +153,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .tickets { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px dashed var(--line); }
 .tickets-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
 .switch { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+.branch-names { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.6rem; }
 button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .card.ticket { border-style: dashed; border-color: var(--line-strong); }
 .card.ticket.group { padding: 0; gap: 0; border: 1px dashed var(--line-strong); border-radius: 10px; background: var(--chrome); }
