@@ -52,15 +52,15 @@ kubectl wait node --all --for=condition=Ready --timeout=120s
 TAG="${IMAGE_TAG:-dev}"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   say "Images"
-  docker build -q -f Dockerfile.control -t "copilot-factory/control:$TAG" .
-  docker build -q -f Dockerfile.runner -t "copilot-factory/runner:$TAG" .
+  docker build -q -f Dockerfile.control -t "localhost/copilot-factory/control:$TAG" .
+  docker build -q -f Dockerfile.runner -t "localhost/copilot-factory/runner:$TAG" .
 fi
 # Only when it is not here yet: a pull that cannot reach the registry would hold up a run that does not need it.
 docker image inspect postgres:17 >/dev/null 2>&1 || docker pull -q postgres:17 >/dev/null
-docker save "copilot-factory/control:$TAG" "copilot-factory/runner:$TAG" postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
+docker save "localhost/copilot-factory/control:$TAG" "localhost/copilot-factory/runner:$TAG" postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
 if [ "$TAG" != "dev" ]; then
   for image in control runner; do
-    docker exec "$NAME" ctr -n k8s.io images tag --force "docker.io/copilot-factory/$image:$TAG" "docker.io/copilot-factory/$image:dev" >/dev/null
+    docker exec "$NAME" ctr -n k8s.io images tag --force "localhost/copilot-factory/$image:$TAG" "localhost/copilot-factory/$image:dev" >/dev/null
   done
 fi
 

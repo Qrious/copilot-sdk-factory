@@ -60,7 +60,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: broker
-          image: copilot-factory/control:dev
+          image: localhost/copilot-factory/control:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "apps/broker/src/main.ts"]
           env:

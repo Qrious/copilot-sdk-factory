@@ -31,7 +31,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: fake-ado
-          image: copilot-factory/runner:dev
+          image: localhost/copilot-factory/runner:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "/fake/server.ts"]
           env:
@@ -75,7 +75,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: listener
-          image: copilot-factory/runner:dev
+          image: localhost/copilot-factory/runner:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "-e", "require('node:http').createServer((req, res) => res.end('node-listener\\n')).listen(31000, '0.0.0.0')"]
           readinessProbe:

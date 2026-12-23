@@ -114,7 +114,10 @@ for repo in "$local_repos"/*/; do
 done
 echo "Local repositories in $local_repos: $local_count"
 
-kubectl kustomize deploy | sed "s#/var/lib/copilot-factory/local-repos#$local_repos#" | kubectl apply -f -
+# The manifests name the images localhost/copilot-factory/...; IMAGE_REGISTRY names another registry,
+# the same one bootstrap/build-images.sh was given.
+registry="${IMAGE_REGISTRY:-localhost}"
+kubectl kustomize deploy | sed -e "s#/var/lib/copilot-factory/local-repos#$local_repos#" -e "s#localhost/copilot-factory/#$registry/copilot-factory/#g" | kubectl apply -f -
 # The node guard's firewall rules first (deploy/node-guard.yaml): without them a session
 # could reach the node and the other pods over IPv6, and the node's node port range.
 kubectl -n cf-node rollout restart daemonset/cf-node-guard

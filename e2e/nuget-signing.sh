@@ -3,14 +3,14 @@
 # and after its authority is opted in. Needs Docker and a built runner image;
 # no cluster. The authorities and packages are made on the spot and thrown away.
 #
-#   e2e/nuget-signing.sh                                 uses copilot-factory/runner:dev
-#   IMAGE=copilot-factory/runner:x e2e/nuget-signing.sh
+#   e2e/nuget-signing.sh                                 uses localhost/copilot-factory/runner:dev
+#   IMAGE=localhost/copilot-factory/runner:x e2e/nuget-signing.sh
 #   OFFLINE=1 e2e/nuget-signing.sh   no timestamp, and no package from nuget.org
 #
 # What it does not cover: Sysbox, a real private feed, a real company authority.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-IMAGE="${IMAGE:-copilot-factory/runner:dev}"
+IMAGE="${IMAGE:-localhost/copilot-factory/runner:dev}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 chmod 777 "$WORK"

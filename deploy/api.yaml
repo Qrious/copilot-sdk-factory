@@ -30,7 +30,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: api
-          image: copilot-factory/control:dev
+          image: localhost/copilot-factory/control:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "apps/api/src/main.ts"]
           env:
@@ -41,7 +41,7 @@ spec:
               valueFrom: { secretKeyRef: { name: cf-keys, key: session-signing-key } }
             - name: INTERNAL_KEY
               valueFrom: { secretKeyRef: { name: cf-keys, key: internal-key } }
-            - { name: RUNNER_IMAGE, value: copilot-factory/runner:dev }
+            - { name: RUNNER_IMAGE, value: localhost/copilot-factory/runner:dev }
             - { name: SESSION_RUNTIME_CLASS, value: sysbox-runc }
             - { name: EGRESS_IP, value: 10.43.0.53 }
             - { name: BROKER_IP, value: 10.43.0.54 }

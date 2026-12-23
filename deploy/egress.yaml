@@ -30,7 +30,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: egress
-          image: copilot-factory/control:dev
+          image: localhost/copilot-factory/control:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "apps/egress/src/main.ts"]
           env:

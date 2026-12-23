@@ -68,7 +68,7 @@ spec:
       terminationGracePeriodSeconds: 5
       containers:
         - name: guard
-          image: copilot-factory/control:dev
+          image: localhost/copilot-factory/control:dev
           imagePullPolicy: IfNotPresent
           env:
             - { name: NODE_PORTS, value: "30000:32767" }

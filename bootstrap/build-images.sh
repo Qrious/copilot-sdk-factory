@@ -4,8 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-docker build -f Dockerfile.control -t copilot-factory/control:dev .
-docker build -f Dockerfile.runner -t copilot-factory/runner:dev .
-docker save copilot-factory/control:dev copilot-factory/runner:dev | sudo k3s ctr images import -
+# The images are named localhost/copilot-factory/..., so the cluster never
+# looks for them on a public registry. IMAGE_REGISTRY names another one; give
+# bootstrap/deploy.sh the same value.
+registry="${IMAGE_REGISTRY:-localhost}"
+docker build -f Dockerfile.control -t "$registry/copilot-factory/control:dev" .
+docker build -f Dockerfile.runner -t "$registry/copilot-factory/runner:dev" .
+docker save "$registry/copilot-factory/control:dev" "$registry/copilot-factory/runner:dev" | sudo k3s ctr images import -
 echo "Images loaded. If the factory is already deployed, restart it:"
 echo "  kubectl -n cf-control rollout restart deploy/cf-api deploy/cf-broker && kubectl -n cf-egress rollout restart deploy/cf-egress"

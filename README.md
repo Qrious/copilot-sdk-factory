@@ -99,8 +99,8 @@ Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 
 1. Clone this repository inside WSL2 (for example in `~/copilot-sdk-factory`), not on the Windows drive: the scripts need Linux line endings and file modes. Then `cp factory.example.yaml factory.yaml` and fill in your organization, repositories and feeds. Optionally add private instructions in `instructions/` (see [below](#private-instructions)), and behind a company network that inspects TLS, its root certificate in `certificates/` (see [certificates/README.md](certificates/README.md)).
 2. `bootstrap/wsl-setup.sh` installs k3s and Sysbox and runs a Sysbox test pod.
-3. `bootstrap/build-images.sh` builds the two images and loads them into k3s.
-4. `bootstrap/deploy.sh` asks for the two credentials and applies the factory.
+3. `bootstrap/build-images.sh` builds the two images and loads them into k3s. They are named `localhost/copilot-factory/control:dev` and `localhost/copilot-factory/runner:dev`, so the cluster never looks for them on a public registry. For another registry, set `IMAGE_REGISTRY` for both this script and `bootstrap/deploy.sh`.
+4. `bootstrap/deploy.sh` asks for the credentials and applies the factory.
 5. `bootstrap/open.sh`, then open http://localhost:8080 in Windows.
 
 The two credentials, typed into `deploy.sh` and stored only as a Kubernetes
