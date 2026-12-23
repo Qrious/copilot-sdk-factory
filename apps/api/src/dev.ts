@@ -1,3 +1,4 @@
+import { chatReasonLabel } from "@cf/shared";
 import type { Goal, PullRequestState } from "@cf/shared";
 import type { Factory, PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
@@ -299,7 +300,11 @@ export async function seedHistory(store: import("./store.ts").Store, now = Date.
         if (s < followUps) {
           t += (2 + rand() * 20) * hour;
           // A few corrections that keep coming back, so that the Factory view has something to suggest.
-          events.push([t, "person.message", ["Please also cover the edge case of an empty list in the tests.", "Use the existing DateFormatter instead of formatting dates by hand.", "The tests miss the empty list again: cover that edge case too.", "Again: use the existing DateFormatter, do not format dates by hand."][n % 4]!]);
+          // Now and then the person opened a conversation instead of writing a reply, so that the Factory view has reasons to show.
+          const why = n % 3 === 0 ? (["build_failed", "wrong_approach", "build_failed", "quicker_together", "review_wrong"] as const)[(n / 3) % 5]! : undefined;
+          const opening = { build_failed: "The pipeline fails on the lint step; look at that before anything else.", wrong_approach: "Not a new service for this: extend the one the order list already uses.", quicker_together: "Let us go through the columns one by one.", review_wrong: "The reviewer asks for a test that is already there; leave that and look at the naming." };
+          if (why) events.push([t, "chat.opened", `Why: ${chatReasonLabel(why)}`, { reason: why }], [t, "person.message", opening[why], { chat: true }]);
+          else events.push([t, "person.message", ["Please also cover the edge case of an empty list in the tests.", "Use the existing DateFormatter instead of formatting dates by hand.", "The tests miss the empty list again: cover that edge case too.", "Again: use the existing DateFormatter, do not format dates by hand."][n % 4]!]);
         }
       }
       if (status !== "failed") {

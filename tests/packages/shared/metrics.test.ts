@@ -100,3 +100,25 @@ test("metrics: a review session's time is agent time, and a person's review star
   assert.equal(m.kpis.firstPassShare, 1);
   assert.equal(m.kpis.medianReviewHours, 3);
 });
+
+test("metrics: a conversation's messages are turns, not follow-ups; opening one on a goal that ran by itself is one follow-up", () => {
+  const now = new Date("2026-12-21T12:00:00Z");
+  const goals = [goal("live", "pr_open", "2026-12-21T08:00:00Z", { interactive: true }), goal("rescued", "pr_open", "2026-12-21T08:00:00Z", { interactive: true })];
+  const events = [
+    ev("live", "2026-12-21T08:00:00Z", "factory.started"),
+    ev("live", "2026-12-21T08:10:00Z", "person.message", "Start with the export", { chat: true }),
+    ev("live", "2026-12-21T08:20:00Z", "person.message", "Now the tests", { chat: true }),
+    ev("live", "2026-12-21T09:00:00Z", "factory.pr_open"),
+    ev("rescued", "2026-12-21T08:00:00Z", "factory.started"),
+    ev("rescued", "2026-12-21T09:00:00Z", "factory.pr_open"),
+    ev("rescued", "2026-12-21T10:00:00Z", "chat.opened", "Why: The build fails", { reason: "build_failed" }),
+    ev("rescued", "2026-12-21T10:00:00Z", "person.message", "The lint step fails", { chat: true }),
+    ev("rescued", "2026-12-21T10:00:00Z", "factory.started"),
+    ev("rescued", "2026-12-21T10:05:00Z", "person.message", "And the other file", { chat: true }),
+    ev("rescued", "2026-12-21T11:00:00Z", "factory.pr_open"),
+  ];
+  const m = computeMetrics(goals, events, now, 1);
+  assert.equal(m.followUps, 1);
+  assert.equal(m.sessions, 3);
+  assert.equal(m.time.agentHours, 3, "a message in an open session does not cut its time short");
+});

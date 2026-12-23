@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alike, evalCases, keywords, reviewLearning, suggestInstructions } from "../../../packages/shared/src/learning.ts";
+import { alike, chatLearning, evalCases, keywords, reviewLearning, suggestInstructions } from "../../../packages/shared/src/learning.ts";
 import type { Goal, SavedInstruction, SessionEvent } from "../../../packages/shared/src/types.ts";
 
 const goal = (id: string, over: Partial<Goal> = {}): Goal => ({
@@ -71,4 +71,44 @@ test("learning: corrected goals and overruled reviews are the cases to test a ch
   assert.deepEqual(cases.map((c) => [c.goalId, c.corrections.length, c.overruledFindings.length]), [["a", 0, 1], ["b", 2, 0]]);
   assert.equal(cases[1]!.task, "Task b");
   assert.equal(cases[0]!.overruledFindings[0], "test_gap: test_gap in r1-1");
+});
+
+test("learning: why a person stepped in is counted by reason, with what they said first", () => {
+  const goals = [goal("a", { interactive: true }), goal("b", { interactive: true, repoId: "portal-web", status: "pr_open" }), goal("c", { interactive: true }), goal("d"), goal("e", { reviewOnly: true })];
+  const events = [
+    event("a", "factory.started", "Session started"),
+    event("a", "chat.opened", "Why: The build fails", { reason: "build_failed" }),
+    said("a", "The pipeline fails on the lint step, look at that first.", { chat: true }),
+    said("a", "Now run the tests again.", { chat: true }),
+    event("a", "chat.opened", "Why: Just exploring", { reason: "exploring" }),
+    event("b", "factory.started", "Session started"),
+    event("b", "chat.opened", "Why: The build fails", { reason: "build_failed" }),
+    event("c", "factory.started", "Session started"),
+    said("c", "Start with the export.", { chat: true }),
+    event("d", "factory.started", "Session started"),
+    event("e", "factory.started", "Session started"),
+  ];
+  const chat = chatLearning(goals, events);
+  assert.equal(chat.conversations, 3);
+  assert.equal(chat.startedLive, 1, "c was a conversation from the start: nobody came to its rescue");
+  assert.equal(chat.ranAlone, 3, "a, b and d ran by themselves; a review of somebody else's pull request is no task of the factory's");
+  assert.equal(chat.steppedInGoals, 2);
+  assert.deepEqual(chat.byReason.map((r) => [r.reason, r.count, r.fellShort]), [["build_failed", 2, true], ["exploring", 1, false], ["review_wrong", 0, true], ["wrong_approach", 0, true], ["quicker_together", 0, false]]);
+  assert.deepEqual(chat.byRepo, [{ repoId: "orders-api", count: 1 }, { repoId: "portal-web", count: 1 }], "looking around says nothing against the factory");
+  assert.deepEqual(chat.stepIns.map((s) => [s.goalId, s.reason, s.messages, s.said ?? null, s.outcome]), [
+    ["b", "build_failed", 0, null, "pr_open"],
+    ["a", "exploring", 0, null, "merged"],
+    ["a", "build_failed", 2, "The pipeline fails on the lint step, look at that first.", "merged"],
+  ]);
+});
+
+test("learning: a goal stepped in to because the factory fell short is a case, and one only looked at is not", () => {
+  const goals = [goal("a"), goal("b")];
+  const events = [
+    event("a", "chat.opened", "Why: Wrong approach", { reason: "wrong_approach" }),
+    event("b", "chat.opened", "Why: Just exploring", { reason: "exploring" }),
+    event("b", "chat.opened", "Why: nothing known", { reason: "made_up" }),
+  ];
+  const cases = evalCases(goals, events);
+  assert.deepEqual(cases.map((c) => [c.goalId, c.steppedIn, c.corrections]), [["a", ["Wrong approach"], []]]);
 });

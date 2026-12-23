@@ -449,9 +449,9 @@ into an interactive one. It asks one thing with one click, why you are
 stepping in (the build fails, the review is wrong, wrong approach, quicker
 together, just exploring), and starts a session on the goal's branch that
 stays for your messages. A first message is optional: without one the agent
-says where the branch stands and waits. Opening a chat is not counted as a
-follow-up. The reason is kept with the goal's events, for learning from
-later; nothing reads it yet. It cannot be opened while a session is going,
+says where the branch stands and waits. Opening a chat uses none of the
+goal's follow-ups. The reason is kept with the goal's events, and the Factory
+view counts the reasons (see "Learning from your corrections"). It cannot be opened while a session is going,
 on a goal that waits for your answer, or on a pull request the factory only
 reviews.
 
@@ -829,14 +829,25 @@ extra and changes no session by itself.
   while the review still had findings open counts as the reviewer overruled,
   by class of finding. A reply or a sent pull request comment after a review
   had passed counts as something the reviewer missed.
-- **Cases to test a change against.** Every goal you corrected, or whose
-  review you overruled, as JSON (`/api/learning/evals`): the task as the first
+- **Why you stepped in.** Of the goals that ran by themselves, how many you
+  opened a conversation on, counted by the reason you gave, with what each
+  reason points at when it keeps coming back (a failing build: what a session
+  runs before it delivers; a wrong review: the rule; a wrong approach: the
+  task or the plan) and the first thing you said in each. "Quicker together"
+  and "Just exploring" are counted but say nothing against the factory. A
+  goal that was a conversation from the start is counted apart.
+- **Cases to test a change against.** Every goal you corrected, stepped in to
+  because the factory fell short, or whose review you overruled, as JSON (`/api/learning/evals`): the task as the first
   session got it, and what you had to say afterwards. The factory does not
   replay these by itself; they are the set to read a changed prompt or review
   rule against before it ships.
 
 Answers to a planner's or an agent's question are not corrections and are
-left out of all three, and out of the follow-up numbers in Metrics.
+left out of all of these, and out of the follow-up numbers in Metrics. What
+you say in a conversation is read as a correction like a reply is, but in
+Metrics a conversation's messages are not follow-ups: opening a conversation
+on a goal that ran by itself counts as one, however many messages it takes,
+and a goal that was a conversation from the start has none.
 
 ### Feedback from the pull request
 
@@ -1150,8 +1161,8 @@ test uses a PAT.
 The budget per goal is covered by unit tests. It has not been seen to hold a
 goal on a real setup.
 
-Learning from corrections is a pure function with unit tests, seen on the dev
-board with made-up history. How well matching by shared words finds real
+Learning from corrections, and from why you stepped in, is a pure function
+with unit tests, seen on the dev board with made-up history. How well matching by shared words finds real
 repeated corrections is not known, and nothing replays the eval cases yet.
 
 Feedback from the pull request (failed builds and comments) is covered by unit

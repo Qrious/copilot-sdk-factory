@@ -1,10 +1,11 @@
 /**
  * What the factory can learn from what a person did after it: corrections
  * given more than once, AI review findings a person overruled or reviews that
- * missed something, and the corrected goals as cases to test a change of
- * prompt or rule against. A pure function of goals and events; nothing extra
- * is stored.
+ * missed something, why a person stepped in to a goal that ran by itself, and
+ * the corrected goals as cases to test a change of prompt or rule against. A
+ * pure function of goals and events; nothing extra is stored.
  */
+import { CHAT_REASONS, chatReason, chatReasonLabel, fellShort, type ChatReason } from "./chat.ts";
 import type { Goal, SavedInstruction, SessionEvent } from "./types.ts";
 
 /** A correction a person gave more than once in a repository: worth saving as an instruction. */
@@ -43,11 +44,47 @@ export interface EvalCase {
   corrections: string[];
   /** Review findings the person merged past. */
   overruledFindings: string[];
+  /** Why the person opened a conversation on it, when the reason says the factory fell short. */
+  steppedIn: string[];
+}
+
+/** One time a person opened a conversation on a goal that had run by itself. */
+export interface StepIn {
+  goalId: string;
+  repoId: string;
+  title: string;
+  reason: ChatReason;
+  at: string;
+  /** The first thing the person said in it, when they said anything. */
+  said?: string;
+  /** How many messages the conversation took. */
+  messages: number;
+  /** Where the goal stands now. */
+  outcome: string;
+}
+
+/** What the conversations say: how often a person had to step in, and why. */
+export interface ChatLearning {
+  /** Goals a person talked with a session on. */
+  conversations: number;
+  /** Of those, the goals that were a conversation from the start: a choice, not a rescue. */
+  startedLive: number;
+  /** Goals that ran by themselves and had at least one session: what stepping in is a share of. */
+  ranAlone: number;
+  /** Of those, the goals a person stepped in to. */
+  steppedInGoals: number;
+  /** Every reason, most given first; the ones never given too, with 0. */
+  byReason: Array<{ reason: ChatReason; label: string; fellShort: boolean; count: number }>;
+  /** Stepping in where the reason says the factory fell short, by repository, most first. */
+  byRepo: Array<{ repoId: string; count: number }>;
+  /** Newest first. */
+  stepIns: StepIn[];
 }
 
 export interface Learning {
   suggestions: InstructionSuggestion[];
   review: ReviewLearning;
+  chat: ChatLearning;
   evalCases: number;
 }
 
@@ -140,23 +177,71 @@ export function reviewLearning(goals: Goal[], events: SessionEvent[]): ReviewLea
   return result;
 }
 
-/** The goals a person corrected, or whose review they overruled: the cases a change of prompt or rule should do better on. */
+const isChatMessage = (e: SessionEvent) => e.type === "person.message" && e.data?.chat === true;
+
+/**
+ * Why people stepped in, from the `chat.opened` events and the messages that
+ * followed each. A goal that was a conversation from the start is counted
+ * apart: nobody had to come to its rescue.
+ */
+export function chatLearning(goals: Goal[], events: SessionEvent[]): ChatLearning {
+  const eventsOf = byGoal(events);
+  const stepIns: StepIn[] = [];
+  let conversations = 0;
+  let startedLive = 0;
+  let ranAlone = 0;
+  let steppedInGoals = 0;
+  for (const goal of goals) {
+    if (goal.reviewOnly) continue;
+    const list = eventsOf.get(goal.id) ?? [];
+    const openings = list.filter((e) => e.type === "chat.opened");
+    const talked = openings.length > 0 || goal.interactive === true || list.some(isChatMessage);
+    if (talked) conversations += 1;
+    if (talked && openings.length === 0) startedLive += 1;
+    if (openings.length > 0) steppedInGoals += 1;
+    if ((!talked || openings.length > 0) && list.some((e) => e.type === "factory.started")) ranAlone += 1;
+    openings.forEach((opening, index) => {
+      const reason = chatReason(opening.data?.reason);
+      if (!reason) return;
+      const until = openings[index + 1]?.seq ?? Infinity;
+      const said = list.filter((e) => isChatMessage(e) && e.seq > opening.seq && e.seq < until);
+      const first = said[0]?.text.trim();
+      stepIns.push({ goalId: goal.id, repoId: goal.repoId, title: goal.title, reason, at: opening.at, ...(first ? { said: first.slice(0, 300) } : {}), messages: said.length, outcome: goal.status });
+    });
+  }
+  stepIns.sort((a, b) => b.at.localeCompare(a.at));
+  const repos = new Map<string, number>();
+  for (const step of stepIns) if (fellShort(step.reason)) repos.set(step.repoId, (repos.get(step.repoId) ?? 0) + 1);
+  return {
+    conversations, startedLive, ranAlone, steppedInGoals,
+    byReason: CHAT_REASONS.map(({ id }, order) => ({ reason: id, label: chatReasonLabel(id), fellShort: fellShort(id), count: stepIns.filter((s) => s.reason === id).length, order }))
+      .sort((a, b) => b.count - a.count || a.order - b.order)
+      .map(({ order: _order, ...rest }) => rest),
+    byRepo: [...repos].map(([repoId, count]) => ({ repoId, count })).sort((a, b) => b.count - a.count || a.repoId.localeCompare(b.repoId)),
+    stepIns: stepIns.slice(0, 50),
+  };
+}
+
+/** The goals a person corrected, stepped in to because the factory fell short, or whose review they overruled: the cases a change of prompt or rule should do better on. */
 export function evalCases(goals: Goal[], events: SessionEvent[]): EvalCase[] {
   const eventsOf = byGoal(events);
   const overruled = new Map(reviewLearning(goals, events).overruled.map((item) => [item.goalId, item.findings]));
+  const steppedIn = new Map<string, string[]>();
+  for (const step of chatLearning(goals, events).stepIns.toReversed()) if (fellShort(step.reason)) steppedIn.set(step.goalId, [...(steppedIn.get(step.goalId) ?? []), chatReasonLabel(step.reason)]);
   const cases: EvalCase[] = [];
   for (const goal of goals) {
     const said = corrections(eventsOf.get(goal.id) ?? []).map((e) => e.text.trim());
     const findings = (overruled.get(goal.id) ?? []).map((f) => `${f.class}: ${f.text}`);
-    if (said.length === 0 && findings.length === 0) continue;
+    const reasons = steppedIn.get(goal.id) ?? [];
+    if (said.length === 0 && findings.length === 0 && reasons.length === 0) continue;
     cases.push({
       goalId: goal.id, repoId: goal.repoId, title: goal.title, task: goal.description, branch: goal.branch, ...(goal.prUrl ? { prUrl: goal.prUrl } : {}),
-      outcome: goal.status, corrections: said, overruledFindings: findings,
+      outcome: goal.status, corrections: said, overruledFindings: findings, steppedIn: reasons,
     });
   }
   return cases;
 }
 
 export function learning(goals: Goal[], events: SessionEvent[], saved: SavedInstruction[], dismissed: string[] = []): Learning {
-  return { suggestions: suggestInstructions(goals, events, saved, dismissed), review: reviewLearning(goals, events), evalCases: evalCases(goals, events).length };
+  return { suggestions: suggestInstructions(goals, events, saved, dismissed), review: reviewLearning(goals, events), chat: chatLearning(goals, events), evalCases: evalCases(goals, events).length };
 }

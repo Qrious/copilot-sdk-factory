@@ -208,7 +208,7 @@ The factory is not yet good enough to do every task alone, and a follow-up sessi
 
 ### Learning from corrections (built ahead of its phase)
 
-A person's corrections are the factory's best signal, and they are already in the event log. `packages/shared/src/learning.ts` reads three things from goals and events, storing nothing: corrections repeated across goals of a repository (suggested as a saved instruction), reviews a person overruled or that missed something (by finding class), and the corrected goals as eval cases. A replay of those cases against a changed prompt or rule is the missing half and belongs with the telemetry phase.
+A person's corrections are the factory's best signal, and they are already in the event log. `packages/shared/src/learning.ts` reads four things from goals and events, storing nothing: corrections repeated across goals of a repository (suggested as a saved instruction), reviews a person overruled or that missed something (by finding class), why a person opened a conversation on a goal that had run by itself (by the reason they gave; only "the build fails", "the review is wrong" and "wrong approach" count against the factory), and the corrected goals as eval cases. A replay of those cases against a changed prompt or rule is the missing half and belongs with the telemetry phase.
 
 ### Reviewing a pull request the factory did not open
 

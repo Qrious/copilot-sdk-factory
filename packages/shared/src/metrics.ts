@@ -156,7 +156,10 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
       const counts = inPeriod(e.at);
       // An answer to a question the factory or the agent asked is not a follow-up: nothing had gone wrong.
       if (e.type === "person.message" && e.data?.answer === true) continue;
-      if (e.type === "person.message") {
+      // A message in a conversation is a turn of it, not a follow-up: the session was open and waiting for it.
+      // Opening a conversation on a goal that ran by itself is one, however many messages it then takes.
+      if (e.type === "person.message" && e.data?.chat === true) continue;
+      if (e.type === "person.message" || e.type === "chat.opened") {
         goalFollowUps += 1;
         if (counts) followUps += 1;
         if (prOpenedAt !== undefined && counts) time.reviewHours += (at - prOpenedAt) / HOUR;

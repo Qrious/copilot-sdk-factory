@@ -352,6 +352,14 @@ button.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .suggestion-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .suggestion-body textarea { width: 100%; }
 .suggestion-actions { display: flex; flex-direction: column; gap: 0.35rem; }
+table.reasons { border-collapse: collapse; margin: 0.5rem 0; width: 100%; font-size: 0.9rem; }
+table.reasons th { text-align: left; font-weight: 500; white-space: nowrap; padding: 0.3rem 0.8rem 0.3rem 0; }
+table.reasons td { padding: 0.3rem 0.8rem 0.3rem 0; vertical-align: middle; }
+table.reasons td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+table.reasons tr.none th, table.reasons tr.none td { color: var(--muted); font-weight: 400; }
+.reason-bar { width: 7rem; }
+.reason-bar i { display: block; height: 8px; min-width: 0; border-radius: 2px; background: var(--line-strong); }
+.reason-bar i.short { background: var(--warn); }
 .waiting-note { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; margin: 0 0 0.5rem; padding: 0.5rem 0.7rem; border: 1px solid var(--warn); border-radius: 10px; font-size: 0.88rem; }
 .feedback-comments > .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-card { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; max-width: 46rem; }

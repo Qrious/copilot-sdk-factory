@@ -12,6 +12,11 @@ export const CHAT_REASONS = [
 
 export type ChatReason = (typeof CHAT_REASONS)[number]["id"];
 
+/** The reasons that say the factory fell short. Working together because it is quicker, or looking around, says nothing against it. */
+const SHORTFALLS: readonly ChatReason[] = ["build_failed", "review_wrong", "wrong_approach"];
+
+export const fellShort = (reason: ChatReason): boolean => SHORTFALLS.includes(reason);
+
 export function chatReason(value: unknown): ChatReason | undefined {
   return CHAT_REASONS.find((reason) => reason.id === value)?.id;
 }
