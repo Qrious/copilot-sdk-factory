@@ -12,6 +12,8 @@ export interface SessionNeeds {
   cpu?: string;
   /** Start a Docker engine in the pod (for containers the product starts, such as Aspire's). */
   docker?: boolean;
+  /** How long the session may last, when that is not the usual timeout (an interactive session waits for a person). */
+  minutes?: number;
 }
 
 export interface Launcher {
@@ -53,7 +55,7 @@ export function sessionJob(goal: Goal, sessionToken: string, settings: SessionPo
     spec: {
       backoffLimit: 0,
       // The runner stops the session at the timeout; this is the backstop.
-      activeDeadlineSeconds: settings.timeoutMinutes * 60 + 300,
+      activeDeadlineSeconds: (needs.minutes ?? settings.timeoutMinutes) * 60 + 300,
       ttlSecondsAfterFinished: 3600,
       template: {
         metadata: { labels },

@@ -30,6 +30,24 @@ export function AutoFix({ value, onChange }: { value: boolean; onChange: (on: bo
   );
 }
 
+/** How the task is worked on: by the factory alone, or in a conversation with you. Its own choice for every task. */
+export function Interactive({ value, onChange }: { value: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <fieldset className="choice">
+      <legend>How it runs</legend>
+      <div className="segmented wide">
+        <button type="button" className={value ? "" : "on"} aria-pressed={!value} onClick={() => onChange(false)}>By itself</button>
+        <button type="button" className={value ? "on" : ""} aria-pressed={value} onClick={() => onChange(true)}>Interactive</button>
+      </div>
+      <p className="field-hint">
+        {value
+          ? "A conversation: the session stays open after each answer and waits for your next message, so you steer it step by step. It holds a session slot until you finish it or leave it idle."
+          : "The session works the task through alone and ends with a draft pull request. A reply afterwards starts a new session."}
+      </p>
+    </fieldset>
+  );
+}
+
 /**
  * The branch a task starts from, and whether it goes on on that branch.
  * Empty is the repository's own start: its default branch, or its base branch.

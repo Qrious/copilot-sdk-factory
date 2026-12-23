@@ -289,6 +289,8 @@ wrong value stops the services at start with a message that names the key.
 | `goalBudget.sessions` | none | The most sessions one goal may have, reviews and the factory's own included (see A budget per goal) |
 | `goalBudget.tokens` | none | The most tokens one goal may use, input and output together |
 | `goalBudget.cost` | none | The most premium requests one goal may use, where the model reports them |
+| `chat.idleMinutes` | `20` | How long an interactive session waits for your next message before it delivers what it has and ends (1 to 240; see Working with a session, live) |
+| `chat.maxMinutes` | `240` | The longest an interactive session may last in all (up to 1440). It holds a session place meanwhile |
 | `questions.enabled` | `false` | Whether the agent may park a question for you in the middle of its work (see Questions from the agent) |
 | `questions.max` | `2` | How many a session may ask (1 to 5) |
 | `questions.waitMinutes` | `10` | How long a session waits for your answer; `0` parks the question at once |
@@ -376,6 +378,43 @@ give twice belongs there.
 Click a ticket in the Plan column to read it (description, acceptance
 criteria, repro steps, discussion) in a window over the board, without leaving
 for Azure DevOps.
+
+### Working with a session, live
+
+The factory does not get every task right alone. For those you can start a
+task as **Interactive** ("How it runs" in both start forms). Its session then
+works like a chat with a coding agent:
+
+- **The session stays open.** After each answer it waits for your next
+  message, in the same pod, with everything it read and did still there. A
+  message is answered in seconds, not in the minutes a new pod and a fresh
+  clone take.
+- **You steer it.** Enter sends, Shift+Enter makes a new line. While the agent
+  works, the round button stops the turn; the session stays open and waits.
+  A message you send during a turn is taken as soon as the turn ends.
+- **Finish delivers.** Nothing is pushed while the conversation goes on. With
+  Finish the session does what every session ends with (the checks, the move
+  onto the default branch, the push, the draft pull request), and the goal
+  goes on like any other: review, auto-fix and feedback work as they do for a
+  task that ran by itself.
+- **It ends by itself too.** Without a message for `chat.idleMinutes` (20) it
+  delivers what it has and ends, and the reply box says at what time that is.
+  It lasts `chat.maxMinutes` (240) at most. A reply afterwards opens the
+  conversation again in a new session on the same branch; for an interactive
+  task those replies are not counted against `sessions.maxFollowUps`.
+
+What does not change: the pod is the same fenced pod, with the same token,
+the same permission rules and the same tools, and it has no way to read your
+messages but to ask the broker between two turns. Your messages reach the
+agent as a person's turns, like the task itself, never as system
+instructions. Only the goal's own build session is a conversation: a review,
+a plan, the answer to a review, and what auto-fix or feedback start run by
+themselves. Parked questions (`questions.enabled`) are not used in an
+interactive session, since the agent can simply ask and end its turn.
+
+An open conversation holds one of the `sessions.maxConcurrent` places for as
+long as it is open, which is why it ends when you leave it. Tickets the
+factory picks up by itself (intake) never start as interactive.
 
 ### Drafting a ticket from a request
 
@@ -916,6 +955,7 @@ Phase 1, the walking skeleton, is built:
 - One ad hoc task from the board to a session pod, a pushed branch and a draft pull request.
 - The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. A goal starts from a ticket by hand; automatic intake is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
+- Interactive tasks: a session that stays open and takes your messages one turn at a time, until you finish it or leave it idle.
 - Four views: **Work** (the board, or the same goals as an office seen from a corner), **Inbox** (pull requests to review, sessions that ended without one, a stop trigger), **Metrics** (speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Factory** (limits, pause, repositories, tickets, feeds, saved instructions).
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
@@ -1035,6 +1075,15 @@ and the `factory-sonar` command was run against a stand-in broker. It has not
 been tried against a real SonarQube Server, in a session pod, or in the
 end-to-end test: the paths and fields are the ones SonarQube documents, and
 the first real run should be looked at.
+
+Interactive sessions are covered by unit tests, were tried on the board with
+the simulated session (a message answered in the open session, a turn
+stopped, the chat finished), and run in the end-to-end test with the scripted
+agent: two messages reach the same pod, and it delivers when the person
+finishes. Not tried with a real model: stopping a turn there aborts the
+Copilot session's turn (`session.abort()`), and how cleanly the runtime goes
+on after that has not been seen. The same goes for a turn that runs into its
+time limit.
 
 The budget per goal is covered by unit tests. It has not been seen to hold a
 goal on a real setup.

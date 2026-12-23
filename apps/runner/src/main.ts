@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { parseAnswers, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
 import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
+import { chat } from "./chat.ts";
 import { fixPrompt, validateChange, writeChange } from "./openspec.ts";
 import { runDotnetFormat } from "./format.ts";
 import type { NextTurn } from "./session.ts";
@@ -195,7 +196,14 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   }
   // A turn that ends with a question for the person: the session waits for the answer, within its time.
   const question = questions(assignment, broker);
+  // A session a person is in waits for their next message after each turn. Only when they are done does it
+  // go on to what every session ends with (the checks, the move onto the default branch, the delivery).
+  const talk = assignment.rebase?.only ? undefined : chat(assignment, broker);
   const afterTurn = async (said: string): Promise<NextTurn | undefined> => {
+    if (talk && !talk.over && !moving) {
+      const message = await talk.next();
+      if (message) return message;
+    }
     const answered = moving ? undefined : await question(said);
     if (answered) return answered;
     if (!moving && change && checks < 2) {
@@ -238,7 +246,7 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   // The scripted agent is the end-to-end test's stand-in for Copilot; see scripted.ts.
   const outcome = process.env.FACTORY_AGENT === "scripted"
     ? await runScripted(assignment, workspace, broker, brokerUrl)
-    : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker, afterTurn);
+    : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker, afterTurn, undefined, talk ? { stopped: () => talk.stopped(), open: () => !talk.over } : undefined);
   if (outcome.timedOut) broker.event("runner.timeout", `Stopped after ${assignment.timeoutMinutes} minutes`);
   if (assignment.run) await stopApp();
 

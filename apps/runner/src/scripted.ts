@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 import { changeFolder, type Assignment, type Verdict } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { questions } from "./question.ts";
+import { chat } from "./chat.ts";
 import { git } from "./git.ts";
 import { catalogProbes } from "./scriptedCatalog.ts";
 import { gatewayInterface, gatewayLinkLocal as linkLocalGateway, gatewayOf, linkLocalOf, neighbours, tcp } from "./fence.ts";
@@ -44,6 +45,26 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     const ticked = await tickTasks(assignment, workspace, "Go on with the change");
     broker.event("assistant.message", `Going on with the OpenSpec change: ${ticked.join("; ") || "nothing was open"}`);
     return { summary: `Scripted test agent: did ${ticked.length} more task${ticked.length === 1 ? "" : "s"} of the change.`, timedOut: false };
+  }
+
+  // An interactive session: a first turn, then one commit for each message the person sends, until they finish.
+  const talk = chat(assignment, broker, Date.now(), 1000);
+  if (talk) {
+    const file = `${workspace}/FACTORY_E2E.md`;
+    const add = async (line: string, subject: string) => {
+      writeFileSync(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}\n${line}\n`);
+      await git(workspace, ["add", "FACTORY_E2E.md"]);
+      await git(workspace, ["commit", "-m", subject]);
+    };
+    await add(`Interactive: ${assignment.title}`, "Start the conversation");
+    broker.event("assistant.message", "First turn done. What next?");
+    let taken = 0;
+    for (let message = await talk.next(); message; message = await talk.next()) {
+      taken += 1;
+      await add(`Message ${taken}: ${message.text}`, `Message ${taken}`);
+      broker.event("assistant.message", `Did what message ${taken} asked: ${message.text}`);
+    }
+    return { summary: `Scripted test agent: a conversation of ${taken} message${taken === 1 ? "" : "s"}, each with its commit.`, timedOut: false };
   }
 
   // A follow-up that says "ask me" parks a question first and works the answer in, as a real session would between two turns.

@@ -1,4 +1,4 @@
-import type { Assignment, NewSessionEvent, PlanReport, ReviewReport, SessionResult } from "@cf/shared";
+import type { Assignment, ChatTake, NewSessionEvent, PlanReport, ReviewReport, SessionResult } from "@cf/shared";
 
 /** The runner's side of the broker's session endpoints. */
 export class Broker {
@@ -35,6 +35,15 @@ export class Broker {
 
   result(result: SessionResult): Promise<{ prUrl?: string }> {
     return this.call("POST", "/session/result", result);
+  }
+
+  /**
+   * An interactive session asks about the person it works with. Between two
+   * turns (`waiting`) the answer holds their next message, or that they are
+   * done; in a turn, only whether to stop it.
+   */
+  chat(waiting: boolean): Promise<ChatTake> {
+    return this.call("GET", `/session/chat?waiting=${waiting ? "1" : "0"}`);
   }
 
   /** Parks a question for a person on the board. */

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
   HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
-  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -395,7 +395,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}),
+      id, title, description, source: "adhoc", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
       // With the readiness check on, a session that only reads looks at the task first (Design); otherwise it is built at once.
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? (await this.branchFor({ goalId: id, title })), createdAt: now, updatedAt: now,
     };
@@ -454,7 +454,7 @@ export class Factory {
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
-      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}),
+      id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
       workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
       ...this.firstStage(repo, tier), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
@@ -581,7 +581,7 @@ export class Factory {
     if (!goal) throw new HttpError(404, "No such goal");
     const base = {
       id: goal.id, title: goal.title, description: goal.description, tier: goal.tier, repoId: goal.repoId, branch: goal.branch, ...(goal.startBranch ? { startBranch: goal.startBranch } : {}), ...(goal.sameBranch ? { sameBranch: true } : {}), prUrl: goal.prUrl, prId: goal.prId,
-      workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}),
+      workItemId: goal.workItemId, parentWorkItemId: goal.parentWorkItemId, ...(goal.model ? { model: goal.model } : {}), ...(this.chatting(goal) ? { interactive: true } : {}),
       // Only the session that is running now is served by the broker.
       ...(goal.status === "running" && goal.sessions !== undefined ? { session: goal.sessions } : {}),
     };
@@ -609,8 +609,10 @@ export class Factory {
   /**
    * A person's reply to a goal whose session has ended. It starts a follow-up
    * session on the same goal: same branch, same pull request, with the
-   * conversation so far. Sessions do not stay alive waiting for an answer;
-   * the next one picks up from the branch and the record.
+   * conversation so far: the next one picks up from the branch and the
+   * record. Two cases go to the session that is still there instead: a
+   * message to an open interactive session, and the answer to a question a
+   * session parked and waits for.
    */
   async reply(goalId: string, input: unknown): Promise<Goal> {
     const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
@@ -623,6 +625,16 @@ export class Factory {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.reviewOnly) throw new HttpError(409, "This goal only reviews a pull request the factory did not open, so no session changes its branch. Ask for the review again instead, or start a task that continues on that branch");
+    // An interactive session is open: the message goes to it, at once if it waits, else after the turn it is in.
+    if (goal.status === "running" && this.chatting(goal)) {
+      const at = new Date().toISOString();
+      const chat = goal.chat ?? { waiting: false, since: at, inbox: [] };
+      if (chat.finish) throw new HttpError(409, "You finished this chat; the session is delivering its work. Reply once it has ended to start a new one");
+      if (chat.inbox.length >= 20) throw new HttpError(409, "20 messages are waiting for the session already; let it take them first");
+      const updated = (await this.update(goalId, { chat: { ...chat, inbox: [...chat.inbox, text] }, ...(model ? { model } : {}) })) ?? goal;
+      await this.record(goalId, [{ at, type: "person.message", text, data: { chat: true } }]);
+      return updated;
+    }
     // The session is still there and waits for this: it is the answer, not a follow-up.
     if (goal.status === "running" && goal.question && goal.question.answer === undefined) {
       const at = new Date().toISOString();
@@ -633,7 +645,7 @@ export class Factory {
     const max = this.config.sessions.maxFollowUps;
     const used = Math.max(0, ownSessions({ ...goal, sessions: goal.sessions ?? 1 }) - 1);
     // An answer to a question the factory asked is not a follow-up: it does not count against the limit.
-    if (used >= max && goal.status !== "waiting") {
+    if (used >= max && goal.status !== "waiting" && !goal.interactive) {
       throw new HttpError(409, max === 0
         ? "Replies are turned off (sessions.maxFollowUps is 0). Save what was missing as an instruction, or start a new task."
         : `This goal has had ${used} follow-up${used === 1 ? "" : "s"}, the limit. If the same correction keeps coming back, save it as an instruction; otherwise start a new task.`);
@@ -686,6 +698,64 @@ export class Factory {
    * session: an earlier session's token, still inside its lifetime, must not
    * report for a later one.
    */
+  /**
+   * Whether the goal's session, as it is now, is one a person talks with: an
+   * interactive goal's own build session. Reviews, plans and the sessions the
+   * factory starts by itself (a review's fix, feedback, open tasks) run alone.
+   */
+  private chatting(goal: Goal): boolean {
+    return goal.interactive === true && !goal.reviewOnly && !isReview(goal) && !isPlan(goal) && !isFix(goal) && goal.feedback?.running !== true && goal.openspec?.running !== true;
+  }
+
+  /** A person stops the turn an interactive session is in, or finishes the chat: the session then delivers and ends. */
+  async chatControl(goalId: string, input: unknown): Promise<Goal> {
+    const action = typeof input === "object" && input !== null ? (input as Record<string, unknown>).action : undefined;
+    if (action !== "stop" && action !== "finish") throw new HttpError(400, 'Say what to do: { action: "stop" } for the turn that is running, or { action: "finish" } to end the chat');
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "running" || !this.chatting(goal)) throw new HttpError(409, "No interactive session is open for this goal");
+    const at = new Date().toISOString();
+    const chat = goal.chat ?? { waiting: false, since: at, inbox: [] };
+    if (action === "stop") {
+      if (chat.waiting) throw new HttpError(409, "The session is not in a turn; it waits for your message");
+      if (chat.stop) return goal;
+      const updated = (await this.update(goalId, { chat: { ...chat, stop: true } })) ?? goal;
+      await this.record(goalId, [{ at, type: "person.chat", text: "You stopped this turn" }]);
+      return updated;
+    }
+    if (chat.finish) return goal;
+    const updated = (await this.update(goalId, { chat: { ...chat, finish: true } })) ?? goal;
+    await this.record(goalId, [{ at, type: "person.chat", text: chat.waiting ? "You finished the chat: the session delivers its work and ends" : "You finished the chat: the session delivers its work and ends after the turn it is in" }]);
+    return updated;
+  }
+
+  /**
+   * An interactive session asks, through the broker. Between two turns
+   * (`waiting`) it gets the messages that are there, as one, or word that
+   * the person is done. In a turn it only learns whether to stop it.
+   */
+  async chatTake(goalId: string, session: number | undefined, waiting: boolean): Promise<ChatTake> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "running") throw new HttpError(409, `Goal is ${goal.status}, not running`);
+    this.sameSession(goal, session);
+    if (!this.chatting(goal)) throw new HttpError(403, "This session is not an interactive one");
+    const at = new Date().toISOString();
+    const chat = goal.chat ?? { waiting: false, since: at, inbox: [] };
+    if (!waiting) {
+      // Working, and that is all the board needs to know of it.
+      if (chat.stop || chat.waiting || !goal.chat) await this.update(goalId, { chat: { ...chat, waiting: false, until: undefined, stop: undefined, ...(chat.waiting || !goal.chat ? { since: at } : {}) } });
+      return chat.stop ? { stop: true } : {};
+    }
+    if (chat.inbox.length > 0) {
+      await this.update(goalId, { chat: { ...chat, waiting: false, until: undefined, since: at, inbox: [], stop: undefined } });
+      return { message: chat.inbox.join("\n\n") };
+    }
+    if (chat.finish) return { finish: true };
+    if (!chat.waiting || chat.stop || !goal.chat) await this.update(goalId, { chat: { ...chat, waiting: true, since: at, until: new Date(Date.now() + this.config.chat.idleMinutes * 60_000).toISOString(), stop: undefined } });
+    return {};
+  }
+
   private sameSession(goal: Goal, session: number | undefined): void {
     if (session !== undefined && session !== goal.sessions) throw new HttpError(409, "This is not the goal's current session; its report is not taken");
   }
@@ -730,9 +800,12 @@ export class Factory {
     if (goal.openspec) patch = { ...patch, openspec: more?.openspec ?? { ...goal.openspec, running: false } };
     if (more?.followUp) patch = { ...patch, status: "queued", stage: "build" };
     const next = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
-    const updated = (await this.update(goalId, { ...patch, ...next?.patch, followUp: more?.followUp, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
+    const updated = (await this.update(goalId, { ...patch, ...next?.patch, chat: undefined, followUp: more?.followUp, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
+    // Sent while the session was ending: it never saw them, and they are not passed on silently.
+    const unread = goal.chat?.inbox.length ?? 0;
     await this.record(goalId, [
       { at: new Date().toISOString(), type: `factory.${ended}`, text: updated.summary ?? ended }, ...(more?.events ?? []), ...(next?.events ?? []),
+      ...(unread > 0 ? [{ at: new Date().toISOString(), type: "chat.unread", text: `The session ended before it took your last ${unread === 1 ? "message" : `${unread} messages`}. Send ${unread === 1 ? "it" : "them"} again to start a new session.` }] : []),
       ...(parked ? [{ at: new Date().toISOString(), type: "question.parked", text: `The session ended without an answer to its question. It waits for you:\n\n${goal.question!.text}` }] : []),
     ]);
     await this.countOutcome(ended === "failed");
@@ -1064,15 +1137,18 @@ export class Factory {
       const planning = isPlan(queued);
       const auto = reviewing || planning || isFix(queued) || queued.feedback?.running === true || queued.openspec?.running === true;
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
-      const exp = Math.floor(Date.now() / 1000) + this.config.sessions.timeoutMinutes * 60 + 600;
+      // A session that waits for a person lasts as long as the chat may, on top of a turn.
+      const live = !auto && goal.interactive === true;
+      const minutes = this.config.sessions.timeoutMinutes + (live ? this.config.chat.maxMinutes : 0);
+      const exp = Math.floor(Date.now() / 1000) + minutes * 60 + 600;
       // The token is for this one session: the number is checked on what it sends.
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}), ...(planning ? { plan: true } : {}) }, this.signingKey);
       // Running before the pod exists, so that the previous session's token stops counting now.
-      await this.update(goal.id, { status: "running", ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}), ...(planning && goal.plan ? { plan: { ...goal.plan, state: "running" } } : {}) });
+      await this.update(goal.id, { status: "running", chat: live ? { waiting: false, since: new Date().toISOString(), inbox: [] } : undefined, ...(reviewing && goal.review ? { review: { ...goal.review, state: "running" } } : {}), ...(planning && goal.plan ? { plan: { ...goal.plan, state: "running" } } : {}) });
       try {
         const repo = findRepo(this.config, goal.repoId);
         // A reviewer only reads: it starts no product and needs no Docker engine.
-        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && repo?.run?.docker === true });
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && repo?.run?.docker === true, ...(live ? { minutes } : {}) });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;

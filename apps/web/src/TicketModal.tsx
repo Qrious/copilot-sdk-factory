@@ -1,5 +1,5 @@
 import { RepoSelect } from "./RepoSelect.tsx";
-import { AutoFix, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
+import { AutoFix, Interactive, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import DOMPurify from "dompurify";
 import { useEffect, useRef, useState } from "react";
 import type { Goal, Ticket, TicketDetail, Tier } from "@cf/shared/types";
@@ -49,6 +49,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
   const [tier, setTier] = useState<Tier>(() => info.repos.find((r) => r.id === guessRepo(ticket, info.repos))?.defaultTier ?? "routine");
   const [start, setStart] = useState<Start>(NO_START);
   const [autoFix, setAutoFix] = useState(false);
+  const [interactive, setInteractive] = useState(false);
   const [note, setNote] = useState("");
   const [model, setModel] = useState(info.models.default);
   const [busy, setBusy] = useState(false);
@@ -89,7 +90,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
           e.preventDefault();
           setBusy(true);
           setProblem(undefined);
-          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}) }).then(onStarted, (err: Error) => {
+          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(interactive ? { interactive: true } : {}) }).then(onStarted, (err: Error) => {
             setProblem(err.message);
             setBusy(false);
           });
@@ -113,6 +114,7 @@ function StartSection({ ticket, info, goals, onStarted }: { ticket: Ticket; info
         </label>
         <div className="wide">
           <StartBranch repo={info.repos.find((repo) => repo.id === repoId)} value={start} onChange={setStart} />
+          <Interactive value={interactive} onChange={setInteractive} />
           <AutoFix value={autoFix} onChange={setAutoFix} />
         </div>
         <label className="wide">

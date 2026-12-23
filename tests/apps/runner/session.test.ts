@@ -100,3 +100,8 @@ test("a session is told about factory-sonar only when its repository has a Sonar
   assert.ok(!prompt(base).includes("factory-sonar"));
   assert.match(prompt({ ...base, sonarqube: true }), /# SonarQube\n\nThis repository is analysed by SonarQube\. `factory-sonar` shows/);
 });
+
+test("a session is told it works with a person only when it is an interactive one", () => {
+  assert.ok(!prompt(base).includes("working with a person"));
+  assert.match(prompt({ ...base, interactive: { idleMinutes: 20, maxMinutes: 240 } }), /# You are working with a person, live\n\nThis is a conversation\./);
+});

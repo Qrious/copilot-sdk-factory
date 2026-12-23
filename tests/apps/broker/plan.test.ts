@@ -62,6 +62,10 @@ test("a plan session cannot push, report a result or a review, or reach an MCP s
   assert.equal((await fetch(`${base}/mcp/abc/`, { method: "POST", headers: auth(), body: "{}" })).status, 403);
   // Its own answer may hold questions; it does not park one for a person mid-session.
   assert.equal((await fetch(`${base}/session/question`, { method: "POST", headers: auth(), body: JSON.stringify({ text: "May I?" }) })).status, 403);
+  // And it does not talk with a person: nobody's messages reach it.
+  const chat = await fetch(`${base}/session/chat?waiting=1`, { headers: auth() });
+  assert.equal(chat.status, 403);
+  assert.match(await chat.text(), /does not talk with a person/);
 });
 
 test("a plan session gets the task and the owner's instructions, the planner's model and time, and no catalog or run command", async () => {

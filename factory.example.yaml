@@ -167,3 +167,9 @@ review:
 #   repos:
 #     - id: orders-api
 #       sonarqube: orders-api
+
+# Interactive sessions (the "Interactive" switch when a task is started): the
+# session stays open after each answer and waits for your next message.
+# chat:
+#   idleMinutes: 20               # without a message for this long, it delivers what it has and ends
+#   maxMinutes: 240               # the longest one may last in all; it holds a session slot meanwhile

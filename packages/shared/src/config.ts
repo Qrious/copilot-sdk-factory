@@ -205,6 +205,8 @@ export interface FactoryConfig {
     /** What goes under the description of a pull request the factory opens, with placeholders (pullRequest.ts). Empty: nothing. */
     footer: string;
   };
+  /** Interactive sessions: how long one waits for the person's next message, and how long it may last in all. */
+  chat: { idleMinutes: number; maxMinutes: number };
   questions: {
     enabled: boolean;
     /** How many a session may ask. */
@@ -388,6 +390,11 @@ export function parseConfig(text: string): FactoryConfig {
   const footerProblem = prFooterProblem(footer);
   if (footerProblem) throw new ConfigError(`pullRequests.footer ${footerProblem}`);
   const questions = root.questions === undefined || root.questions === null ? {} : obj(root.questions, "questions");
+  const chat = root.chat === undefined || root.chat === null ? {} : obj(root.chat, "chat");
+  const chatIdle = Number(chat.idleMinutes ?? 20);
+  if (!Number.isInteger(chatIdle) || chatIdle < 1 || chatIdle > 240) throw new ConfigError("chat.idleMinutes must be a whole number from 1 to 240");
+  const chatMax = Number(chat.maxMinutes ?? 240);
+  if (!Number.isInteger(chatMax) || chatMax < chatIdle || chatMax > 1440) throw new ConfigError("chat.maxMinutes must be a whole number from chat.idleMinutes to 1440");
   const questionsMax = Number(questions.max ?? 2);
   if (!Number.isInteger(questionsMax) || questionsMax < 1 || questionsMax > 5) throw new ConfigError("questions.max must be a whole number from 1 to 5");
   const questionsWait = Number(questions.waitMinutes ?? 10);
@@ -451,6 +458,7 @@ export function parseConfig(text: string): FactoryConfig {
     goalBudget,
     ...(sonarqube ? { sonarqube } : {}),
     pullRequests: { footer },
+    chat: { idleMinutes: chatIdle, maxMinutes: chatMax },
     questions: { enabled: questions.enabled === undefined ? false : flag(questions.enabled, "questions.enabled"), max: questionsMax, waitMinutes: questionsWait },
     feedback: {
       builds: feedback.builds === undefined ? false : flag(feedback.builds, "feedback.builds"),

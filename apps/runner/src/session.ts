@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { budgetFrom, budgetFromSnapshots } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
 import { sonarSection } from "./sonar.ts";
+import { chatSection } from "./chat.ts";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
@@ -196,6 +197,7 @@ export function prompt(assignment: Assignment): string {
     );
   }
   if (assignment.sonarqube) lines.push(...sonarSection());
+  if (assignment.interactive) lines.push(...chatSection());
   lines.push(
     "",
     "# How to work",
@@ -268,7 +270,14 @@ const EXTRA_TURN_MINUTES = 15;
  */
 export type NextTurn = string | { text: string; minutes?: number; replaces?: boolean };
 
-export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: (said: string) => Promise<NextTurn | undefined>, reviewer?: ReviewerRun): Promise<SessionOutcome> {
+/** For a session a person is in: whether they asked for the running turn to be stopped. Such a session also goes on after a turn that ran out of time. */
+export interface Live {
+  stopped: () => Promise<boolean>;
+  /** False once the person is done: from then on the session ends as any other does. */
+  open: () => boolean;
+}
+
+export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: (said: string) => Promise<NextTurn | undefined>, reviewer?: ReviewerRun, live?: Live): Promise<SessionOutcome> {
   const policy: Policy = reviewer
     ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true, ...(reviewer.role ? { role: reviewer.role } : {}) }
     : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch, ...(assignment.existingBranch ? { keepHistory: true } : {}) };
@@ -305,14 +314,28 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       if (event.type === "session.idle") onIdle();
     });
     /** One turn: what is asked, and whether the agent finished it in time. */
-    const turn = async (text: string, minutes: number): Promise<"idle" | "timeout"> => {
+    const turn = async (text: string, minutes: number): Promise<"idle" | "timeout" | "stopped"> => {
       let timer: NodeJS.Timeout | undefined;
+      let watch: NodeJS.Timeout | undefined;
       const idle = new Promise<"idle">((resolve) => { onIdle = () => resolve("idle"); });
       const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), minutes * 60_000); });
+      // A person who is there can stop the turn; the session itself stays.
+      const stopped = new Promise<"stopped">((resolve) => {
+        if (!live) return;
+        let asking = false;
+        watch = setInterval(() => {
+          if (asking) return;
+          asking = true;
+          void live.stopped().then((stop) => { if (stop) resolve("stopped"); }).finally(() => { asking = false; });
+        }, 3000);
+      });
       await session.send({ prompt: text });
-      const ended = await Promise.race([idle, timeout]);
+      const ended = await Promise.race([idle, timeout, stopped]);
       clearTimeout(timer);
-      if (ended === "timeout") await session.abort().catch(() => {});
+      clearInterval(watch);
+      if (ended !== "idle") await session.abort().catch(() => {});
+      if (ended === "stopped") broker.event("runner.chat", "The turn was stopped; the session waits for the next message");
+      if (ended === "timeout" && live?.open()) broker.event("runner.chat", `The turn was stopped at its ${minutes}-minute limit; the session waits for the next message`);
       await budget();
       return ended;
     };
@@ -320,7 +343,8 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
     // The task's own summary is the goal's; what a later turn says is added under it.
     let summary = lastMessage;
     const notes: string[] = [];
-    let more = ended === "idle" ? await next?.(lastMessage) : undefined;
+    // With a person there, a turn that was stopped or ran out of time is not the end: they say what comes next.
+    let more = ended === "idle" || live?.open() ? await next?.(lastMessage) : undefined;
     while (more !== undefined) {
       const asked = typeof more === "string" ? { text: more } : more;
       lastMessage = "";
@@ -328,10 +352,10 @@ export async function runCopilot(assignment: Assignment, workspace: string, copi
       // After a question, what the agent says at the end is the summary; the question was not one.
       if (asked.replaces) summary = lastMessage || summary;
       else if (lastMessage) notes.push(lastMessage);
-      more = again === "idle" ? await next?.(lastMessage) : undefined;
+      more = again === "idle" || live?.open() ? await next?.(lastMessage) : undefined;
     }
     await session.disconnect().catch(() => {});
-    return { summary: [summary, ...notes].filter(Boolean).join("\n\n"), timedOut: ended === "timeout", error };
+    return { summary: [summary, ...notes].filter(Boolean).join("\n\n"), timedOut: ended === "timeout" && !live, error };
   } finally {
     clearInterval(outputTimer);
     await client.stop().catch(() => {});

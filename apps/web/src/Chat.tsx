@@ -1,6 +1,7 @@
 import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { acceptPlan, type FactoryInfo } from "./api.ts";
+import { acceptPlan, chatControl, type FactoryInfo } from "./api.ts";
+import { liveChat } from "./live.ts";
 import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -22,7 +23,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -65,6 +66,7 @@ export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
 }
 
 const OUTCOME_TITLE: Record<string, string> = {
+  "chat.unread": "Not taken by the session",
   "factory.pr_open": "Pull request ready for review",
   "factory.no_changes": "Session ended without changes",
   "factory.failed": "Session failed",
@@ -194,11 +196,14 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
   const outputs = useMemo(() => toolOutputs(events), [events]);
   const working = goal.status === "running" || goal.status === "queued";
   const used = followUpsUsed(goal);
-  const atLimit = used >= maxFollowUps;
+  // A session a person talks with: their message goes to it, not to a new one.
+  const live = liveChat(goal);
+  // A task that is worked on in conversation has no count of replies: every reply opens the conversation again.
+  const atLimit = !goal.interactive && used >= maxFollowUps;
   // An answer to something the factory asked is not a follow-up, so the limit does not apply to it.
   // The session is still there and waits for an answer to its question.
   const asking = goal.status === "running" && goal.question !== undefined && goal.question.answer === undefined;
-  const canReply = !goal.reviewOnly && (asking || (REPLYABLE.includes(goal.status) && goal.waitingFor !== "budget" && (!atLimit || goal.status === "waiting")));
+  const canReply = !goal.reviewOnly && ((live !== undefined && live.state !== "finishing") || asking || (REPLYABLE.includes(goal.status) && goal.waitingFor !== "budget" && (!atLimit || goal.status === "waiting")));
   const [draft, setDraft] = useState("");
   const [save, setSave] = useState(false);
   const [instruction, setInstruction] = useState("");
@@ -243,6 +248,13 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
     );
   };
 
+  const control = (action: "stop" | "finish") => {
+    setProblem(undefined);
+    chatControl(goal.id, action).catch((e: Error) => setProblem(e.message));
+  };
+  // Between two turns of a live session nothing is being worked on.
+  const busy = working && live?.state !== "waiting";
+
   const lastActivity = items.findLastIndex((item) => item.kind === "activity");
   return (
     <div className="chat">
@@ -263,7 +275,6 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
             case "agent":
               return (
                 <div key={item.key} className="msg agent">
-                  <span className="who">Copilot</span>
                   <div className="bubble markdown">
                     <Markdown remarkPlugins={[remarkGfm]} components={{ a: SafeLink }} disallowedElements={NO_IMAGES}>
                       {item.text}
@@ -273,7 +284,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                 </div>
               );
             case "activity":
-              return <Activity key={item.key} events={item.events} live={working && i === lastActivity} outputs={outputs} working={goal.status === "running"} />;
+              return <Activity key={item.key} events={item.events} live={busy && i === lastActivity} outputs={outputs} working={goal.status === "running"} />;
             case "divider":
               return (
                 <div key={item.key} className="divider">
@@ -296,12 +307,11 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               );
           }
         })}
-        {working && (
+        {busy && (
           <div className="msg agent typing" aria-label="Copilot is working">
-            <span className="who">Copilot</span>
             <div className="bubble">
               <span className="dots"><i /><i /><i /></span>
-              <span className="muted">{goal.status === "queued" ? "Waiting for a free session" : "Working"}</span>
+              <span className="muted">{goal.status === "queued" ? "Waiting for a free session" : live?.state === "finishing" ? "Delivering its work" : live?.stopping ? "Stopping this turn" : "Working"}</span>
             </div>
           </div>
         )}
@@ -326,27 +336,37 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
             </button>
           </p>
         )}
+        {live?.state === "waiting" && <p className="live-note"><span className="live-dot" />The session is open and waits for your message.{live.until ? ` Without one it delivers its work and ends at ${time(live.until)}.` : ""}</p>}
+        {live?.state === "working" && live.queued > 0 && <p className="live-note">{live.queued === 1 ? "Your message is" : `${live.queued} messages are`} taken as soon as this turn ends.</p>}
+        <div className="composer-box">
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            // In a conversation Enter sends, as in any chat. A reply that starts a whole new session takes Ctrl+Enter.
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey || (live !== undefined && !e.shiftKey))) {
               e.preventDefault();
               send();
             }
           }}
-          rows={3}
+          rows={live ? 1 : 2}
           disabled={!canReply || sending}
           aria-label="Reply"
           placeholder={
             goal.reviewOnly
               ? "This pull request is only reviewed: no session changes its branch. Use Review again above"
+              : live?.state === "finishing"
+              ? "The session is delivering its work; you can reply once it has ended"
+              : live?.state === "waiting"
+              ? "Message the agent"
+              : live
+              ? "The agent is working. Write the next message, or stop this turn"
               : asking
               ? "Answer the agent's question; the session is waiting for it"
               : goal.status === "waiting"
               ? "Your answer goes to the next session on this task"
               : canReply
-              ? "Reply to start a follow-up session on the same branch and pull request"
+              ? goal.interactive ? "Reply to open the conversation again, in a new session on the same branch" : "Reply to start a follow-up session on the same branch and pull request"
               : working
                 ? "You can reply once this session has finished"
                 : atLimit && REPLYABLE.includes(goal.status)
@@ -354,7 +374,24 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
                   : "This pull request is closed; start a new task instead"
           }
         />
-        {canReply && (
+        <div className="composer-actions">
+          {canReply && <ModelSelect models={models} value={model} onChange={setModel} disabled={sending} />}
+          <span className="muted hint">
+            {live ? "Enter to send · Shift+Enter for a new line" : canReply ? `${goal.interactive ? "Opens a new session" : `Follow-up ${used + 1} of ${maxFollowUps}`} · Ctrl+Enter to send` : ""}
+          </span>
+          {live && live.state !== "finishing" && <button type="button" className="quiet" onClick={() => control("finish")} title="The session delivers its work to the pull request and ends">Finish</button>}
+          {live?.state === "working" && draft.trim().length < 2 ? (
+            <button type="button" className="round stop" disabled={live.stopping} onClick={() => control("stop")} aria-label="Stop this turn" title="Stop this turn; the session stays open">
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" /></svg>
+            </button>
+          ) : (
+            <button className="round send" disabled={!canReply || sending || draft.trim().length < 2} aria-label={sending ? "Sending" : "Send"} title="Send">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 13V3.5M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+          )}
+        </div>
+        </div>
+        {canReply && !live && (
           <label className="save-instruction">
             <input
               type="checkbox"
@@ -367,7 +404,7 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
             Also save as an instruction for every future session in {goal.repoId}
           </label>
         )}
-        {canReply && save && (
+        {canReply && !live && save && (
           <textarea
             className="instruction-text"
             value={instruction}
@@ -377,15 +414,6 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
             placeholder="Write it as a rule, for example: Exports always include archived orders, marked in their own column."
           />
         )}
-        <div className="composer-actions">
-          {canReply && <ModelSelect models={models} value={model} onChange={setModel} disabled={sending} />}
-          <span className="muted hint">
-            {canReply ? `Follow-up ${used + 1} of ${maxFollowUps} · Ctrl+Enter to send` : ""}
-          </span>
-          <button className="primary" disabled={!canReply || sending || draft.trim().length < 2}>
-            {sending ? "Sending" : "Send"}
-          </button>
-        </div>
       </form>
     </div>
   );

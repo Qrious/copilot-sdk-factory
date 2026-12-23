@@ -238,3 +238,11 @@ ${server}`;
   assert.throws(() => parseConfig(withSonar("", ", sonarqube: orders")), /repos\[0\]\.sonarqube is set, but there is no sonarqube\.url/);
   assert.throws(() => parseConfig(withSonar("sonarqube: { url: 'https://sonarqube.example.com' }", ", sonarqube: 'orders api'")), /must be the project's key in SonarQube/);
 });
+
+test("chat: an interactive session waits 20 minutes for a message and lasts four hours at most, unless factory.yaml says otherwise", () => {
+  const base = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
+  assert.deepEqual(parseConfig(base).chat, { idleMinutes: 20, maxMinutes: 240 });
+  assert.deepEqual(parseConfig(`${base}chat: { idleMinutes: 5, maxMinutes: 60 }\n`).chat, { idleMinutes: 5, maxMinutes: 60 });
+  assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 0 }\n`), /chat\.idleMinutes must be a whole number from 1 to 240/);
+  assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 30, maxMinutes: 10 }\n`), /chat\.maxMinutes must be a whole number from chat\.idleMinutes to 1440/);
+});

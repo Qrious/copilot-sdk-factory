@@ -66,6 +66,13 @@ export interface Goal {
    * build starts a session, whatever `feedback.builds` says.
    */
   autoFix?: boolean;
+  /**
+   * Chosen when the task was started: its sessions stay open after each turn
+   * and wait for the person's next message, instead of ending with one answer.
+   */
+  interactive?: boolean;
+  /** While an interactive session runs: what the person sent that it has not taken yet, and what they asked of it. */
+  chat?: GoalChat;
   /** The model this goal's sessions run with. Absent: the factory's default (sessions.model). */
   model?: string;
   prUrl?: string;
@@ -193,6 +200,8 @@ export interface Assignment {
   dotnetFormat?: DotnetFormat;
   /** Set when the session can ask for SonarQube's findings on its pull request, with `factory-sonar`. */
   sonarqube?: true;
+  /** Set when the session stays open for a person: how long it waits for a message, and how long it may last in all. */
+  interactive?: { idleMinutes: number; maxMinutes: number };
   /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
   review?: ReviewAssignment;
 }
@@ -254,8 +263,31 @@ export interface DotnetFormat {
   whitespaceOnly: boolean;
 }
 
+/** An interactive session's side of the conversation with a person, kept on the goal while it runs. */
+export interface GoalChat {
+  /** The session has finished a turn and waits for the next message. */
+  waiting: boolean;
+  /** Since when it waits, or works. */
+  since: string;
+  /** While it waits: when it ends by itself without a message (about; the session keeps its own clock). */
+  until?: string;
+  /** Messages the person sent that the session has not taken yet, oldest first. */
+  inbox: string[];
+  /** The person asked for the running turn to be stopped. */
+  stop?: boolean;
+  /** The person is done: the session delivers what it has and ends. */
+  finish?: boolean;
+}
+
+/** What an interactive session is told when it asks: the next message, or that it should stop its turn or finish. */
+export interface ChatTake {
+  message?: string;
+  stop?: boolean;
+  finish?: boolean;
+}
+
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model" | "interactive"> & {
   followUp?: FollowUp;
   /** The number of the session that is running for the goal now, when one is. A token for another session is refused. */
   session?: number;

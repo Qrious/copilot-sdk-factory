@@ -15,7 +15,7 @@ import { Office } from "./Office.tsx";
 import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { NewDraft } from "./Draft.tsx";
-import { AutoFix, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
+import { AutoFix, Interactive, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import { setAutoFix, createTask, getFactory, getGoal, getGoals, getTickets, pauseFactory, refreshTickets, removeGoal, replyToGoal, resumeFactory, stopGoal, subscribe, type FactoryInfo } from "./api.ts";
 
 const VIEWS = [
@@ -645,6 +645,12 @@ function Detail({ goal, events, maxFollowUps, models, panelWidth, onResize, onCl
               <dd><AutoFixSwitch goal={goal} /></dd>
             </>
           )}
+          {goal.interactive && (
+            <>
+              <dt>Runs</dt>
+              <dd>Interactive: its sessions stay open and wait for your messages</dd>
+            </>
+          )}
           <dt>Model</dt>
           <dd><code>{goal.model ?? models.default}</code>{goal.model ? "" : " (the factory's default)"}</dd>
           <dt>Branch</dt>
@@ -690,6 +696,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
   const [model, setModel] = useState(info.models.default);
   const [start, setStart] = useState<Start>(NO_START);
   const [autoFix, setAutoFix] = useState(false);
+  const [interactive, setInteractive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -701,7 +708,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}) }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start), ...(autoFix ? { autoFix: true } : {}), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });
@@ -730,6 +737,7 @@ function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () 
         </label>
         <ModelCards models={info.models} value={model} onChange={setModel} />
         <StartBranch repo={info.repos.find((repo) => repo.id === repoId)} value={start} onChange={setStart} />
+        <Interactive value={interactive} onChange={setInteractive} />
         <AutoFix value={autoFix} onChange={setAutoFix} />
         <fieldset className="choice">
           <legend>Tier</legend>

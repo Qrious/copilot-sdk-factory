@@ -296,12 +296,14 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(goal.rebase && goal.followUp && !goal.review && !goal.plan ? { rebase: goal.rebase } : {}),
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
-        ...(config.questions.enabled && !goal.review && !goal.plan ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
+        ...(config.questions.enabled && !goal.review && !goal.plan && !goal.interactive ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
         ...(goal.plan ? { plan: goal.plan } : {}),
         ...(goal.planned ? { planned: goal.planned } : {}),
         ...(goal.openspec && !goal.review && !goal.plan ? { openspec: goal.openspec } : {}),
         ...(repo.dotnetFormat && !goal.review && !goal.plan ? { dotnetFormat: repo.dotnetFormat } : {}),
         ...(config.sonarqube && repo.sonarqube && options.sonarToken ? { sonarqube: true as const } : {}),
+        // An interactive goal's own session stays open for the person; the API says whether this is that session.
+        ...(goal.interactive && !goal.review && !goal.plan ? { interactive: { idleMinutes: config.chat.idleMinutes, maxMinutes: config.chat.maxMinutes } } : {}),
         ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
@@ -342,6 +344,14 @@ export function brokerServer(options: BrokerOptions): Server {
       const sent = (await readJson(req)) as { events?: unknown } | undefined;
       await api("POST", `/internal/goals/${claims.goalId}/events`, { events: scrub(sent?.events, secrets), session: claims.session });
       return sendJson(res, 200, { ok: true });
+    }
+
+    // An interactive session and the person it works with: their next message, or word to stop the turn or finish.
+    // Only the goal's own build session has one; what it gets is the person's text, a user turn like the task itself.
+    if (url.pathname === "/session/chat" && req.method === "GET") {
+      if (readOnly) throw new HttpError(403, "This session does not talk with a person");
+      await running(claims);
+      return sendJson(res, 200, await api("POST", `/internal/goals/${claims.goalId}/chat`, { session: claims.session, waiting: url.searchParams.get("waiting") === "1" }));
     }
 
     // A question for a person, parked on the board, and the answer when there is one.

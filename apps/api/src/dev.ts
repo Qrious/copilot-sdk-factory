@@ -140,6 +140,14 @@ export class SimulatedLauncher implements Launcher {
     if (/\bask\b/i.test(goal.title) && !goal.followUp && !fixing) {
       timers.push(setTimeout(() => void this.factory?.ask(goal.id, { text: "Should the export include cancelled orders? The list shows them greyed out and the task does not say. By default I would leave them out." }).catch(() => {}), 2500));
     }
+    // An interactive task: after its first turn the simulated session stays and answers what you send.
+    if (goal.interactive && !fixing && !rebaseOnly && goal.feedback?.running !== true && goal.openspec?.running !== true) {
+      steps.pop();
+      steps[steps.findLastIndex((step) => step[0] === "assistant.message")] = ["assistant.message", goal.followUp
+        ? "I'm back on the branch with what was done before. What would you like next?"
+        : "I've read the code around the change and made a first version in `src/example.ts`; the tests pass.\n\nBefore I go on: should the export include *archived* orders too?"];
+      return this.talk(goal, timers, steps);
+    }
     const hold = /\bask\b/i.test(goal.title) && !goal.followUp && !fixing ? 25_000 : 0;
     steps.forEach(([type, text, data], i) => {
       timers.push(setTimeout(() => void this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {}), (i + 1) * 1200 + (i >= 3 ? hold : 0)));
@@ -150,6 +158,65 @@ export class SimulatedLauncher implements Launcher {
         ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", ...(fixing ? { answers: fixing.map((f) => (f.class === "style_churn" ? { id: f.id, kind: "disagree", reason: "the linter orders the imports this way" } : { id: f.id, kind: "fixed", reason: "" })) } : {}), prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
         .catch(() => {});
     }, (steps.length + 1) * 1200 + hold));
+  }
+
+  /** A simulated interactive session: a first turn, then one short turn for each message, until the person finishes. */
+  private talk(goal: Goal, timers: NodeJS.Timeout[], first: Array<[string, string, Record<string, unknown>?]>): void {
+    const say = (type: string, text: string, data?: Record<string, unknown>) =>
+      this.factory?.record(goal.id, [{ at: new Date().toISOString(), type, text, ...(data ? { data } : {}) }]).catch(() => {});
+    const later = (ms: number, what: () => void) => { timers.push(setTimeout(what, ms)); };
+    let turns = 0;
+    const end = (why: string) => {
+      void (async () => {
+        await say("runner.chat", why);
+        if (turns > 0) await say("runner.push", `Pushed ${goal.branch} (simulated)`);
+        this.active.delete(goal.id);
+        await this.factory?.finish(goal.id, { outcome: "pushed", summary: `Simulated interactive session: ${turns} message${turns === 1 ? "" : "s"} answered, no pull request exists.`, prUrl: goal.prUrl ?? "https://dev.azure.com/example/_git/example/pullrequest/0" }).catch(() => {});
+      })();
+    };
+    // One turn: its steps one by one, stopping when the person asks for that.
+    const turn = (steps: Array<[string, string, Record<string, unknown>?]>, i = 0) => {
+      void (async () => {
+        const told = await this.factory?.chatTake(goal.id, undefined, false).catch(() => undefined);
+        if (told?.stop) {
+          await say("runner.chat", "The turn was stopped; the session waits for the next message");
+          return later(300, wait);
+        }
+        const step = steps[i];
+        if (!step) return later(300, wait);
+        await say(step[0], step[1], step[2]);
+        later(1200, () => turn(steps, i + 1));
+      })();
+    };
+    const idleMs = 10 * 60_000;
+    let waitingSince = 0;
+    const wait = () => {
+      void (async () => {
+        if (!waitingSince) waitingSince = Date.now();
+        const told = await this.factory?.chatTake(goal.id, undefined, true).catch(() => undefined);
+        if (told?.finish) return end("You finished the chat; the session delivers what it has");
+        if (told?.message) {
+          waitingSince = 0;
+          turns += 1;
+          const asked = told.message.replace(/\s+/g, " ").slice(0, 160);
+          const call = { toolCallId: `sim-${goal.id}-${turns}` };
+          return turn([
+            ["assistant.usage", "", { inputTokens: 12_000, outputTokens: 900, cost: 1 }],
+            ["assistant.message", `Looking at that now: "${asked}"`],
+            ["tool.execution_start", `view {"path":"src/example.ts"}`],
+            ["tool.execution_start", `edit {"path":"src/example.ts"}`],
+            ["permission.allow", "write src/example.ts"],
+            ["tool.execution_start", `bash {"command":"npm test"}`, { ...call, toolName: "bash", shell: true }],
+            ["tool.output", "ℹ tests 4\nℹ pass 4\nℹ fail 0\n", call],
+            ["tool.execution_complete", "", { ...call, success: true, exitCode: 0 }],
+            ["assistant.message", `Done, and committed. I changed \`src/example.ts\` for it and added a test; all ${3 + turns} tests pass (simulated).\n\nAnything else?`],
+          ]);
+        }
+        if (Date.now() - waitingSince > idleMs) return end("No message for 10 minutes; the session delivers what it has and ends. Reply to go on in a new session");
+        later(700, wait);
+      })();
+    };
+    turn(first);
   }
 
   async stop(goal: Goal): Promise<void> {

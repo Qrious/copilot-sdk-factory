@@ -50,6 +50,7 @@ export interface NewTask {
   startBranch?: string;
   sameBranch?: boolean;
   autoFix?: boolean;
+  interactive?: boolean;
 }
 
 export const createTask = async (task: NewTask) =>
@@ -85,6 +86,8 @@ export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/ap
 /** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
 export const reviewPullRequest = async (body: { repoId: string; pullRequest: string; model?: string }) => (await post<{ goal: Goal }>("/api/reviews", body)).goal;
 export const publishReview = async (id: string, body: { findings: string[] } | { nothing: true }) => (await post<{ goal: Goal }>(`/api/goals/${id}/review/publish`, body)).goal;
+/** Stops the turn an interactive session is in, or finishes the chat: the session then delivers its work and ends. */
+export const chatControl = async (id: string, action: "stop" | "finish") => (await post<{ goal: Goal }>(`/api/goals/${id}/chat`, { action })).goal;
 export const setAutoFix = async (id: string, on: boolean) => (await post<{ goal: Goal }>(`/api/goals/${id}/auto-fix`, { on })).goal;
 export const requestReview = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/review`, {})).goal;
 export const sendFeedback = async (id: string, dismiss = false) => (await post<{ goal: Goal }>(`/api/goals/${id}/feedback`, dismiss ? { dismiss: true } : {})).goal;
@@ -99,7 +102,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; autoFix?: boolean }) =>
+export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; autoFix?: boolean; interactive?: boolean }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.

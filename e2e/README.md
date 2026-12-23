@@ -47,6 +47,8 @@ most of it building the images (the runner carries the .NET SDK).
 
 19. Somebody else's pull request: a branch and a pull request made by hand are reviewed by a review session on request. Nothing is posted by the review itself; one of the two findings is then published by choice and the comment holds that one only. The review is held, the branch is left as it was, and a reply to the goal is refused.
 
+20. An interactive session: a task started as interactive stays open after its first turn, two messages sent from the board are answered by the same pod (one session, one commit each), nothing is delivered meanwhile, and Finish makes it push and open the pull request.
+
 The run can share the machine with another checkout's run: `E2E_CLUSTER`, `E2E_API_PORT`, `E2E_ADO_PORT`, `E2E_KUBE_PORT` and `IMAGE_TAG` keep the two apart.
 
 A probe also checks that an authority for package signatures (`cf-nuget-signing-ca`) is in the bundle NuGet reads, with the SDKs' public roots and without the TLS authority.

@@ -1635,3 +1635,135 @@ test("publishing is for a review of somebody's pull request only, and a comment 
   await assert.rejects(factory.publishReview(goal.id, { findings: ["r1-1"] }), /The comment was not posted on the pull request: The broker answered 502/);
   assert.equal((await store.getGoal(goal.id))!.review?.publication?.state, "waiting");
 });
+
+const withChat = (extra = "") => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5, timeoutMinutes: 45, maxFollowUps: 1 }
+chat: { idleMinutes: 10, maxMinutes: 120 }
+${extra}`);
+
+test("interactive: the session's token and pod last as long as a chat may, and the assignment says it is one", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const needs: unknown[] = [];
+  (launcher as Launcher).launch = async (goal, token, need) => { needs.push(need); launcher.launched.push({ goal, token }); launcher.states.set(goal.id, "active"); };
+  const factory = new Factory(withChat(), store, launcher, "key");
+  const plain = await factory.createAdhocGoal(task);
+  const goal = await factory.createAdhocGoal({ ...task, title: "Add CSV export, live", interactive: true });
+  assert.equal(goal.interactive, true);
+  assert.equal(plain.interactive, undefined);
+  await factory.tick();
+  const exp = (id: string) => verifySessionToken(launcher.launched.find((l) => l.goal.id === id)!.token, "key")!.exp - Math.floor(Date.now() / 1000);
+  assert.ok(exp(plain.id) <= 45 * 60 + 600);
+  assert.ok(exp(goal.id) > (45 + 120) * 60, "a turn's time on top of the chat's");
+  assert.equal((needs[launcher.launched.findIndex((l) => l.goal.id === goal.id)] as { minutes?: number }).minutes, 165);
+  assert.equal((needs[launcher.launched.findIndex((l) => l.goal.id === plain.id)] as { minutes?: number }).minutes, undefined);
+  assert.equal((await factory.goalForSession(goal.id)).interactive, true);
+  assert.equal((await factory.goalForSession(plain.id)).interactive, undefined);
+  // The board knows from the start that somebody can talk to this session.
+  assert.deepEqual((await store.getGoal(goal.id))?.chat?.inbox, []);
+  assert.equal((await store.getGoal(plain.id))?.chat, undefined);
+});
+
+test("interactive: a message to the open session waits for it, is handed over once between two turns, and is no follow-up", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withChat(), store, launcher, "key");
+  const goal = await factory.createAdhocGoal({ ...task, interactive: true });
+  await factory.tick();
+  // In its first turn: nothing to stop, and a message is kept for after it.
+  assert.deepEqual(await factory.chatTake(goal.id, 1, false), {});
+  await factory.reply(goal.id, { text: "Leave archived orders out." });
+  await factory.reply(goal.id, { text: "And add the delivery date." });
+  assert.deepEqual(await factory.chatTake(goal.id, 1, false), {}, "a message does not interrupt a turn");
+  assert.equal(launcher.launched.length, 1, "no new session for it");
+  assert.deepEqual(await factory.chatTake(goal.id, 1, true), { message: "Leave archived orders out.\n\nAnd add the delivery date." });
+  assert.deepEqual((await store.getGoal(goal.id))?.chat?.inbox, []);
+  assert.equal((await store.getGoal(goal.id))?.chat?.waiting, false);
+  // Nothing more: the session waits, and the board is told until when.
+  assert.deepEqual(await factory.chatTake(goal.id, 1, true), {});
+  const waiting = (await store.getGoal(goal.id))!.chat!;
+  assert.equal(waiting.waiting, true);
+  assert.ok(Math.abs(Date.parse(waiting.until!) - Date.now() - 10 * 60_000) < 5000);
+  const messages = (await store.listEvents(goal.id)).filter((e) => e.type === "person.message");
+  assert.deepEqual(messages.map((e) => e.data), [{ chat: true }, { chat: true }]);
+  // Only the goal's current session is told anything.
+  await assert.rejects(factory.chatTake(goal.id, 2, true), /not the goal's current session/);
+});
+
+test("interactive: stopping a turn reaches the session once, and only while a turn runs", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat(), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal({ ...task, interactive: true });
+  await factory.tick();
+  await assert.rejects(factory.chatControl(goal.id, { action: "pause" }), /Say what to do/);
+  await factory.chatControl(goal.id, { action: "stop" });
+  await factory.chatControl(goal.id, { action: "stop" });
+  assert.deepEqual(await factory.chatTake(goal.id, 1, false), { stop: true });
+  assert.deepEqual(await factory.chatTake(goal.id, 1, false), {}, "told once");
+  assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "person.chat").length, 1);
+  await factory.chatTake(goal.id, 1, true);
+  await assert.rejects(factory.chatControl(goal.id, { action: "stop" }), /not in a turn; it waits for your message/);
+});
+
+test("interactive: finishing ends the chat after what was sent before it, and the goal goes on as any other", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withChat(), store, launcher, "key");
+  const goal = await factory.createAdhocGoal({ ...task, interactive: true });
+  await factory.tick();
+  await factory.reply(goal.id, { text: "One last thing: rename the button." });
+  await factory.chatControl(goal.id, { action: "finish" });
+  await assert.rejects(factory.reply(goal.id, { text: "And another." }), /You finished this chat/);
+  assert.deepEqual(await factory.chatTake(goal.id, 1, true), { message: "One last thing: rename the button." });
+  assert.deepEqual(await factory.chatTake(goal.id, 1, true), { finish: true });
+  const done = await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/3", prId: 3 }, 1);
+  assert.equal(done.status, "pr_open");
+  assert.equal(done.chat, undefined);
+  await assert.rejects(factory.chatControl(goal.id, { action: "finish" }), /No interactive session is open/);
+  await assert.rejects(factory.chatTake(goal.id, 1, true), /Goal is pr_open, not running/);
+  // A reply now opens the conversation again in a new session, past the count of follow-ups.
+  await factory.reply(goal.id, { text: "Go on with the tests." });
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/3", prId: 3 }, 2);
+  assert.equal((await factory.reply(goal.id, { text: "And once more." })).status, "queued");
+});
+
+test("interactive: a message the session never took is not passed over silently", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat(), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal({ ...task, interactive: true });
+  await factory.tick();
+  await factory.reply(goal.id, { text: "Too late for this session." });
+  await factory.finish(goal.id, { outcome: "no_changes", summary: "Idle" }, 1);
+  const unread = (await store.listEvents(goal.id)).find((e) => e.type === "chat.unread");
+  assert.match(unread?.text ?? "", /ended before it took your last message\. Send it again/);
+});
+
+test("interactive: a session that is not one gets no messages, and its goal's replies work as before", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat(), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await assert.rejects(factory.chatTake(goal.id, 1, true), /not an interactive one/);
+  await assert.rejects(factory.chatControl(goal.id, { action: "finish" }), /No interactive session is open/);
+  await assert.rejects(factory.reply(goal.id, { text: "Hello?" }), /The session is still going/);
+});
+
+test("interactive: the session that answers a review runs alone", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withChat("review: { enabled: true }"), store, launcher, "key");
+  const goal = await factory.createAdhocGoal({ ...task, interactive: true });
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/4", prId: 4 }, 1);
+  await factory.tick();
+  // The review session: read only, and nobody talks to it.
+  assert.equal(verifySessionToken(launcher.launched.at(-1)!.token, "key")?.review, true);
+  assert.equal((await factory.goalForSession(goal.id)).interactive, undefined);
+  assert.equal((await store.getGoal(goal.id))?.chat, undefined);
+  await assert.rejects(factory.chatTake(goal.id, 2, true), /not an interactive one/);
+});

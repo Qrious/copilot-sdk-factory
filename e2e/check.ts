@@ -500,4 +500,34 @@ await call(ADO, `/_e2e/prs/${byHand.pullRequestId}/complete`, {});
 await waitForStatus(rv.id, "merged", 60);
 console.log(`reviewed pull request ${byHand.pullRequestId}, opened by hand: 1 of ${rvDone.review?.findings.length} findings published by choice, nothing pushed`);
 
+step("An interactive session stays open: messages reach the same pod, and it delivers when the person finishes");
+const live = (await call<{ goal: Goal }>(API, "/api/goals", { title: "E2E: a conversation", description: "End-to-end test task: worked on in a conversation.", repoId: "orders-api", tier: "routine", interactive: true })).goal;
+const liveWaiting = () => waitFor("the open session to wait for a message", async () => {
+  const current = (await goal(live.id)).goal;
+  return current.status === "running" && current.chat?.waiting && current.chat.inbox.length === 0 ? current : undefined;
+});
+assert.ok((await liveWaiting()).chat?.until, "the board is told until when it waits");
+const said = async (text: string) => (await goal(live.id)).events.some((e) => e.type === "assistant.message" && e.text.includes(text));
+await call(API, `/api/goals/${live.id}/reply`, { text: "Add the page size." });
+await waitFor("the answer to the first message", async () => ((await said("Did what message 1 asked: Add the page size.")) ? true : undefined));
+await liveWaiting();
+await call(API, `/api/goals/${live.id}/reply`, { text: "Now the sort order." });
+await waitFor("the answer to the second message", async () => ((await said("Did what message 2 asked: Now the sort order.")) ? true : undefined));
+assert.equal((await goal(live.id)).goal.sessions, 1, "both were answered by the session that was open, not by new ones");
+assert.equal((await goal(live.id)).goal.prUrl, undefined, "nothing is delivered while the conversation goes on");
+await call(API, `/api/goals/${live.id}/chat`, { action: "finish" });
+const liveDone = await waitForStatus(live.id, "pr_open");
+assert.equal(liveDone.chat, undefined);
+assert.equal(liveDone.sessions, 1);
+assert.match(liveDone.summary ?? "", /a conversation of 2 messages/);
+const liveTree = await call<{ sinceMain: string[] }>(ADO, `/_e2e/tree/Source/orders-api/${liveDone.branch}`);
+assert.deepEqual(liveTree.sinceMain, ["Message 2", "Message 1", "Start the conversation"], "the newest first: one commit for the first turn and one for each message");
+const liveEvents = (await goal(live.id)).events;
+assert.equal(liveEvents.filter((e) => e.type === "person.message" && e.data?.chat === true).length, 2);
+assert.ok(liveEvents.some((e) => e.type === "runner.chat" && /You finished the chat/.test(e.text)));
+await assert.rejects(call(API, `/api/goals/${live.id}/chat`, { action: "stop" }), /No interactive session is open/);
+await call(ADO, `/_e2e/prs/${liveDone.prId}/complete`, {});
+await waitForStatus(live.id, "merged", 60);
+console.log(`a conversation of 2 messages in one session -> ${liveDone.prUrl}`);
+
 console.log("\nAll end-to-end checks passed.");

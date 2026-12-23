@@ -126,6 +126,8 @@ export function publicServer(options: PublicServerOptions): Server {
     if (publishMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.publishReview(publishMatch[1]!, await readJson(req)) });
     const reviewMatch = /^\/api\/goals\/([a-z0-9]+)\/review$/.exec(path);
     if (reviewMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.requestReview(reviewMatch[1]!) });
+    const chatMatch = /^\/api\/goals\/([a-z0-9]+)\/chat$/.exec(path);
+    if (chatMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.chatControl(chatMatch[1]!, await readJson(req)) });
     const autoFixMatch = /^\/api\/goals\/([a-z0-9]+)\/auto-fix$/.exec(path);
     if (autoFixMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.setAutoFix(autoFixMatch[1]!, await readJson(req)) });
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
@@ -210,7 +212,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
     if (forRepo && req.method === "GET") return sendJson(res, 200, catalog ? await catalog.forRepo(forRepo[1]!) : { skills: [], mcpServers: [] });
     const saved = /^\/internal\/instructions\/([a-z0-9-]+)$/.exec(url.pathname);
     if (saved && req.method === "GET") return sendJson(res, 200, { instructions: await store.listInstructions(saved[1]!) });
-    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result|\/review|\/plan|\/question)?$/.exec(url.pathname);
+    const match = /^\/internal\/goals\/([a-z0-9]+)(\/events|\/result|\/review|\/plan|\/question|\/chat)?$/.exec(url.pathname);
     if (!match) throw new HttpError(404, "Not found");
     const goalId = match[1]!;
     if (!match[2] && req.method === "GET") return sendJson(res, 200, await factory.goalForSession(goalId));
@@ -232,6 +234,11 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
       const body = (await readJson(req)) as { session?: unknown } | undefined;
       await factory.ask(goalId, body, Number(body?.session));
       return sendJson(res, 200, { ok: true });
+    }
+    // An interactive session asks for the person's next message, or whether to stop the turn it is in.
+    if (match[2] === "/chat" && req.method === "POST") {
+      const body = (await readJson(req)) as { session?: unknown; waiting?: unknown } | undefined;
+      return sendJson(res, 200, await factory.chatTake(goalId, Number(body?.session), body?.waiting === true));
     }
     if (match[2] === "/question" && req.method === "GET") return sendJson(res, 200, await factory.answerFor(goalId, Number(url.searchParams.get("session"))));
     if (match[2] === "/plan" && req.method === "POST") {
