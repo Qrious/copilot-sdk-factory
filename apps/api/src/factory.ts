@@ -202,15 +202,16 @@ export class Factory {
   /**
    * Where a task starts, as a person asked: nothing, a start branch, or a
    * start branch to continue on. Continuing makes that branch the goal's own,
-   * so no other goal that is still going may have it.
+   * so no other goal that is still going may have it. A goal taken off the
+   * board is finished and gets no session any more, so it holds no branch.
    */
   private async startFor(body: Record<string, unknown>, repo: RepoConfig): Promise<StartChoice & { branch?: string }> {
     const read = readStart(body, repo);
     if ("problem" in read) throw new HttpError(400, read.problem);
     const { choice } = read;
     if (!choice.sameBranch) return choice;
-    const other = (await this.store.listGoals()).find((goal) => goal.repoId === repo.id && goal.branch === choice.startBranch && !["merged", "abandoned"].includes(goal.status));
-    if (other) throw new HttpError(409, `The task "${other.title}" already works on the branch ${choice.startBranch}. Reply to that task to go on with it, or remove it first`);
+    const other = (await this.store.listGoals()).find((goal) => goal.repoId === repo.id && goal.branch === choice.startBranch && !goal.removedAt && !["merged", "abandoned"].includes(goal.status));
+    if (other) throw new HttpError(409, `The task "${other.title}" already works on the branch ${choice.startBranch}. Reply to that task to go on with it, or take it off the board first (stop it if a session is running, then Remove)`);
     return { ...choice, branch: choice.startBranch };
   }
 

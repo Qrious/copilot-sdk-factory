@@ -1271,6 +1271,13 @@ test("start branch: a task can start from a branch a person picks, on its own br
   assert.equal((await factory.goalForSession(same.id)).sameBranch, true);
   await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "feature/orders", sameBranch: true }), /already works on the branch feature\/orders/);
   await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "main", sameBranch: true }), /never pushes to main/);
+  // Taken off the board, the first task holds the branch no longer: a new one, a conversation too, may continue on it.
+  await assert.rejects(factory.remove(same.id), /only a finished goal can be removed/);
+  await factory.stop(same.id);
+  await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "feature/orders", sameBranch: true, interactive: true }), /already works on the branch/, "stopped, and still on the board");
+  await factory.remove(same.id);
+  const next = await factory.createAdhocGoal({ ...task, startBranch: "feature/orders", sameBranch: true, interactive: true });
+  assert.deepEqual([next.branch, next.sameBranch, next.interactive], ["feature/orders", true, true]);
   await assert.rejects(factory.createAdhocGoal({ ...task, startBranch: "not a branch" }), /is not a branch name/);
   // Another goal's own branch is not taken by naming it.
   assert.notEqual((await factory.createAdhocGoal({ ...task, startBranch: own.branch })).branch, own.branch);
