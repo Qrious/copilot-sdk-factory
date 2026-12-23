@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, alongsideName, findRepo, offeredModels, parseConfig, planOn, reviewOn } from "../../../packages/shared/src/config.ts";
+import { ConfigError, alongsideName, dockerFor, findRepo, offeredModels, parseConfig, planOn, reviewOn } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -32,6 +32,23 @@ test("config: the model picker offers the default, auto and the listed models", 
   assert.throws(() => parseConfig(yaml + "sessions: { models: gpt-5 }\n"), /sessions.models must be a list/);
   assert.throws(() => parseConfig(yaml + "sessions: { models: ['two words'] }\n"), /sessions.models must be a list/);
   assert.throws(() => parseConfig(yaml + "sessions: { model: 'two words' }\n"), /sessions.model must be a model id/);
+});
+
+test("config: a Docker engine in build sessions is off, on for the factory, or a repository's own choice", () => {
+  const repoWith = (extra: string, sessions = "") => {
+    const config = parseConfig(`azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos:\n    - { id: orders-api, project: Source A, repository: orders-api${extra} }\n${sessions}`);
+    return dockerFor(config, config.azureDevOps.repos[0]);
+  };
+  assert.equal(parseConfig(yaml).sessions.docker, false);
+  assert.equal(repoWith(""), false);
+  assert.equal(repoWith("", "sessions: { docker: true }\n"), true, "every repository");
+  assert.equal(repoWith(", docker: false", "sessions: { docker: true }\n"), false, "but not this one");
+  assert.equal(repoWith(", docker: true"), true, "this one alone");
+  assert.equal(repoWith(", run: { command: dotnet run, docker: true }"), true, "a product that starts containers has it as before");
+  assert.equal(repoWith(", run: { command: dotnet run }"), false);
+  assert.throws(() => repoWith(", docker: false, run: { command: dotnet run, docker: true }"), /repos\[0\]\.docker is false, but .*run\.docker is true/);
+  assert.throws(() => repoWith(", docker: maybe"), /repos\[0\]\.docker/);
+  assert.throws(() => parseConfig(yaml + "sessions: { docker: 1 }\n"), /sessions\.docker/);
 });
 
 test("config: sessions.branchName has a default and must be a usable pattern", () => {

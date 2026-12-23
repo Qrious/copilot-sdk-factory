@@ -30,6 +30,8 @@ export interface RepoConfig {
   run?: RunConfig;
   /** Session resources for this repository, when the defaults are not enough (Aspire runs containers). */
   session: { memory?: string; cpu?: string };
+  /** A Docker engine in this repository's build sessions, whatever `sessions.docker` says; absent: `sessions.docker`, or `run.docker`. */
+  docker?: boolean;
   /** Whether this repository's changes are reviewed by a separate session; absent: review.enabled. */
   review?: boolean;
   /** Whether a readiness check runs before this repository's tasks are built; absent: plan.enabled. */
@@ -142,6 +144,11 @@ export interface FactoryConfig {
     maxOpenPullRequests: number;
     /** Stop trigger: the factory pauses itself after this many failed sessions in a row. */
     pauseAfterFailures: number;
+    /**
+     * A Docker engine in every build session, for tests that start containers
+     * themselves (Testcontainers). Needs Sysbox. A repository can say otherwise.
+     */
+    docker: boolean;
     /**
      * Replies a goal may have (each starts a follow-up session). Replies are a
      * stopgap: a correction that keeps coming back belongs in an instruction.
@@ -469,6 +476,7 @@ export function parseConfig(text: string): FactoryConfig {
       maxConcurrent,
       maxOpenPullRequests,
       pauseAfterFailures,
+      docker: sessions.docker === undefined ? false : flag(sessions.docker, "sessions.docker"),
       maxFollowUps,
       timeoutMinutes,
       branchName: branchPattern,
@@ -618,7 +626,9 @@ function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<R
   for (const [name, value] of [["memory", memory], ["cpu", cpu]] as const) {
     if (value !== undefined && !QUANTITY.test(value)) throw new ConfigError(`${where}.session.${name} must be a Kubernetes quantity, like 8Gi or 4`);
   }
-  return { path, alongside, ...(run ? { run } : {}), session: { ...(memory ? { memory } : {}), ...(cpu ? { cpu } : {}) } };
+  const docker = repo.docker === undefined || repo.docker === null ? undefined : flag(repo.docker, `${where}.docker`);
+  if (docker === false && run?.docker) throw new ConfigError(`${where}.docker is false, but ${where}.run.docker is true: the product's containers need the engine. Take one of the two out`);
+  return { path, alongside, ...(run ? { run } : {}), session: { ...(memory ? { memory } : {}), ...(cpu ? { cpu } : {}) }, ...(docker === undefined ? {} : { docker }) };
 }
 
 /** A base branch the same as the default branch is no base branch. */
@@ -637,6 +647,14 @@ function orgName(organization: string): string {
 
 export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/factory.yaml"): FactoryConfig {
   return parseConfig(readFileSync(path, "utf8"));
+}
+
+/**
+ * Whether a repository's build sessions get a Docker engine: its own setting,
+ * otherwise the factory's, and always where its product starts containers.
+ */
+export function dockerFor(config: FactoryConfig, repo: Pick<RepoConfig, "docker" | "run"> | undefined): boolean {
+  return repo?.docker ?? (repo?.run?.docker === true || config.sessions.docker);
 }
 
 /** Whether a repository's changes are reviewed by a separate session: its own setting, otherwise review.enabled. */

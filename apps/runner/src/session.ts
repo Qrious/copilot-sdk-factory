@@ -198,6 +198,15 @@ export function prompt(assignment: Assignment): string {
       "Run it to check your change end to end, after the build and tests pass.",
     );
   }
+  if (assignment.docker && !assignment.run?.docker) {
+    lines.push(
+      "",
+      "# Docker",
+      "",
+      "This session has a Docker engine of its own. Tests that start containers themselves (Testcontainers and the like) work as they are; run them as you would anywhere.",
+      "Images come from Docker Hub and Microsoft's registry; another registry is not reachable. Nothing is kept after the session, and `docker push` and `docker login` are refused.",
+    );
+  }
   if (assignment.sonarqube) lines.push(...sonarSection());
   if (assignment.interactive) lines.push(...chatSection());
   lines.push(

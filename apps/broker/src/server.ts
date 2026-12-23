@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -317,6 +317,7 @@ export function brokerServer(options: BrokerOptions): Server {
         branch: goal.branch, gitPath: `/git/${repo.id}`, path: repo.path,
         alongside: goal.review ? [] : repo.alongside.map((a, i) => ({ name: alongsideName(a), gitPath: `/git/${repo.id}/alongside/${i}`, branch: a.branch, path: a.path })),
         ...(repo.run && !goal.review && !goal.plan ? { run: repo.run } : {}),
+        ...(!goal.review && !goal.plan && dockerFor(config, repo) ? { docker: true } : {}),
         commands: repo.commands, model: modelFor(config, goal),
         timeoutMinutes: goal.plan ? Math.min(config.plan.minutes, config.sessions.timeoutMinutes) : config.sessions.timeoutMinutes,
         commitName: config.sessions.commitName, commitEmail: config.sessions.commitEmail,

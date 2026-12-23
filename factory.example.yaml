@@ -63,6 +63,7 @@ azureDevOps:
       #   project: src/Orders.sln         # left out: the solution or project dotnet format finds in the root
       #   whitespaceOnly: false           # true: only whitespace, by folder; needs no project and no restore
       #   editorconfig: { repo: Shared.Style, path: dotnet/.editorconfig }
+      # docker: true                      # a Docker engine in this repository's build sessions, whatever sessions.docker says (false: none)
       # review: false                     # this repository's changes are not reviewed by a separate session, whatever review.enabled says
       # Optional, for a product that runs through an Aspire AppHost in another repository:
       # baseBranch: linux-support         # where sessions start; PRs still go to defaultBranch
@@ -88,6 +89,7 @@ sessions:
   maxConcurrent: 2              # sessions running at once
   maxOpenPullRequests: 5        # backpressure: no new session while this many draft PRs wait for review
   pauseAfterFailures: 3         # stop trigger: pause the factory after this many failed sessions in a row
+  # docker: true                # a Docker engine in every build session, for tests that start containers (Testcontainers); needs Sysbox. A repository can say docker: false
   maxFollowUps: 2               # replies per goal (each starts a follow-up session); 0 turns replies off
   model: auto                   # what a session runs with unless its task picks another; auto lets Copilot choose
   models: [gpt-5, claude-sonnet-4.5]  # more models the board's picker offers; use the ids your Copilot plan has

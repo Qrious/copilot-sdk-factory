@@ -117,10 +117,8 @@ async function run(assignment: Assignment): Promise<SessionResult> {
     const shared = shareEditorconfig(assignment.dotnetFormat, workRoot, workspace);
     if (shared) broker.event("runner.format", "problem" in shared ? `No shared .editorconfig for this session: ${shared.problem}` : `The shared .editorconfig is at ${shared.path} for this session, above the repository: tools follow it, and it cannot be committed`);
   }
-  if (assignment.run) {
-    await setUpApp(assignment.run, workRoot);
-    if (assignment.run.docker) broker.event(...await dockerState());
-  }
+  if (assignment.run) await setUpApp(assignment.run, workRoot);
+  if (assignment.docker || assignment.run?.docker) broker.event(...await dockerState());
   if (assignment.instructionFiles?.length) broker.event("runner.instructions", `Your instructions: ${assignment.instructionFiles.join(", ")}`);
   if (trustFactoryAuthority()) broker.event("runner.trust", "Trusting the factory's own certificate authority (feed proxy) and any extra ones from certificates/");
 

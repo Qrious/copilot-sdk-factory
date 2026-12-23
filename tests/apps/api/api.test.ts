@@ -310,6 +310,30 @@ test("replies: capped per goal, and a reply can save an instruction for the repo
   assert.equal(await store.deleteInstruction(saved.id), false);
 });
 
+test("a Docker engine goes to build sessions only: for every repository with sessions.docker, unless the repository says no", async () => {
+  class Needs extends FakeLauncher {
+    docker: Array<boolean | undefined> = [];
+    override async launch(goal: Goal, token: string, needs?: { docker?: boolean }): Promise<void> {
+      this.docker.push(needs?.docker);
+      return super.launch(goal, token);
+    }
+  }
+  const yamlFor = (repo: string, rest: string) => parseConfig(`azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api${repo} }]\n${rest}`);
+  const started = async (repo: string, rest: string) => {
+    const launcher = new Needs();
+    const factory = new Factory(yamlFor(repo, rest), new MemoryStore(), launcher, "key");
+    await factory.createAdhocGoal(task);
+    await factory.tick();
+    return launcher.docker;
+  };
+  assert.deepEqual(await started("", ""), [false]);
+  assert.deepEqual(await started("", "sessions: { docker: true }\n"), [true]);
+  assert.deepEqual(await started(", docker: false", "sessions: { docker: true }\n"), [false]);
+  assert.deepEqual(await started(", docker: true", ""), [true]);
+  // A plan session only reads: no engine, even with Docker on for everything.
+  assert.deepEqual(await started("", "sessions: { docker: true }\nplan: { enabled: true }\n"), [false]);
+});
+
 test("the session job: a repository's own resources, and Docker starts as root only when asked", async () => {
   const goal = await new Factory(config, new MemoryStore(), new FakeLauncher(), "key").createAdhocGoal(task);
   const settings = {

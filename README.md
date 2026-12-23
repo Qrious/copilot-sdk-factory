@@ -284,10 +284,12 @@ wrong value stops the services at start with a message that names the key.
 | `run.ready` | `Distributed application started` | Text in the output that means the product is up |
 | `run.readyTimeout` | `300` | Seconds to wait for that text |
 | `run.docker` | `false` | Start a Docker engine in the session for the product's containers (needs Sysbox) |
+| `docker` (on a repository) | `sessions.docker` | A Docker engine in this repository's build sessions, or `false` for none, whatever `sessions.docker` says |
 | `session.memory`, `session.cpu` | `4Gi`, `2` | The pod's limits for this repository, as Kubernetes quantities (`8Gi`, `"4"`) |
 | `sessions.maxConcurrent` | `2` | Sessions running at once |
 | `sessions.maxOpenPullRequests` | `5` | No new session starts while this many draft pull requests wait for review |
 | `sessions.pauseAfterFailures` | `3` | The factory pauses itself after this many failed sessions in a row |
+| `sessions.docker` | `false` | A Docker engine in every build session, for tests that start containers themselves, such as Testcontainers (needs Sysbox) |
 | `sessions.maxFollowUps` | `2` | Replies per goal; `0` turns replies off |
 | `sessions.timeoutMinutes` | `45` | How long one session may run |
 | `sessions.branchName` | `factory/<goal-id>-<work-item-id>-<work-slug>` | How a goal's branch is named (see Branch names); the board can set another |
@@ -362,6 +364,7 @@ repository, give the repository these settings in `factory.yaml`:
 - A repository alongside can also come from a clone on this machine, for changes you cannot push anywhere: put the clone in the git-ignored `local-repos/` folder with the changes committed, and write `{ local: orders-aspire, branch: my-fixes, path: Orders.Aspire }` in place of `project` and `repository`. The broker mounts that folder read only and answers the fetch itself; only commits are served. See [local-repos/README.md](local-repos/README.md).
 - `factory-app start` (in the session image) runs `run.command` in the background, waits for the `ready` text, and lists the addresses in its output; `factory-app status`, `logs` and `stop` do the rest. The agent is told about it, the permission rules allow it (and `docker ps`/`logs` and `curl` to localhost), and the runner stops the app when the session ends. Aspire runs with plain HTTP and an anonymous dashboard, since nothing outside the pod can reach it.
 - `docker: true` starts a Docker engine in the session for Aspire's containers (databases, caches). That needs Sysbox: the pod starts as root, which Sysbox maps to an unprivileged user on the host, starts the engine and runs the agent as the unprivileged `node` user. The containers stay inside the pod's network policy and the egress gateway; the allowlist has Docker Hub and Microsoft's registry for the images. Without Sysbox (the end-to-end test on a laptop) the engine does not start, and the session log says so.
+- Tests that start containers themselves (Testcontainers with a SQL Server image, for one) need the same engine and no product to start. `sessions.docker: true` gives every build session one, so you need not know which repositories have such tests; `docker: true` or `false` on a repository says otherwise for that one. It is the same engine, started the same way, as with `run.docker`: the pod starts as root only to start it, and the agent runs as `node`. A user who can use a Docker engine can do in that pod what root can, so what keeps a session in is Sysbox and the fence around the pod, not the user inside it. Review and plan sessions never get an engine. Count on a slower start, images pulled anew in every session (nothing is kept between pods), and more memory: raise `session.memory` where a test's containers need it. Not tried: a Testcontainers run in a session under Sysbox.
 - `session.memory` and `cpu` raise the pod's limits for this repository. Keep them within the `cf-sessions` quota in `deploy/fence.yaml` (12Gi in all by default).
 
 ### Company certificates

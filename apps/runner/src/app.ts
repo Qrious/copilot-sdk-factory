@@ -28,9 +28,9 @@ function run(command: string, args: string[], timeoutMs: number): Promise<string
 export async function dockerState(): Promise<[string, string]> {
   try {
     const version = await run("docker", ["info", "--format", "{{.ServerVersion}}"], 15_000);
-    return ["runner.docker", `Docker ${version} is running in this session, for the containers the product starts`];
+    return ["runner.docker", `Docker ${version} is running in this session, for the containers the product or its tests start`];
   } catch (error) {
-    return ["runner.error", `Docker is not running in this session, so the product's containers cannot start. It needs Sysbox; see /tmp/dockerd.log. (${error instanceof Error ? error.message : error})`];
+    return ["runner.error", `Docker is not running in this session, so containers the product or its tests need cannot start. It needs Sysbox; see /tmp/dockerd.log. (${error instanceof Error ? error.message : error})`];
   }
 }
 

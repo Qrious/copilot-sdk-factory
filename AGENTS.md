@@ -196,6 +196,7 @@ design discussion first, not a pull request.
 | Add a kind of event a pod sends | `POD_EVENTS` in `apps/api/src/server.ts` | `tests/apps/api/api.test.ts` |
 | Change what the broker checks about a push or a pushed branch | `pushCommands` and `pushProblem` in `apps/broker/src/gitProxy.ts`, `apps/broker/src/change.ts`, the result route in `server.ts` | `tests/apps/broker/broker.test.ts`, `tests/apps/broker/change.test.ts`, the `push-other-branch` probe |
 | Add a broker endpoint for sessions | `apps/broker/src/server.ts` | `apps/runner/src/broker.ts`, `tests/apps/broker/broker.test.ts` |
+| Change which sessions get a Docker engine | `dockerFor` in `packages/shared/src/config.ts` (`sessions.docker`, a repository's `docker`, `run.docker`), the launch in `apps/api/src/factory.ts` (never a review or plan session), the assignment in `apps/broker/src/server.ts`, `apps/runner/bin/factory-session` (the engine), the Docker section of `prompt()` in `session.ts` | `tests/packages/shared/shared.test.ts`, `tests/apps/api/api.test.ts`, `tests/apps/runner/session.test.ts`; it cannot be proven in the e2e test, which has no Sysbox |
 | Change the session pod | `sessionJob` in `apps/api/src/launcher.ts` | The "session job is fenced" test, `npm run e2e` |
 | Change a manifest | `deploy/` | `kubectl kustomize deploy`, and `e2e/overlay/` if a patch targets it |
 | Add a tool to the session image | `Dockerfile.runner` | Rebuild, then `npm run e2e` |

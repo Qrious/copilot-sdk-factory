@@ -38,6 +38,13 @@ test("prompt: the repositories alongside and how to run the product", () => {
   assert.doesNotMatch(prompt(base), /Running the product/);
 });
 
+test("a session with a Docker engine and no product to start is told its tests can start containers", () => {
+  const text = prompt({ ...base, docker: true });
+  assert.match(text, /# Docker\n\nThis session has a Docker engine of its own\. Tests that start containers themselves \(Testcontainers and the like\) work as they are/);
+  assert.doesNotMatch(text, /Running the product/);
+  assert.doesNotMatch(prompt(base), /# Docker/);
+});
+
 test("prompt: with review on the author reads the rule; answering a review it gets the findings and how to answer", () => {
   assert.doesNotMatch(prompt(base), /How your change is reviewed/);
   const reviewed = prompt({ ...base, reviewRule: "# The review rule\n\nOnly what the task needs." });

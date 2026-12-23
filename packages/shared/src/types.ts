@@ -180,6 +180,8 @@ export interface Assignment {
   alongside: Array<{ name: string; gitPath: string; branch: string; path: string }>;
   /** How the session starts the product with `factory-app`. */
   run?: { command: string; cwd: string; ready: string; readyTimeout: number; docker: boolean };
+  /** This session has a Docker engine of its own, for the product's containers or for tests that start some. */
+  docker?: boolean;
   commands: RepoCommands;
   model: string;
   timeoutMinutes: number;
