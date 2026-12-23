@@ -241,15 +241,18 @@ button.small { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 .composer textarea.instruction-text { resize: vertical; min-height: 3rem; border: 1px solid var(--line-strong); border-radius: 12px; padding: 0.6rem 0.75rem; background: var(--surface); }
 .composer-actions { display: flex; align-items: center; gap: 0.6rem; min-height: 2rem; }
 .composer-actions .hint { margin: 0 auto 0 0; font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.composer-actions .model-select { border-color: transparent; padding-left: 0; margin-left: -0.1rem; color: var(--muted); font-size: 0.82rem; }
+.composer-actions .model-select { flex: 0 1 auto; min-width: 4.5rem; width: auto; border-color: transparent; padding-left: 0; margin-left: -0.1rem; color: var(--muted); font-size: 0.82rem; }
 .composer-actions .model-select:hover { color: var(--text); }
 button.round { flex: none; width: 2rem; height: 2rem; padding: 0; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; }
 button.round.send { background: var(--accent); color: var(--accent-text); }
 button.round.stop { background: var(--text); color: var(--bg); }
 button.round:disabled { background: var(--raised); color: var(--muted); cursor: default; }
 button.round:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button.quiet { border: 0; background: none; padding: 0.3rem 0.5rem; border-radius: 8px; color: var(--muted); cursor: pointer; font-size: 0.85rem; }
+button.quiet { flex: none; white-space: nowrap; border: 0; background: none; padding: 0.3rem 0.5rem; border-radius: 8px; color: var(--muted); cursor: pointer; font-size: 0.85rem; }
 button.quiet:hover { background: var(--raised); color: var(--text); }
+.open-chat { display: flex; flex-direction: column; gap: 0.45rem; padding: 0 0.3rem; font-size: 0.82rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+button.chip { padding: 0.3rem 0.75rem; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 0.82rem; }
 .live-note { display: flex; align-items: center; gap: 0.45rem; font-size: 0.8rem; color: var(--muted); padding: 0 0.3rem; }
 .live-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .model-select { padding: 0.35rem 0.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: transparent; max-width: 14rem; }

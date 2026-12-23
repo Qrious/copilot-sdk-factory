@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -65,6 +65,8 @@ export function sameItem(a: Goal, b: Goal): boolean {
 
 /** Goals a person can reply to: the session has ended and the work is not closed. */
 const REPLYABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped", "waiting"];
+/** The states in which a person can open a conversation on a goal that ran by itself. */
+const OPENABLE: readonly Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
 /** How much of the conversation a follow-up session is given. */
 const HISTORY_TURNS = 20;
 const HISTORY_CHARS = 4000;
@@ -705,6 +707,33 @@ export class Factory {
    */
   private chatting(goal: Goal): boolean {
     return goal.interactive === true && !goal.reviewOnly && !isReview(goal) && !isPlan(goal) && !isFix(goal) && goal.feedback?.running !== true && goal.openspec?.running !== true;
+  }
+
+  /**
+   * A person opens a conversation on a goal that ran by itself: from here on
+   * it is an interactive goal, and a session starts on its branch that waits
+   * for their messages. Why they stepped in is kept with the goal's events.
+   */
+  async openChat(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const reason = chatReason(body.reason);
+    if (!reason) throw new HttpError(400, `Say why you are stepping in: one of ${CHAT_REASONS.map((r) => r.id).join(", ")}`);
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (text.length > 20_000) throw new HttpError(400, "Keep the first message under 20,000 characters");
+    const model = this.model(body.model);
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.reviewOnly) throw new HttpError(409, "This goal only reviews a pull request the factory did not open, so no session changes its branch");
+    if (goal.status === "running" || goal.status === "queued") throw new HttpError(409, "A session is still going for this goal. Open the chat once it has finished, or stop it first");
+    if (!OPENABLE.includes(goal.status)) throw new HttpError(409, goal.status === "waiting" ? "This goal waits for your answer; give that first" : `The goal is ${goal.status}; start a new task instead`);
+    const at = new Date().toISOString();
+    const updated = (await this.update(goalId, { interactive: true, status: "queued", stage: "build", followUp: text.length >= 2 ? text : CHAT_OPENING, ...(model ? { model } : {}) })) ?? goal;
+    await this.record(goalId, [
+      { at, type: "chat.opened", text: `Why: ${chatReasonLabel(reason)}`, data: { reason } },
+      ...(text.length >= 2 ? [{ at, type: "person.message", text, data: { chat: true } }] : []),
+    ]);
+    void this.tick();
+    return updated;
   }
 
   /** A person stops the turn an interactive session is in, or finishes the chat: the session then delivers and ends. */

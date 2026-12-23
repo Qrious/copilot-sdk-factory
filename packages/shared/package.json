@@ -2,6 +2,7 @@
   "name": "@cf/shared",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./types": "./src/types.ts", "./metrics": "./src/metrics.ts", "./usage": "./src/usage.ts", "./branchName": "./src/branchName.ts", "./review": "./src/review.ts", "./learning": "./src/learning.ts", "./sonarqube": "./src/sonarqube.ts" },
+  "exports": { ".": "./src/index.ts", "./types": "./src/types.ts", "./metrics": "./src/metrics.ts", "./usage": "./src/usage.ts", "./branchName": "./src/branchName.ts", "./review": "./src/review.ts", "./learning": "./src/learning.ts", "./sonarqube": "./src/sonarqube.ts",
+    "./chat": "./src/chat.ts" },
   "dependencies": { "yaml": "^2.8.0" }
 }

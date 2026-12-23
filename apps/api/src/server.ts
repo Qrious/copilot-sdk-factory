@@ -126,6 +126,8 @@ export function publicServer(options: PublicServerOptions): Server {
     if (publishMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.publishReview(publishMatch[1]!, await readJson(req)) });
     const reviewMatch = /^\/api\/goals\/([a-z0-9]+)\/review$/.exec(path);
     if (reviewMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.requestReview(reviewMatch[1]!) });
+    const openChatMatch = /^\/api\/goals\/([a-z0-9]+)\/chat\/open$/.exec(path);
+    if (openChatMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.openChat(openChatMatch[1]!, await readJson(req)) });
     const chatMatch = /^\/api\/goals\/([a-z0-9]+)\/chat$/.exec(path);
     if (chatMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.chatControl(chatMatch[1]!, await readJson(req)) });
     const autoFixMatch = /^\/api\/goals\/([a-z0-9]+)\/auto-fix$/.exec(path);

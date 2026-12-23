@@ -88,6 +88,8 @@ export const reviewPullRequest = async (body: { repoId: string; pullRequest: str
 export const publishReview = async (id: string, body: { findings: string[] } | { nothing: true }) => (await post<{ goal: Goal }>(`/api/goals/${id}/review/publish`, body)).goal;
 /** Stops the turn an interactive session is in, or finishes the chat: the session then delivers its work and ends. */
 export const chatControl = async (id: string, action: "stop" | "finish") => (await post<{ goal: Goal }>(`/api/goals/${id}/chat`, { action })).goal;
+/** Opens a conversation on a goal that ran by itself, with why you step in and, if you like, a first message. */
+export const openChat = async (id: string, body: { reason: string; text?: string; model?: string }) => (await post<{ goal: Goal }>(`/api/goals/${id}/chat/open`, body)).goal;
 export const setAutoFix = async (id: string, on: boolean) => (await post<{ goal: Goal }>(`/api/goals/${id}/auto-fix`, { on })).goal;
 export const requestReview = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/review`, {})).goal;
 export const sendFeedback = async (id: string, dismiss = false) => (await post<{ goal: Goal }>(`/api/goals/${id}/feedback`, dismiss ? { dismiss: true } : {})).goal;

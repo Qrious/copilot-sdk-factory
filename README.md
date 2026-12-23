@@ -403,6 +403,18 @@ works like a chat with a coding agent:
   conversation again in a new session on the same branch; for an interactive
   task those replies are not counted against `sessions.maxFollowUps`.
 
+**Taking over a task that ran by itself.** When a session has ended and the
+result is not what you wanted, "Open chat" in the reply box turns the goal
+into an interactive one. It asks one thing with one click, why you are
+stepping in (the build fails, the review is wrong, wrong approach, quicker
+together, just exploring), and starts a session on the goal's branch that
+stays for your messages. A first message is optional: without one the agent
+says where the branch stands and waits. Opening a chat is not counted as a
+follow-up. The reason is kept with the goal's events, for learning from
+later; nothing reads it yet. It cannot be opened while a session is going,
+on a goal that waits for your answer, or on a pull request the factory only
+reviews.
+
 What does not change: the pod is the same fenced pod, with the same token,
 the same permission rules and the same tools, and it has no way to read your
 messages but to ask the broker between two turns. Your messages reach the
@@ -1080,7 +1092,9 @@ Interactive sessions are covered by unit tests, were tried on the board with
 the simulated session (a message answered in the open session, a turn
 stopped, the chat finished), and run in the end-to-end test with the scripted
 agent: two messages reach the same pod, and it delivers when the person
-finishes. Not tried with a real model: stopping a turn there aborts the
+finishes. Opening a chat on a goal that ran by itself is covered by unit
+tests and was tried on the board with the simulated session; it is not in the
+end-to-end test. Not tried with a real model: stopping a turn there aborts the
 Copilot session's turn (`session.abort()`), and how cleanly the runtime goes
 on after that has not been seen. The same goes for a turn that runs into its
 time limit.

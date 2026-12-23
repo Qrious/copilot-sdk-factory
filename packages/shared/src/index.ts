@@ -19,3 +19,4 @@ export * from "./draft.ts";
 export * from "./pullRequest.ts";
 export * from "./review.ts";
 export * from "./reviewRule.ts";
+export * from "./chat.ts";

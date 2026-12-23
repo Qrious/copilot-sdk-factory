@@ -1767,3 +1767,56 @@ test("interactive: the session that answers a review runs alone", async () => {
   assert.equal((await store.getGoal(goal.id))?.chat, undefined);
   await assert.rejects(factory.chatTake(goal.id, 2, true), /not an interactive one/);
 });
+
+test("open chat: a goal that ran by itself becomes a conversation, with why the person stepped in kept", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(withChat(), store, launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await assert.rejects(factory.openChat(goal.id, { reason: "wrong_approach" }), /A session is still going/);
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/5", prId: 5 }, 1);
+  await assert.rejects(factory.openChat(goal.id, { reason: "bored" }), /Say why you are stepping in: one of build_failed, review_wrong/);
+  await assert.rejects(factory.openChat("nope", { reason: "exploring" }), /No such goal/);
+  // The one follow-up this configuration allows is used up; opening a chat is not one.
+  await factory.reply(goal.id, { text: "Also add a header row." });
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/5", prId: 5 }, 2);
+  await assert.rejects(factory.reply(goal.id, { text: "And once more." }), /the limit/);
+  const opened = await factory.openChat(goal.id, { reason: "wrong_approach", text: "Let us do the export on the server instead." });
+  assert.deepEqual([opened.interactive, opened.status, opened.followUp], [true, "queued", "Let us do the export on the server instead."]);
+  await factory.tick();
+  const assignment = await factory.goalForSession(goal.id);
+  assert.equal(assignment.interactive, true);
+  assert.equal(assignment.followUp?.message, "Let us do the export on the server instead.");
+  assert.deepEqual(await factory.chatTake(goal.id, 3, true), {});
+  const events = await store.listEvents(goal.id);
+  const why = events.find((e) => e.type === "chat.opened");
+  assert.deepEqual([why?.text, why?.data], ["Why: Wrong approach", { reason: "wrong_approach" }]);
+  assert.equal(events.filter((e) => e.type === "person.message" && e.data?.chat === true).length, 1);
+});
+
+test("open chat: without a first message the session is asked to say where things stand and wait", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat(), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "failed", summary: "The build fails" }, 1);
+  const opened = await factory.openChat(goal.id, { reason: "build_failed" });
+  assert.match(opened.followUp ?? "", /opened a conversation about this task[\s\S]*change nothing yet, and end your turn/);
+  assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "person.message").length, 0);
+});
+
+test("open chat: not on a pull request that is only reviewed, and not on a goal that is closed or waits for an answer", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withChat(), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/6", prId: 6 }, 1);
+  await store.updateGoal(goal.id, { status: "merged" });
+  await assert.rejects(factory.openChat(goal.id, { reason: "exploring" }), /The goal is merged; start a new task instead/);
+  await store.updateGoal(goal.id, { status: "waiting", waitingFor: "question" });
+  await assert.rejects(factory.openChat(goal.id, { reason: "exploring" }), /waits for your answer; give that first/);
+  await store.updateGoal(goal.id, { status: "pr_open", reviewOnly: true });
+  await assert.rejects(factory.openChat(goal.id, { reason: "exploring" }), /only reviews a pull request/);
+});

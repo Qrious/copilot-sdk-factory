@@ -1,6 +1,7 @@
 import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { acceptPlan, chatControl, type FactoryInfo } from "./api.ts";
+import { acceptPlan, chatControl, openChat, type FactoryInfo } from "./api.ts";
+import { CHAT_REASONS } from "@cf/shared/chat";
 import { liveChat } from "./live.ts";
 import { ModelSelect } from "./Model.tsx";
 import Markdown from "react-markdown";
@@ -23,7 +24,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|chat\.opened|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -67,6 +68,7 @@ export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
 
 const OUTCOME_TITLE: Record<string, string> = {
   "chat.unread": "Not taken by the session",
+  "chat.opened": "You opened a chat",
   "factory.pr_open": "Pull request ready for review",
   "factory.no_changes": "Session ended without changes",
   "factory.failed": "Session failed",
@@ -190,6 +192,7 @@ export interface ChatProps {
 }
 
 const REPLYABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped", "waiting"];
+const OPENABLE: Goal["status"][] = ["pr_open", "no_changes", "failed", "stopped"];
 
 export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps) {
   const items = useMemo(() => chatItems(goal, events), [goal, events]);
@@ -248,6 +251,27 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
     );
   };
 
+  // A goal that ran by itself can be taken over in a conversation, once no session is going for it.
+  const openable = !goal.interactive && !goal.reviewOnly && OPENABLE.includes(goal.status);
+  const [opening, setOpening] = useState(false);
+  useEffect(() => setOpening(false), [goal.id, goal.status]);
+  const open = (reason: string) => {
+    if (sending) return;
+    setSending(true);
+    setProblem(undefined);
+    const text = draft.trim();
+    openChat(goal.id, { reason, ...(text.length >= 2 ? { text } : {}), ...(model !== current ? { model } : {}) }).then(
+      () => {
+        setDraft("");
+        setSending(false);
+        stick.current = true;
+      },
+      (e: Error) => {
+        setProblem(e.message);
+        setSending(false);
+      },
+    );
+  };
   const control = (action: "stop" | "finish") => {
     setProblem(undefined);
     chatControl(goal.id, action).catch((e: Error) => setProblem(e.message));
@@ -338,6 +362,16 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
         )}
         {live?.state === "waiting" && <p className="live-note"><span className="live-dot" />The session is open and waits for your message.{live.until ? ` Without one it delivers its work and ends at ${time(live.until)}.` : ""}</p>}
         {live?.state === "working" && live.queued > 0 && <p className="live-note">{live.queued === 1 ? "Your message is" : `${live.queued} messages are`} taken as soon as this turn ends.</p>}
+        {opening && (
+          <div className="open-chat" role="group" aria-label="Why are you stepping in?">
+            <span className="muted">Why are you stepping in? The session opens on this branch and stays for your messages.</span>
+            <div className="chips">
+              {CHAT_REASONS.map((reason) => (
+                <button type="button" key={reason.id} className="chip" disabled={sending} onClick={() => open(reason.id)}>{reason.label}</button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="composer-box">
         <textarea
           value={draft}
@@ -365,6 +399,8 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
               ? "Answer the agent's question; the session is waiting for it"
               : goal.status === "waiting"
               ? "Your answer goes to the next session on this task"
+              : opening
+              ? "A first message if you like, then pick why you are stepping in"
               : canReply
               ? goal.interactive ? "Reply to open the conversation again, in a new session on the same branch" : "Reply to start a follow-up session on the same branch and pull request"
               : working
@@ -377,8 +413,9 @@ export function Chat({ goal, events, maxFollowUps, models, onReply }: ChatProps)
         <div className="composer-actions">
           {canReply && <ModelSelect models={models} value={model} onChange={setModel} disabled={sending} />}
           <span className="muted hint">
-            {live ? "Enter to send · Shift+Enter for a new line" : canReply ? `${goal.interactive ? "Opens a new session" : `Follow-up ${used + 1} of ${maxFollowUps}`} · Ctrl+Enter to send` : ""}
+            {live ? "Enter to send · Shift+Enter for a new line" : opening ? "Pick a reason above to open the chat" : canReply ? `${goal.interactive ? "Opens a new session" : `Follow-up ${used + 1} of ${maxFollowUps}`} · Ctrl+Enter to send` : ""}
           </span>
+          {openable && <button type="button" className="quiet" aria-expanded={opening} onClick={() => setOpening(!opening)} title="Work on this task in a conversation: a session that stays open for your messages">Open chat</button>}
           {live && live.state !== "finishing" && <button type="button" className="quiet" onClick={() => control("finish")} title="The session delivers its work to the pull request and ends">Finish</button>}
           {live?.state === "working" && draft.trim().length < 2 ? (
             <button type="button" className="round stop" disabled={live.stopping} onClick={() => control("stop")} aria-label="Stop this turn" title="Stop this turn; the session stays open">
