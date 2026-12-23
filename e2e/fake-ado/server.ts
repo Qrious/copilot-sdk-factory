@@ -175,6 +175,10 @@ const ITERATIONS: Record<string, unknown> = {
   tickets: {
     name: "Tickets", path: "\\Tickets\\Iteration", children: [
       { name: "Sprint 9", path: "\\Tickets\\Iteration\\Sprint 9", attributes: { startDate: day(-20), finishDate: day(-7) } },
+      // A team's own sprints, one of which holds today: where a work item made from a draft goes.
+      { name: "Team E2E", path: "\\Tickets\\Iteration\\Team E2E", children: [
+        { name: "Sprint 10", path: "\\Tickets\\Iteration\\Team E2E\\Sprint 10", attributes: { startDate: day(-3), finishDate: day(10) } },
+      ] },
     ],
   },
 };

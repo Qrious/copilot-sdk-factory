@@ -91,7 +91,15 @@ export interface TicketsConfig {
   /** What the factory writes on a goal's work item as the goal moves. Absent: nothing. */
   writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean };
   /** Work items the factory may create from a draft a person approved: where, of which type, and whether assigned to the PAT's owner. Absent: none. */
-  create?: { project: string; type: string; assign: boolean };
+  create?: {
+    project: string; type: string; assign: boolean;
+    /** The area path a created item gets. Absent: Azure DevOps's own default, the project itself. */
+    area?: string;
+    /** The iteration path a created item gets, or "current": the sprint that holds today. Absent: the project's root iteration. */
+    iteration?: string;
+    /** With iteration "current": only sprints under this path count, and it is where the item goes when none holds today. */
+    iterationUnder?: string;
+  };
 }
 
 /** Every ticket assigned to the PAT's owner that is not finished, in any project. */
@@ -349,7 +357,20 @@ export function parseConfig(text: string): FactoryConfig {
     if (!project) throw new ConfigError("azureDevOps.tickets.create needs a project to create work items in: set azureDevOps.tickets.create.project or azureDevOps.tickets.project");
     const type = (optStr(raw.type, "azureDevOps.tickets.create.type") ?? "Product Backlog Item").trim();
     if (type.length === 0 || type.length > 60 || /[\/$?#%]/.test(type)) throw new ConfigError("azureDevOps.tickets.create.type must be a work item type name, such as Product Backlog Item or User Story");
-    create = { project, type, assign: raw.assign === undefined ? true : flag(raw.assign, "azureDevOps.tickets.create.assign") };
+    const path = (key: "area" | "iteration" | "iterationUnder"): string | undefined => {
+      const value = optStr(raw[key], `azureDevOps.tickets.create.${key}`)?.trim().replace(/^\\+|\\+$/g, "");
+      if (value === undefined || value === "") return undefined;
+      if (value.length > 400 || /[\u0000-\u001f]/.test(value)) throw new ConfigError(`azureDevOps.tickets.create.${key} must be a path as Azure DevOps shows it, such as Tickets\\Team A`);
+      return value;
+    };
+    const area = path("area");
+    const iteration = path("iteration");
+    const iterationUnder = path("iterationUnder");
+    if (iterationUnder && iteration?.toLowerCase() !== "current") throw new ConfigError("azureDevOps.tickets.create.iterationUnder goes with iteration: current (it says which team's sprints count). Take it out, or set iteration: current");
+    create = {
+      project, type, assign: raw.assign === undefined ? true : flag(raw.assign, "azureDevOps.tickets.create.assign"),
+      ...(area ? { area } : {}), ...(iteration ? { iteration: iteration.toLowerCase() === "current" ? "current" : iteration } : {}), ...(iterationUnder ? { iterationUnder } : {}),
+    };
   }
   let writeBack: TicketsConfig["writeBack"];
   if (tickets.writeBack !== undefined && tickets.writeBack !== null) {

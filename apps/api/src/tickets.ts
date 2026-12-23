@@ -63,13 +63,13 @@ export class BrokerWorkItems {
     }
   }
 
-  async create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }> {
+  async create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean; area?: string; iteration?: string }> {
     const response = await fetch(`${this.url}/internal/work-items`, {
       method: "POST", headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" }, body: JSON.stringify({ item }), signal: AbortSignal.timeout(60_000),
     });
-    const body = (await response.json().catch(() => ({}))) as { id?: number; url?: string; assigned?: boolean; error?: string };
+    const body = (await response.json().catch(() => ({}))) as { id?: number; url?: string; assigned?: boolean; area?: unknown; iteration?: unknown; error?: string };
     if (!response.ok || !Number.isInteger(body.id) || typeof body.url !== "string") throw new Error(body.error ?? `the broker answered ${response.status}`);
-    return { id: body.id!, url: body.url, assigned: body.assigned === true };
+    return { id: body.id!, url: body.url, assigned: body.assigned === true, ...(typeof body.area === "string" ? { area: body.area.slice(0, 400) } : {}), ...(typeof body.iteration === "string" ? { iteration: body.iteration.slice(0, 400) } : {}) };
   }
 }
 

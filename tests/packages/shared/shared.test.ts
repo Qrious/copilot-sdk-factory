@@ -219,6 +219,11 @@ test("config: tickets.create says where a drafted work item goes, and is off whe
   assert.throws(() => withTickets("{ create: true }"), /azureDevOps\.tickets\.create needs a project/);
   assert.throws(() => withTickets("{ project: Tickets, create: { type: \"a/b\" } }"), /azureDevOps\.tickets\.create\.type must be a work item type name/);
   assert.throws(() => withTickets("{ project: Tickets, create: { assign: maybe } }"), /azureDevOps\.tickets\.create\.assign/);
+  // Where a created item goes: an area, and an iteration by its path or the sprint that holds today.
+  assert.deepEqual(withTickets("{ project: Tickets, create: { area: 'Tickets\\Team A', iteration: 'Tickets\\Sprint 42' } }").create, { project: "Tickets", type: "Product Backlog Item", assign: true, area: "Tickets\\Team A", iteration: "Tickets\\Sprint 42" });
+  assert.deepEqual(withTickets("{ project: Tickets, create: { iteration: Current, iterationUnder: '\\Tickets\\Team A\\' } }").create, { project: "Tickets", type: "Product Backlog Item", assign: true, iteration: "current", iterationUnder: "Tickets\\Team A" });
+  assert.throws(() => withTickets("{ project: Tickets, create: { iteration: 'Tickets\\Sprint 42', iterationUnder: 'Tickets\\Team A' } }"), /iterationUnder goes with iteration: current/);
+  assert.throws(() => withTickets("{ project: Tickets, create: { area: 7 } }"), /azureDevOps\.tickets\.create\.area/);
 });
 
 test("sonarqube: an https server, and a project key per repository", () => {

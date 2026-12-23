@@ -310,7 +310,7 @@ wrong value stops the services at start with a message that names the key.
 | `openspec.tasksPerSession` | `0` | The most tasks one session takes; `0` for all of them |
 | `openspec.maxSessions` | `5` | How often the factory goes on by itself while tasks are open |
 | `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
-| `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`) and `assign` (default `true`): where a draft you approved is created as a work item (see Drafting a ticket from a request) |
+| `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`), `assign` (default `true`), `area`, `iteration` and `iterationUnder`: where a draft you approved is created as a work item (see Drafting a ticket from a request) |
 | `pullRequests.footer` | `Opened by the Copilot factory (goal {goal}, tier {tier}).` | What goes under the description of a pull request the factory opens. Placeholders: `{goal}`, `{tier}`, `{repo}`, `{branch}`, `{model}`, `{workItem}` (`AB#123`, or nothing). May be several lines; `""` for none. A long description is cut before the footer, not the footer |
 | `sonarqube.url` | none | The SonarQube Server whose findings on a pull request sessions may read with `factory-sonar` (see SonarQube). Must be `https` |
 | `repos[].sonarqube` | none | The repository's project key in SonarQube |
@@ -503,6 +503,17 @@ gets there without a person having approved that text. The broker creates the
 item for the API alone, in the project and of the type `factory.yaml` names,
 with the text escaped; a session token cannot ask for it. The access token
 needs the Work Items (read and write) scope.
+
+Without more, the item gets the area and iteration Azure DevOps gives a new
+item: the project itself. Under `tickets.create`, `area` names the area path
+(`Tickets\Team A`), and `iteration` an iteration path or `current`: the
+sprint that holds today, by its dates and in `tickets.timeZone`, as the
+ticket list decides it. Where several teams have a sprint going,
+`iterationUnder` says under which path to look; without it nothing is created
+and the board names the sprints. With no sprint going, the item goes to
+`iterationUnder`, or where Azure DevOps puts it. The board's line about the
+created item says which area and iteration it got. "Current" is by dates, not
+by a team's settings in Azure DevOps.
 
 The acceptance criteria go into the field Scrum's Product Backlog Item has
 (`Microsoft.VSTS.Common.AcceptanceCriteria`). A process whose type lacks that

@@ -15,6 +15,9 @@ azureDevOps:
     #   project: Tickets          # left out: tickets.project
     #   type: Product Backlog Item   # or User Story, Issue: a type your process has
     #   assign: true              # assign it to the token's owner, so that it shows in your list
+    #   area: Tickets\Team A      # the area path it gets; left out: the project itself, as Azure DevOps does
+    #   iteration: current        # the sprint that holds today (by its dates, in tickets.timeZone), or a path such as Tickets\Sprint 42; left out: the project's root iteration
+    #   iterationUnder: Tickets\Team A   # with iteration: current, only sprints under this path count, and the item goes here when no sprint holds today
     # Tickets of yours with this tag become goals by themselves, at each
     # fetch of the list. The repository comes from the tag ("factory:orders-api"),
     # else from `repo` here, else it is the only one. Each work item is taken

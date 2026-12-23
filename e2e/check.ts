@@ -456,6 +456,7 @@ assert.deepEqual([createdGoal.status, createdGoal.draft?.state, createdGoal.titl
 const made = await call<{ state: string; fields: Record<string, unknown> }>(ADO, `/_e2e/workitems/${createdGoal.workItemId}`);
 assert.deepEqual([made.fields["System.Title"], made.fields["System.WorkItemType"], made.fields["System.TeamProject"]], [approved.title, "Product Backlog Item", "Tickets"]);
 assert.equal((made.fields["System.AssignedTo"] as { uniqueName: string }).uniqueName, "e2e.user@example.invalid", "assigned to the token's owner");
+assert.deepEqual([made.fields["System.AreaPath"], made.fields["System.IterationPath"]], ["Tickets\\Team E2E", "Tickets\\Team E2E\\Sprint 10"], "in the configured area, and in the sprint that holds today");
 assert.ok(String(made.fields["System.Description"]).includes("&lt;script&gt;alert(1)&lt;/script&gt;") && !String(made.fields["System.Description"]).includes("<script>"), "the draft's text is escaped");
 assert.match(String(made.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]), /^<ul><li>A download of the list holds the rows the filter shows<\/li><li>Amounts are written with a decimal point<\/li><\/ul>$/);
 await assert.rejects(call(API, `/api/goals/${d.id}/draft/approve`, { item: approved }), /No draft is waiting/, "it is created once");

@@ -187,14 +187,66 @@ export function draftHtml(item: DraftItem): { description: string; acceptance: s
  * only place the factory makes a work item, and it takes the place and the
  * type from factory.yaml, never from the request.
  */
-export async function createWorkItem(organization: string, pat: string, where: { project: string; type: string; assign: boolean }, item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }> {
+export interface IterationNode {
+  name: string;
+  path: string;
+  attributes?: { startDate?: string; finishDate?: string };
+  children?: IterationNode[];
+}
+
+/**
+ * The sprints that hold a day, as the paths work items carry ("Project\\Sprint 1";
+ * the tree itself says "\\Project\\Iteration\\Sprint 1"). With `under`, only those
+ * at or below that path. Azure DevOps stores the first and last day as midnight UTC.
+ */
+export function sprintsOn(root: IterationNode, day: string, under?: string): string[] {
+  const found: string[] = [];
+  const below = under?.toLowerCase();
+  const walk = (node: IterationNode): void => {
+    const parts = node.path.replace(/^\\+/, "").split("\\");
+    if (parts[1]?.toLowerCase() === "iteration") parts.splice(1, 1);
+    const path = parts.join("\\");
+    const start = node.attributes?.startDate?.slice(0, 10);
+    const finish = node.attributes?.finishDate?.slice(0, 10);
+    const inside = below === undefined || path.toLowerCase() === below || path.toLowerCase().startsWith(`${below}\\`);
+    if (start && finish && start <= day && day <= finish && inside) found.push(path);
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(root);
+  return found;
+}
+
+export interface CreateWhere { project: string; type: string; assign: boolean; area?: string; iteration?: string; iterationUnder?: string }
+
+/**
+ * The iteration a new work item goes in. A configured path is used as it is.
+ * "current" is the sprint that holds `day`, decided by dates like the ticket
+ * list does. With none, the item goes to `iterationUnder` when that is set and
+ * otherwise where Azure DevOps puts it; with several, a person has to say which.
+ */
+async function iterationFor(organization: string, pat: string, where: CreateWhere, day: string): Promise<string | undefined> {
+  if (where.iteration !== "current") return where.iteration;
+  const response = await fetch(`${organization}/${encodeURIComponent(where.project)}/_apis/wit/classificationnodes/Iterations?$depth=10&api-version=7.1`, {
+    headers: { authorization: basic(pat), accept: "application/json" }, signal: AbortSignal.timeout(30_000), redirect: "error",
+  });
+  if (response.status === 203 || response.status === 401) throw new Error(REJECTED.replace("Code scope", "Work Items (read and write) scope"));
+  if (!response.ok) throw new Error(`Azure DevOps did not list the iterations of ${where.project} (${response.status}), which iteration: current needs`);
+  const sprints = sprintsOn((await response.json()) as IterationNode, day, where.iterationUnder);
+  if (sprints.length > 1) throw new Error(`${sprints.length} sprints hold today in ${where.project} (${sprints.slice(0, 5).join(", ")}). Say which team's count with azureDevOps.tickets.create.iterationUnder in factory.yaml`);
+  return sprints[0] ?? where.iterationUnder;
+}
+
+export async function createWorkItem(organization: string, pat: string, where: CreateWhere, item: DraftItem, day = new Date().toISOString().slice(0, 10)): Promise<{ id: number; url: string; assigned: boolean; area?: string; iteration?: string }> {
   const html = draftHtml(item);
   const owner = where.assign ? await tokenOwner(organization, pat) : undefined;
+  const iteration = await iterationFor(organization, pat, where, day);
   const patch = [
     { op: "add", path: "/fields/System.Title", value: item.title.slice(0, 255) },
     { op: "add", path: "/fields/System.Description", value: html.description },
     { op: "add", path: "/fields/Microsoft.VSTS.Common.AcceptanceCriteria", value: html.acceptance },
     ...(owner ? [{ op: "add", path: "/fields/System.AssignedTo", value: owner }] : []),
+    ...(where.area ? [{ op: "add", path: "/fields/System.AreaPath", value: where.area }] : []),
+    ...(iteration ? [{ op: "add", path: "/fields/System.IterationPath", value: iteration }] : []),
   ];
   const address = `${organization}/${encodeURIComponent(where.project)}/_apis/wit/workitems/${"$"}${encodeURIComponent(where.type)}?api-version=7.1`;
   const response = await fetch(address, {
@@ -204,7 +256,7 @@ export async function createWorkItem(organization: string, pat: string, where: {
   const body = (await response.json().catch(() => ({}))) as { id?: unknown; message?: string };
   // A type or a field the project's process does not have is said by Azure DevOps in its own words.
   if (!response.ok || !Number.isInteger(body.id)) throw new Error(`Azure DevOps did not create the ${where.type} in ${where.project} (${response.status})${body.message ? `: ${body.message.slice(0, 300)}` : ""}`);
-  return { id: body.id as number, url: `${organization}/${encodeURIComponent(where.project)}/_workitems/edit/${body.id}`, assigned: owner !== undefined };
+  return { id: body.id as number, url: `${organization}/${encodeURIComponent(where.project)}/_workitems/edit/${body.id}`, assigned: owner !== undefined, ...(where.area ? { area: where.area } : {}), ...(iteration ? { iteration } : {}) };
 }
 
 /**

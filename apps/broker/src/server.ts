@@ -8,7 +8,7 @@ import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
-import { getTicket, listTickets } from "./tickets.ts";
+import { getTicket, listTickets, today } from "./tickets.ts";
 import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
 import { localRepoDir, serveLocalGit } from "./localGit.ts";
 import { mcpTarget, proxyMcp, sessionCatalog, type CatalogForRepo } from "./mcpProxy.ts";
@@ -184,7 +184,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const read = readApproved(((await readJson(req)) as { item?: unknown } | undefined)?.item);
       if (!read.item) throw new HttpError(400, read.problem ?? "No item to create");
       try {
-        return sendJson(res, 200, await (options.newWorkItem ?? createWorkItem)(config.azureDevOps.organization, adoPat, where, read.item));
+        return sendJson(res, 200, await (options.newWorkItem ?? createWorkItem)(config.azureDevOps.organization, adoPat, where, read.item, today(config.azureDevOps.tickets.timeZone)));
       } catch (error) {
         throw new HttpError(502, error instanceof Error ? error.message : String(error));
       }

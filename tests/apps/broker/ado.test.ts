@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { createWorkItem, draftHtml, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -172,4 +172,52 @@ test("a pull request is read as a person would name it: its branches without ref
   });
   answer([["/pullrequests/7", { status: "active", sourceRefName: "refs/heads/x", targetRefName: "refs/heads/main", forkSource: { repository: { name: "other" } } }]]);
   assert.equal((await getPullRequestDetails(org, repo, "pat", 7)).fork, true);
+});
+
+const tree = {
+  name: "Tickets", path: "\\Tickets\\Iteration",
+  children: [
+    { name: "Sprint 41", path: "\\Tickets\\Iteration\\Sprint 41", attributes: { startDate: "2026-11-30T00:00:00Z", finishDate: "2026-12-13T00:00:00Z" } },
+    { name: "Team A", path: "\\Tickets\\Iteration\\Team A", children: [
+      { name: "Sprint 42", path: "\\Tickets\\Iteration\\Team A\\Sprint 42", attributes: { startDate: "2026-12-14T00:00:00Z", finishDate: "2026-12-27T00:00:00Z" } },
+    ] },
+    { name: "Team B", path: "\\Tickets\\Iteration\\Team B", children: [
+      { name: "Sprint 9", path: "\\Tickets\\Iteration\\Team B\\Sprint 9", attributes: { startDate: "2026-12-21T00:00:00Z", finishDate: "2027-01-03T00:00:00Z" } },
+    ] },
+    { name: "Later", path: "\\Tickets\\Iteration\\Later" },
+  ],
+};
+
+test("the sprints that hold a day, as the paths work items carry, and only under a team's path when one is named", () => {
+  assert.deepEqual(sprintsOn(tree, "2026-12-01"), ["Tickets\\Sprint 41"]);
+  assert.deepEqual(sprintsOn(tree, "2026-12-23"), ["Tickets\\Team A\\Sprint 42", "Tickets\\Team B\\Sprint 9"]);
+  assert.deepEqual(sprintsOn(tree, "2026-12-23", "tickets\\team a"), ["Tickets\\Team A\\Sprint 42"]);
+  assert.deepEqual(sprintsOn(tree, "2026-12-27", "Tickets\\Team A"), ["Tickets\\Team A\\Sprint 42"], "the last day counts");
+  assert.deepEqual(sprintsOn(tree, "2027-02-01"), []);
+});
+
+test("creating a work item: the configured area and iteration go in the patch, and \"current\" is the sprint that holds today", async () => {
+  const fields = (asked: ReturnType<typeof answer>) => Object.fromEntries((JSON.parse(String(asked.find((call) => call.init.method === "POST")!.init.body)) as Array<{ path: string; value: unknown }>).map((change) => [change.path.replace("/fields/", ""), change.value]));
+  const routes = (): Parameters<typeof answer>[0] => [["/_apis/wit/classificationnodes/Iterations", tree], ["/_apis/wit/workitems/$Bug", { id: 900 }]];
+  // A fixed path, and no look at the iterations.
+  let asked = answer(routes());
+  const fixed = await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, area: "Tickets\\Team A", iteration: "Tickets\\Sprint 41" }, draft, "2026-12-23");
+  assert.deepEqual([fixed.area, fixed.iteration], ["Tickets\\Team A", "Tickets\\Sprint 41"]);
+  assert.deepEqual([fields(asked)["System.AreaPath"], fields(asked)["System.IterationPath"]], ["Tickets\\Team A", "Tickets\\Sprint 41"]);
+  assert.ok(!asked.some((call) => call.url.includes("classificationnodes")));
+  // The current sprint of one team.
+  asked = answer(routes());
+  assert.equal((await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, iteration: "current", iterationUnder: "Tickets\\Team A" }, draft, "2026-12-23")).iteration, "Tickets\\Team A\\Sprint 42");
+  assert.equal(fields(asked)["System.IterationPath"], "Tickets\\Team A\\Sprint 42");
+  assert.equal(fields(asked)["System.AreaPath"], undefined, "no area set: Azure DevOps's own default");
+  // Two teams' sprints hold today and nobody said whose: nothing is created.
+  asked = answer(routes());
+  await assert.rejects(createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, iteration: "current" }, draft, "2026-12-23"), /2 sprints hold today in Tickets \(Tickets\\Team A\\Sprint 42, Tickets\\Team B\\Sprint 9\)\. Say which team's count with azureDevOps\.tickets\.create\.iterationUnder/);
+  assert.ok(!asked.some((call) => call.init.method === "POST"));
+  // Between sprints: the team's own node when one is named, otherwise where Azure DevOps puts it.
+  asked = answer(routes());
+  assert.equal((await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, iteration: "current", iterationUnder: "Tickets\\Team A" }, draft, "2027-02-01")).iteration, "Tickets\\Team A");
+  asked = answer(routes());
+  assert.equal((await createWorkItem(org, "pat", { project: "Tickets", type: "Bug", assign: false, iteration: "current" }, draft, "2027-02-01")).iteration, undefined);
+  assert.equal(fields(asked)["System.IterationPath"], undefined);
 });

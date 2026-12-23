@@ -42,7 +42,7 @@ export interface PullRequestSeen {
 export interface WorkItemWriter {
   update(id: number, change: { state?: string; comment?: string }): Promise<void>;
   /** Makes a work item of an item a person approved. Where and of which type is the broker's to say, from factory.yaml. */
-  create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean }>;
+  create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean; area?: string; iteration?: string }>;
 }
 
 export interface PullRequestWatcher {
@@ -553,7 +553,7 @@ export class Factory {
     if (this.creating.has(goalId)) throw new HttpError(409, "The work item is being created");
     this.creating.add(goalId);
     try {
-      let created: { id: number; url: string; assigned: boolean };
+      let created: { id: number; url: string; assigned: boolean; area?: string; iteration?: string };
       try {
         created = await this.workItems.create(item);
       } catch (error) {
@@ -569,7 +569,7 @@ export class Factory {
       const updated = (await this.update(goalId, patch)) ?? goal;
       await this.record(goalId, [{
         at, type: "draft.created",
-        text: `${settings.type} ${created.id} was created in ${settings.project} from the draft you approved${created.assigned ? ", assigned to you" : settings.assign ? ", not assigned: who the access token belongs to could not be read" : ""}. ${start ? "The task starts from it." : "Nothing was started; start it from the ticket list when you want it built."}`,
+        text: `${settings.type} ${created.id} was created in ${settings.project} from the draft you approved${created.assigned ? ", assigned to you" : settings.assign ? ", not assigned: who the access token belongs to could not be read" : ""}${created.area ? `, in the area ${created.area}` : ""}${created.iteration ? `, in the iteration ${created.iteration}` : settings.iteration === "current" ? ", in no sprint: none holds today" : ""}. ${start ? "The task starts from it." : "Nothing was started; start it from the ticket list when you want it built."}`,
         data: { workItemId: created.id, url: created.url },
       }]);
       void this.tick();
