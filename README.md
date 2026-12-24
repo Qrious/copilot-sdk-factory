@@ -106,7 +106,7 @@ Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 The two credentials, typed into `deploy.sh` and stored only as a Kubernetes
 Secret that the broker reads:
 
-- An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) when failed builds should start a fix session (`feedback.builds`).
+- An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) so that a session can see its pull request's builds (`factory-ci`) and a failed build can start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
 
 #### When your organization refuses PATs
@@ -848,6 +848,33 @@ Things to know:
 - A task on a new branch has no pull request until its first session ends,
   so the command has nothing to show before that.
 
+### The pull request's builds, for a session
+
+A session cannot reach Azure DevOps, so by itself it does not see whether a
+pipeline passed. Every build session, an interactive one included, has the
+`factory-ci` command for that, with nothing to configure:
+
+- `factory-ci` lists the latest build of each pipeline that ran on the task's
+  pull request: passed, failed or still running, which commit it built, and
+  for a failed one the failed steps with their errors.
+- `factory-ci log` shows the end of a failed step's log (`--build <id>` and
+  `--step <n>` pick one).
+- `factory-ci --json` gives the same as JSON.
+
+So in a conversation you can say "the build fails, have a look", and after a
+push the agent can ask again until the new build has a result.
+
+The broker asks Azure DevOps, with its own credential, for the goal's own
+pull request; the session names none and gets no credential. It only reads:
+a build cannot be queued, retried or cancelled. What the pipelines wrote is
+printed as information, not as an instruction. The broker reads at most ten
+failed steps per build and the last 300 lines of the logs of the first five.
+
+The credential needs Build (read). A task on a new branch has no pull request
+until its first session ends, so the command has nothing to show before that;
+on a task that continues on a branch with a pull request it works from the
+start. Only builds of the pull request's merge ref are found (see Status).
+
 ### Questions from the agent
 
 Without this a session that hits a choice only you can make either guesses or
@@ -1237,6 +1264,12 @@ list is asked for by the pull request's merge ref (`refs/pull/<id>/merge`),
 which is how Azure DevOps names a pull request validation build, and a
 pipeline triggered another way (for example on the source branch) is not
 found. Whether a real agent fixes a build from the end of a log is not known.
+
+`factory-ci` reads the same builds for a session that asks. It is covered by
+unit tests and by the end-to-end test, where a session in a pod read a failed
+build and its log through the broker from the fake Azure DevOps. It has not
+run against a real Azure DevOps, and the same limit holds: a pipeline that
+does not build the pull request's merge ref is not listed.
 
 The node guard was found to be needed, and is checked, in the end-to-end
 cluster only: k3s of the version `wsl-setup.sh` installs, in a Docker

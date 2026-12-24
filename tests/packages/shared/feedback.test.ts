@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NO_FEEDBACK, buildToFix, feedbackLine, feedbackMessage, newComments, type PrBuild, type PrFeedback } from "../../../packages/shared/src/feedback.ts";
+import { NO_FEEDBACK, buildToFix, ciLog, ciSummary, feedbackLine, feedbackMessage, newComments, type PrBuild, type PrFeedback } from "../../../packages/shared/src/feedback.ts";
 
 const build = (over: Partial<PrBuild> = {}): PrBuild => ({ id: 1, name: "pr-validation", result: "failed", commit: "c1", failures: [], ...over });
 
@@ -41,4 +41,13 @@ test("feedback: the message quotes what was said, names the failed step, and say
 test("feedback: one line for the board", () => {
   assert.equal(feedbackLine(build(), [{ id: "1:1", author: "", text: "x" }]), 'A session answers the failed build "pr-validation" and 1 comment on the pull request');
   assert.equal(feedbackLine(undefined, [{ id: "1:1", author: "", text: "x" }, { id: "1:2", author: "", text: "y" }]), "A session answers 2 comments on the pull request");
+});
+
+test("builds for a session: a failed build without a named step says so, one that was cancelled is neither passed nor failed, and a long error is cut", () => {
+  const text = ciSummary({ pullRequest: 7, builds: [build({ id: 1 }), build({ id: 2, name: "deploy-check", result: "other", commit: undefined }), build({ id: 3, name: "tests", failures: [{ task: "Test", messages: [`a\n  b ${"x".repeat(600)}`] }] })] });
+  assert.match(text, /pr-validation \(build 1\): FAILED, of commit c1\n {2}The pipeline named no failed step/);
+  assert.match(text, /deploy-check \(build 2\): ended without a result \(cancelled or skipped\)\n/);
+  assert.match(text, / {4}- a b x+\n\[cut\]/);
+  assert.ok(!text.includes("factory-ci log"), "no log was read, so none is offered");
+  assert.deepEqual(ciLog({ pullRequest: 7, builds: [build({ result: "succeeded" })] }), { problem: "No build of this pull request has a failed step" });
 });

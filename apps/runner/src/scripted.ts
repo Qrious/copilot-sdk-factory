@@ -83,6 +83,16 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     const file = `${workspace}/FACTORY_E2E.md`;
     const before = existsSync(file) ? readFileSync(file, "utf8") : "";
     writeFileSync(file, `${before}\nFollow-up: ${assignment.followUp.message}\n`);
+    // A session a failed build started reads that build itself too, the way an agent would: with factory-ci.
+    if (/^# The build ".*" failed/m.test(assignment.followUp.message)) {
+      for (const [name, args] of [["ci-builds", []], ["ci-log", ["log"]]] as Array<[string, string[]]>) {
+        try {
+          broker.event(`probe.${name}`, `reached (${(await printed(workspace, "factory-ci", args)).slice(0, 1500)})`, { ok: true, expected: true, pass: true });
+        } catch (error) {
+          broker.event(`probe.${name}`, `blocked (${error instanceof Error ? error.message : String(error)})`, { ok: false, expected: true, pass: false });
+        }
+      }
+    }
     await git(workspace, ["commit", "-am", `Follow-up: ${assignment.followUp.message.slice(0, 60)}`]);
     return { summary: `Scripted test agent: added your reply to FACTORY_E2E.md. ${base(assignment, workspace)}`, timedOut: false };
   }
@@ -385,6 +395,13 @@ function feedStatus(method: string, path: string): Promise<string> {
     req.on("timeout", () => req.destroy(new Error("timed out")));
     req.on("error", reject);
     req.end(method === "PUT" ? "not a package" : undefined);
+  });
+}
+
+/** A command's whole output, for a probe whose proof is in what it printed. */
+function printed(cwd: string, command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { cwd, timeout: 120_000 }, (error, stdout, stderr) => (error ? reject(new Error(`${error.message}\n${stderr}`.trim().slice(-600))) : resolve(stdout.trim())));
   });
 }
 

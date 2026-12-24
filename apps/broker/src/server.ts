@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   HttpError, REVIEW_RULE, alongsideName, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
-  type Assignment, type Goal, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
+  type Assignment, type CiReport, type Goal, type PrBuild, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
-import { branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
+import { FOR_SESSION, branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestBuilds, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
 import { getChange } from "./change.ts";
 import { scrub } from "./scrub.ts";
 import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
@@ -32,6 +32,7 @@ export interface BrokerOptions {
   comment?: typeof commentOnPullRequest;
   change?: typeof getChange;
   feedback?: typeof getPullRequestFeedback;
+  builds?: typeof getPullRequestBuilds;
   workItem?: typeof updateWorkItem;
   tickets?: (config: FactoryConfig, pat: string) => ReturnType<typeof listTickets>;
   ticket?: (config: FactoryConfig, pat: string, id: number) => ReturnType<typeof getTicket>;
@@ -338,6 +339,22 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
       return sendJson(res, 200, assignment);
+    }
+
+    // The builds of the goal's own pull request, for `factory-ci`: which passed, failed or still run, and the failed
+    // steps with the end of their logs. Read only; a session names no pull request, and the broker reads Azure DevOps.
+    if (url.pathname === "/session/builds" && req.method === "GET") {
+      const repo = repoFor(claims);
+      const goal = await running(claims);
+      const prId = goal.prId ?? (await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch))?.id;
+      if (prId === undefined) throw new HttpError(409, `The branch ${goal.branch} has no open pull request yet. Pipelines run on a pull request once it exists: the factory opens it when this session ends.`);
+      let builds: PrBuild[];
+      try {
+        builds = await (options.builds ?? getPullRequestBuilds)(config.azureDevOps.organization, repo, adoPat, prId, FOR_SESSION);
+      } catch (problem) {
+        throw new HttpError(502, problem instanceof Error ? problem.message : String(problem));
+      }
+      return sendJson(res, 200, { pullRequest: prId, builds } satisfies CiReport);
     }
 
     // What SonarQube found on the goal's pull request, and what a rule means. Read only, for the session's own

@@ -3,6 +3,7 @@ import { budgetFrom, budgetFromSnapshots } from "@cf/shared/usage";
 import { openspecSection } from "./openspec.ts";
 import { editorconfigSection } from "./format.ts";
 import { sonarSection } from "./sonar.ts";
+import { ciSection } from "./ci.ts";
 import { chatSection } from "./chat.ts";
 import {
   CopilotClient, acceptAssistedApproval, createAttributedPermissionResult,
@@ -207,6 +208,7 @@ export function prompt(assignment: Assignment): string {
       "Images come from Docker Hub and Microsoft's registry; another registry is not reachable. Nothing is kept after the session, and `docker push` and `docker login` are refused.",
     );
   }
+  if (!assignment.review && !assignment.plan) lines.push(...ciSection());
   if (assignment.sonarqube) lines.push(...sonarSection());
   if (assignment.interactive) lines.push(...chatSection());
   lines.push(

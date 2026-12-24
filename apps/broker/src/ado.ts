@@ -381,14 +381,31 @@ export async function getPullRequestComments(organization: string, repo: RepoCon
 }
 
 /** The end of a log, which is where a failed step says why. */
-const logTail = (text: string) => text.split(/\r?\n/).slice(-80).join("\n").slice(-6000);
+const logTail = (text: string, lines: number, chars: number) => text.split(/\r?\n/).slice(-lines).join("\n").slice(-chars);
+
+/** How much of a pull request's builds is read. */
+export interface BuildDetail {
+  /** Builds that have not finished are listed too, marked as running. */
+  running?: boolean;
+  /** Failed steps per build. */
+  steps: number;
+  /** How many of those come with the end of their log. */
+  logs: number;
+  logLines: number;
+  logChars: number;
+}
+
+/** What the factory brings to the author's next session by itself: enough to start on. */
+const FOR_FEEDBACK: BuildDetail = { steps: 3, logs: 1, logLines: 80, logChars: 6000 };
+/** What a session gets when it asks itself (`factory-ci`): more steps, more of each log, and what is still running. */
+export const FOR_SESSION: BuildDetail = { running: true, steps: 10, logs: 5, logLines: 300, logChars: 30_000 };
 
 /**
  * The builds that ran on a pull request (Azure DevOps builds the pull
  * request's merge ref), newest first, one per pipeline. For a failed one, the
  * steps that failed, their errors and the end of the first one's log.
  */
-export async function getPullRequestBuilds(organization: string, repo: RepoConfig, pat: string, id: number): Promise<PrBuild[]> {
+export async function getPullRequestBuilds(organization: string, repo: RepoConfig, pat: string, id: number, detail: BuildDetail = FOR_FEEDBACK): Promise<PrBuild[]> {
   const api = `${organization}/${encodeURIComponent(repo.project)}/_apis/build`;
   const query = new URLSearchParams({ branchName: `refs/pull/${id}/merge`, queryOrder: "queueTimeDescending", $top: "20", "api-version": "7.1" });
   const body = JSON.parse(await getAdo(`${api}/builds?${query}`, pat, `the builds of pull request ${id}`)) as {
@@ -401,19 +418,24 @@ export async function getPullRequestBuilds(organization: string, repo: RepoConfi
   }
   const builds: PrBuild[] = [];
   for (const build of latest.values()) {
-    // One still running says nothing yet.
-    if (build.status !== "completed") continue;
+    const commit = build.triggerInfo?.["pr.sourceSha"];
+    const common = { id: build.id!, name: (build.definition?.name ?? "build").slice(0, 200), ...(commit ? { commit } : {}), ...(build._links?.web?.href ? { url: build._links.web.href } : {}) };
+    // One still running says nothing yet, except that it runs.
+    if (build.status !== "completed") {
+      if (detail.running) builds.push({ ...common, result: "other", running: true, failures: [] });
+      continue;
+    }
     const result = build.result === "failed" ? "failed" : build.result === "succeeded" || build.result === "partiallySucceeded" ? "succeeded" : "other";
     const failures: BuildFailure[] = [];
     if (result === "failed") {
       const timeline = JSON.parse(await getAdo(`${api}/builds/${build.id}/timeline?api-version=7.1`, pat, `the steps of build ${build.id}`)) as {
         records?: Array<{ type?: string; name?: string; result?: string; issues?: Array<{ type?: string; message?: string }>; log?: { id?: number } | null }>;
       };
-      for (const step of (timeline.records ?? []).filter((record) => record.type === "Task" && record.result === "failed").slice(0, 3)) {
+      for (const step of (timeline.records ?? []).filter((record) => record.type === "Task" && record.result === "failed").slice(0, detail.steps)) {
         const failure: BuildFailure = { task: (step.name ?? "a step").slice(0, 200), messages: (step.issues ?? []).filter((issue) => issue.type === "error" && issue.message).map((issue) => issue.message!.slice(0, 500)).slice(0, 10) };
-        if (failures.length === 0 && step.log?.id !== undefined) {
+        if (failures.length < detail.logs && step.log?.id !== undefined) {
           try {
-            failure.log = logTail(await getAdo(`${api}/builds/${build.id}/logs/${step.log.id}?api-version=7.1`, pat, `the log of build ${build.id}`));
+            failure.log = logTail(await getAdo(`${api}/builds/${build.id}/logs/${step.log.id}?api-version=7.1`, pat, `the log of build ${build.id}`), detail.logLines, detail.logChars);
           } catch {
             // The errors are enough to go on.
           }
@@ -421,8 +443,7 @@ export async function getPullRequestBuilds(organization: string, repo: RepoConfi
         failures.push(failure);
       }
     }
-    const commit = build.triggerInfo?.["pr.sourceSha"];
-    builds.push({ id: build.id!, name: (build.definition?.name ?? "build").slice(0, 200), result, ...(commit ? { commit } : {}), ...(build._links?.web?.href ? { url: build._links.web.href } : {}), failures });
+    builds.push({ ...common, result, failures });
   }
   return builds;
 }

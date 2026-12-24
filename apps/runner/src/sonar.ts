@@ -80,10 +80,10 @@ export async function sonarCommand(argv: string[], deps: SonarDeps): Promise<Out
 }
 
 /** Asks the broker with the session's own token, and gives its words back when it says no. */
-export function brokerAsk(brokerUrl: string, token: string, fetchImpl: typeof fetch = fetch): SonarDeps["ask"] {
+export function brokerAsk(brokerUrl: string, token: string, fetchImpl: typeof fetch = fetch, base = "/session/sonarqube"): SonarDeps["ask"] {
   return async (path, query) => {
     if (!brokerUrl || !token) throw new Error("this is not a factory session (BROKER_URL and SESSION_TOKEN are not set)");
-    const response = await fetchImpl(`${brokerUrl.replace(/\/+$/, "")}/session/sonarqube${path}${query ? `?${new URLSearchParams(query)}` : ""}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(150_000) });
+    const response = await fetchImpl(`${brokerUrl.replace(/\/+$/, "")}${base}${path}${query ? `?${new URLSearchParams(query)}` : ""}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(150_000) });
     const text = await response.text();
     if (!response.ok) {
       let said = text.slice(0, 400);

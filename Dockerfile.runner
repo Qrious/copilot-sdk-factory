@@ -104,7 +104,7 @@ COPY apps/web/package.json apps/web/
 RUN npm ci --omit=dev -w @cf/runner -w @cf/shared && npm cache clean --force
 COPY packages packages
 COPY apps/runner apps/runner
-RUN install -m 0755 apps/runner/bin/factory-app apps/runner/bin/factory-session apps/runner/bin/factory-browser apps/runner/bin/factory-sonar /usr/local/bin/ \
+RUN install -m 0755 apps/runner/bin/factory-app apps/runner/bin/factory-session apps/runner/bin/factory-browser apps/runner/bin/factory-sonar apps/runner/bin/factory-ci /usr/local/bin/ \
  && mkdir /work && chown node:node /work
 USER node
 ENV HOME=/home/node WORK_DIR=/work

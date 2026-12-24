@@ -167,10 +167,10 @@ test("the session image's own browser is usable in every tier, a server by anoth
   assert.equal(decide({ ...click, server: "unknown" }, { ...routine, browsers: ["unknown"] }).verdict, "deny", "only a server the factory configured");
 });
 
-test("factory-sonar passes by rule in every tier, and for a session that only reads", () => {
+test("factory-sonar and factory-ci pass by rule in every tier, and for a session that only reads", () => {
   for (const tier of ["exploration", "routine", "critical"] as const) {
     const p: Policy = { workspace: "/work/repo", tier, commands: {}, scratch: ["/tmp"], pushAllowed: true };
-    for (const command of ["factory-sonar", "factory-sonar issues --rule csharpsquid:S1481 | head -40", "factory-sonar rule csharpsquid:S1481"]) {
+    for (const command of ["factory-sonar", "factory-sonar issues --rule csharpsquid:S1481 | head -40", "factory-sonar rule csharpsquid:S1481", "factory-ci", "factory-ci log --build 31 | tail -50"]) {
       const decision = decide({ kind: "shell", command }, p);
       assert.equal(decision.verdict, "allow", `${tier}: ${command}`);
       assert.equal(decision.rung, "rule", `${tier}: ${command}`);

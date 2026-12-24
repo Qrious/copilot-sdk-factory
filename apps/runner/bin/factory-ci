@@ -1,0 +1,7 @@
+#!/bin/sh
+# factory-ci: the builds that ran on this task's pull request.
+#
+# It asks the broker, which holds the Azure DevOps credential and reads the
+# builds of this session's own pull request. It only reads. See
+# `factory-ci help`, and apps/runner/src/ci.ts.
+exec node "${FACTORY_RUNNER_DIR:-/app}/apps/runner/src/ciCli.ts" "$@"

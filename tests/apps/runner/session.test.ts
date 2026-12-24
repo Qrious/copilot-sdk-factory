@@ -103,6 +103,11 @@ test("the account's budget is read by asking, reported once per change, and neve
   assert.deepEqual(logged, ["The account's quota could not be read: not available for this account"]);
 });
 
+test("a build session is told about factory-ci; a review or plan session is not", () => {
+  assert.match(prompt(base), /# The pull request's builds\n\n`factory-ci` shows the builds/);
+  assert.ok(!prompt({ ...base, plan: { round: 1, history: [] } }).includes("factory-ci"));
+});
+
 test("a session is told about factory-sonar only when its repository has a SonarQube project", () => {
   assert.ok(!prompt(base).includes("factory-sonar"));
   assert.match(prompt({ ...base, sonarqube: true }), /# SonarQube\n\nThis repository is analysed by SonarQube\. `factory-sonar` shows/);

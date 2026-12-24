@@ -101,6 +101,7 @@ let base = "";
 let bareBase = "";
 let goalPr: number | undefined = 7;
 const asked: Array<{ server: string; token: string; project: string; pr: number }> = [];
+const builds: Array<{ repo: string; pat: string; pr: number; running: boolean }> = [];
 
 before(async () => {
   api = createServer((req, res) => {
@@ -108,7 +109,7 @@ before(async () => {
     if (req.url?.includes("/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
     if (req.url?.includes("/catalog/")) return void res.end(JSON.stringify({ skills: [], mcpServers: [] }));
     const repoId = req.url?.endsWith("/g2") ? "plain" : "orders-api";
-    res.end(JSON.stringify({ id: "g1", title: "Fix the SonarQube issues", description: "", tier: "routine", repoId, branch: "feature/export", sameBranch: true, ...(goalPr !== undefined ? { prId: goalPr } : {}), session: 1 }));
+    res.end(JSON.stringify({ id: "g1", title: "Fix the SonarQube issues", description: "", tier: "routine", repoId, branch: repoId === "plain" ? "feature/none" : "feature/export", sameBranch: true, ...(goalPr !== undefined ? { prId: goalPr } : {}), session: 1 }));
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   const options = { config, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}` };
@@ -121,6 +122,11 @@ before(async () => {
       return { project, pullRequest: pr, gate: { status: "OK", failing: [] }, total: 0, issues: [], hotspots: [] };
     },
     sonarRule: async (_server, _token, key) => ({ key, name: "A rule", description: "Text." }),
+    builds: async (_org, repo, pat, pr, detail) => {
+      builds.push({ repo: repo.id, pat, pr, running: detail?.running === true });
+      if (pr === 99) throw new Error("Azure DevOps did not return the builds of pull request 99 (403): no access");
+      return [{ id: 31, name: "pr-validation", result: "failed", failures: [{ task: "Run tests", messages: ["ExportTests failed"], log: "the end" }] }];
+    },
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
@@ -178,4 +184,32 @@ test("what is not set up, and what SonarQube says no to, is told to the session 
   goalPr = 7;
   assert.equal((await say(base, "/session/sonarqube/rule?key=csharpsquid:S1481")).status, 200);
   assert.equal((await say(base, "/session/sonarqube/rule?key=../../api/users")).status, 400);
+});
+
+test("a session gets the builds of its own pull request, running ones too, and never names the pull request", async () => {
+  goalPr = 7;
+  builds.length = 0;
+  const response = await fetch(`${base}/session/builds?pullRequest=99&repo=plain`, { headers: auth() });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.deepEqual(JSON.parse(text), { pullRequest: 7, builds: [{ id: 31, name: "pr-validation", result: "failed", failures: [{ task: "Run tests", messages: ["ExportTests failed"], log: "the end" }] }] });
+  assert.deepEqual(builds, [{ repo: "orders-api", pat: "not-a-real-pat", pr: 7, running: true }]);
+  assert.ok(!text.includes("not-a-real-pat"));
+  assert.equal((await fetch(`${base}/session/builds`)).status, 401);
+  assert.equal((await fetch(`${base}/session/builds`, { method: "POST", headers: auth() })).status, 404);
+});
+
+test("builds: the open pull request of the goal's branch when the goal has none yet, and plain words when there is none or Azure DevOps refuses", async () => {
+  goalPr = undefined;
+  builds.length = 0;
+  assert.equal((await fetch(`${base}/session/builds`, { headers: auth() })).status, 200);
+  assert.equal(builds[0]!.pr, 12);
+  const none = await fetch(`${base}/session/builds`, { headers: auth("g2", "plain") });
+  assert.equal(none.status, 409);
+  assert.match(((await none.json()) as { error: string }).error, /has no open pull request yet/);
+  goalPr = 99;
+  const refused = await fetch(`${base}/session/builds`, { headers: auth() });
+  assert.equal(refused.status, 502);
+  assert.match(((await refused.json()) as { error: string }).error, /did not return the builds of pull request 99 \(403\)/);
+  goalPr = 7;
 });

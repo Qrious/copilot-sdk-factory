@@ -193,6 +193,9 @@ const fixedB = await waitFor("its result", async () => {
 const buildEvents = (await goal(b.id)).events;
 assert.match(buildEvents.find((e) => e.type === "feedback.sent")!.text, /The build "pr-validation" failed[\s\S]*OrdersTests\.Lists_orders failed: expected 3, got 2/);
 assert.ok(buildEvents.some((e) => e.type === "factory.started" && /answering the pull request/.test(e.text)));
+// The session read the same build itself, with factory-ci through the broker.
+assert.match(buildEvents.find((e) => e.type === "probe.ci-builds")?.text ?? "", /pr-validation \(build \d+\): FAILED[\s\S]*Failed step 1: Run tests\n {4}- OrdersTests\.Lists_orders failed/);
+assert.match(buildEvents.find((e) => e.type === "probe.ci-log")?.text ?? "", /failed step 1: Run tests\. The end of its log:[\s\S]*##\[error\]Process completed with exit code 1/);
 assert.equal(fixedB.prId, doneB.prId, "the same pull request");
 assert.equal((await tree(b.branch)).sinceMain.length, 2, "the fix is a second commit on the same branch");
 // The build that failed was of the commit before the fix: it starts nothing again.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { branchTip, createBranch, createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { FOR_SESSION, branchTip, createBranch, createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -69,6 +69,23 @@ test("pull request builds: the newest finished build of each pipeline, and for a
   assert.match(failed.failures[0]!.log!, /^line 121\n/);
   assert.match(failed.failures[0]!.log!, /line 200$/);
   assert.match(asked[0]!.url, /branchName=refs%2Fpull%2F7%2Fmerge/);
+});
+
+test("builds for a session that asks itself: running ones are listed, and more of each failed step's log", async () => {
+  answer([
+    ["/builds/31/timeline", { records: [
+      { type: "Task", name: "Build", result: "failed", log: { id: 8 }, issues: [{ type: "error", message: "CS1002" }] },
+      { type: "Task", name: "Run tests", result: "failed", log: { id: 9 }, issues: [] },
+    ] }],
+    ["/builds/31/logs/", Array.from({ length: 400 }, (_, i) => `line ${i + 1}`).join("\n")],
+    ["/_apis/build/builds?", { value: [
+      { id: 33, status: "inProgress", definition: { id: 3, name: "slow-checks" }, triggerInfo: { "pr.sourceSha": "c2" } },
+      { id: 31, status: "completed", result: "failed", definition: { id: 1, name: "pr-validation" } },
+    ] }],
+  ]);
+  const builds = await getPullRequestBuilds(org, repo, "pat", 7, FOR_SESSION);
+  assert.deepEqual(builds[0], { id: 33, name: "slow-checks", commit: "c2", result: "other", running: true, failures: [] });
+  assert.deepEqual(builds[1]!.failures.map((f) => [f.task, f.log?.split("\n").length, f.log?.split("\n")[0]]), [["Build", 300, "line 101"], ["Run tests", 300, "line 101"]]);
 });
 
 test("pull request feedback: what cannot be read is said, and does not hide the rest; what was not asked for is not fetched", async () => {
