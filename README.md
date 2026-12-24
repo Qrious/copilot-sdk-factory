@@ -142,6 +142,18 @@ What to know about it:
   your name, as it did with the PAT, and it can do whatever you can, since
   an Entra token has no scopes like a PAT's. It is still held only by the
   broker and never reaches a session pod.
+- **With two accounts, name the one the factory works as.** The Azure CLI
+  can be signed in with more than one account, and without a name the token
+  is that of whichever is current at the moment. Run
+  `bootstrap/ado-token.sh --account you@contoso.example` (or set
+  `ADO_ACCOUNT`): the token is then asked for that account, each new token
+  is reported with the account it is for, and when the CLI has no sign-in
+  for that account nothing is written rather than another account's token.
+  `az account list --query "[].user.name" -o tsv` shows who is signed in.
+  The CLI keeps one account per subscription, so two accounts that see the
+  same subscriptions push each other out with every `az login`. Give the
+  factory's account its own sign-in folder then: set `AZURE_CONFIG_DIR`, for
+  example to `~/.azure-factory`, for that `az login` and for the script.
 - **`VS403463` can also be about where a request comes from.** If a token
   from `az` is refused from WSL as well, this does not help; requests then
   have to leave through Windows.
@@ -1315,7 +1327,9 @@ was seen that an organization which refuses a PAT from WSL with `VS403463`
 answers a REST call from WSL made with a token from `az`. The broker using
 that token, `bootstrap/ado-token.sh` itself, and git and package feeds with
 a bearer token have not been run against real Azure DevOps. The end-to-end
-test uses a PAT.
+test uses a PAT. Naming the account (`--account`) is covered by tests with
+a stand-in for the Azure CLI, written from the CLI's source; it has not been
+run with a real `az` that holds two sign-ins.
 
 The budget per goal is covered by unit tests. It has not been seen to hold a
 goal on a real setup.
