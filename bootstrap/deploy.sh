@@ -137,7 +137,11 @@ kubectl -n cf-node rollout status daemonset/cf-node-guard --timeout=120s \
 # Pick up a changed factory.yaml, allowlist or credential.
 kubectl -n cf-control rollout restart deploy/cf-api deploy/cf-broker
 kubectl -n cf-egress rollout restart deploy/cf-egress
-kubectl -n cf-control rollout status deploy/cf-api deploy/cf-broker --timeout=180s
-kubectl -n cf-egress rollout status deploy/cf-egress --timeout=120s
+# Each one is waited for, so that one that does not come up does not hide another; rollout.sh says why.
+stalled=0
+bootstrap/rollout.sh cf-control cf-api 180s || stalled=1
+bootstrap/rollout.sh cf-control cf-broker 180s || stalled=1
+bootstrap/rollout.sh cf-egress cf-egress 120s || stalled=1
+[ "$stalled" -eq 0 ] || { echo "error: not everything came up, so the factory may run the code and settings from before this deploy. Fix what is named above and run this again." >&2; exit 1; }
 if $entra; then echo "azureDevOps.auth is entra: keep bootstrap/ado-token.sh running, or the factory cannot reach Azure DevOps."; fi
 echo "Deployed. Run bootstrap/open.sh and open http://localhost:8080 in Windows."
