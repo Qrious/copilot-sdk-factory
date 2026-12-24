@@ -1,4 +1,5 @@
 import { FINAL_STATUSES, type Goal } from "@cf/shared/types";
+import { prTurn, standingText } from "@cf/shared/prStanding";
 import { boardColumn, reviewLine } from "./review.ts";
 import { waitingLine } from "./needs.ts";
 
@@ -7,13 +8,17 @@ import { waitingLine } from "./needs.ts";
  * steps a person thinks in. Check is the readiness check and any design
  * before building, Build is the session that writes the change and its tests,
  * Review is the AI review and the author's answers to it, and Yours is the
- * draft pull request waiting for a person. No drawing here, so it can be tested.
+ * pull request waiting for a person. A pull request that person published
+ * stands under With reviewers while it waits on somebody else, and comes back
+ * to Yours when a reviewer asks for changes or approves. No drawing here, so
+ * it can be tested.
  */
 export const LINE = [
   { id: "check", title: "Check", hint: "The readiness check: is it clear what done is?" },
   { id: "build", title: "Build", hint: "A session writes the change and its tests" },
   { id: "review", title: "Review", hint: "A separate session reviews the change, and the author answers it" },
-  { id: "yours", title: "Yours", hint: "Draft pull requests waiting for you. The factory never merges" },
+  { id: "yours", title: "Yours", hint: "Pull requests waiting for you: a draft to look at, changes a reviewer asked for, or an approval to complete. The factory never merges" },
+  { id: "others", title: "With reviewers", hint: "Pull requests you published, waiting for somebody else's review. Nothing here needs you" },
   { id: "done", title: "Done this week", hint: "The last 7 days: merged, abandoned, stopped, failed or no changes" },
 ] as const;
 export type LineColumn = (typeof LINE)[number]["id"];
@@ -26,7 +31,9 @@ export function lineColumn(goal: Goal): LineColumn {
   // In review a reviewer or the author is at work, or it is the person's turn.
   const review = goal.review?.state;
   const atWork = goal.status === "running" || goal.status === "queued" || review === "queued" || review === "running" || review === "changes_requested";
-  return atWork ? "review" : "yours";
+  if (atWork) return "review";
+  // A held review is a person's to decide, whoever else is looking at the pull request.
+  return goal.status === "pr_open" && review !== "held" && prTurn(goal) === "reviewers" ? "others" : "yours";
 }
 
 export type Tone = "run" | "ok" | "warn" | "bad" | "muted";
@@ -44,6 +51,8 @@ export function lineSegments(goal: Goal): Array<Tone | "yours" | "todo"> {
   if (goal.status === "merged") return steps.map(() => "ok");
   // A closed goal is drawn where it stopped.
   const column = FINAL_STATUSES.includes(goal.status) ? lineColumn({ ...goal, status: "queued" }) : lineColumn(goal);
+  // With its reviewers it has passed everything here; the last step is drawn as waiting.
+  if (column === "others") return ["ok", "ok", "ok", "muted"];
   const at = Math.max(0, steps.indexOf(column as (typeof steps)[number]));
   return steps.map((step, i) => (i < at ? "ok" : i > at ? "todo" : FINAL_STATUSES.includes(goal.status) ? (goal.status === "failed" ? "bad" : "muted") : step === "yours" ? "yours" : tone(goal)));
 }
@@ -57,6 +66,9 @@ export function lineStatus(goal: Goal): { text: string; tone: Tone } {
   if (goal.status === "no_changes") return { text: "No changes", tone: "warn" };
   if (goal.status === "drafted") return { text: "Work item created", tone: "ok" };
   if (goal.status === "waiting" || (goal.status === "running" && goal.question && goal.question.answer === undefined)) return { text: waitingLine(goal), tone: "warn" };
+  // Once a person has published the pull request, what its reviewers say is where it stands.
+  const turn = goal.status === "pr_open" && !goal.followUp && goal.review?.state !== "held" ? prTurn(goal) : "draft";
+  if (turn !== "draft" && lineColumn(goal) !== "review") return { text: standingText(goal), tone: turn === "changes" ? "warn" : turn === "approved" ? "ok" : "muted" };
   const review = reviewLine(goal);
   if (review) return review;
   if (goal.status === "queued") return { text: "Queued", tone: "muted" };
@@ -83,6 +95,6 @@ export function stageNotes(goal: Goal): Record<"check" | "build" | "review" | "y
     : goal.openspec?.tasks ? `${goal.openspec.tasks.done} of ${goal.openspec.tasks.total} tasks done`
     : sessions > 0 ? `${sessions} session${sessions === 1 ? "" : "s"}${goal.interactive ? ", as a conversation" : ""}` : "A session writes the change and its tests";
   const review = goal.noReview && !goal.review ? "Switched off for this task" : reviewLine({ ...goal, followUp: undefined })?.text ?? (goal.review?.state === "passed" ? "Passed" : "A separate session, read only");
-  const yours = goal.status === "merged" ? "Merged" : goal.status === "abandoned" ? "Pull request abandoned" : goal.prUrl ? "Draft pull request open" : "A draft pull request. The factory never merges";
+  const yours = goal.status === "merged" ? "Merged" : goal.status === "abandoned" ? "Pull request abandoned" : goal.prUrl ? standingText(goal) : "A draft pull request. The factory never merges";
   return { check, build, review, yours };
 }

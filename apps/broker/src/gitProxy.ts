@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { request } from "node:https";
 import { HttpError, type RepoConfig } from "@cf/shared";
 
-/** What the git proxy needs to reach a repository: an alongside repo has no id or tier of its own. */
+/** What the git proxy needs to reach a repository: an alongside repo has no id of its own. */
 export type GitTarget = Pick<RepoConfig, "project" | "repository">;
 import { basicAuthHeader, repoGitUrl } from "./ado.ts";
 

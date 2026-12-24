@@ -1,18 +1,22 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import { protectedPath, type RepoCommands, type Tier } from "@cf/shared";
+import { protectedPath } from "@cf/shared";
 
 // Tests and the review import it from here, where the write rule uses it.
 export { protectedPath };
 
 /**
- * The first rungs of the design's decision ladder: hard deny, rule allow, tier
- * policy. The classifier and the ask-a-person rung arrive in Phase 3; until
- * then a request that would be asked is denied, and the agent is told why.
+ * What a session may do, as far as these rules decide it: a short list of
+ * things that are never done in a session, the paths only a person changes,
+ * and what a session that only reads leaves alone. Everything else is
+ * allowed. The factory has one mode: there is no tier that refuses what no
+ * rule names, and no asking a person in between.
  *
- * This is not the security boundary. The pod, its network policy and the
- * egress gateway are. A shell command can be written in more ways than these
- * patterns can read, so the rules here keep the work sensible and the record
- * useful; they do not contain a hostile agent.
+ * This is not the security boundary. The pod, its network policy, the broker
+ * and the egress gateway are: they decide what a command can reach, whatever
+ * it is. A shell command can be written in more ways than these patterns can
+ * read, so the rules here keep the work sensible and the record useful; they
+ * do not contain a hostile agent. Add a rule, with a test, when the agent
+ * keeps doing something unhelpful.
  */
 
 export type Ask =
@@ -25,8 +29,6 @@ export type Ask =
 
 export interface Policy {
   workspace: string;
-  tier: Tier;
-  commands: RepoCommands;
   /** Directories outside the workspace that may be read and written (temp space). */
   scratch: string[];
   /** False when the runner pushes at the end instead (a repository with a base branch). */
@@ -50,7 +52,7 @@ export interface Policy {
 
 export interface Decision {
   verdict: "allow" | "deny";
-  rung: "hard-deny" | "rule" | "tier";
+  rung: "hard-deny" | "rule";
   reason: string;
 }
 
@@ -67,12 +69,8 @@ const NEVER: Array<[RegExp, string]> = [
   [/^(dotnet\s+nuget\s+push|nuget\s+push|twine\s+upload)\b/, "publishing packages is never allowed in a session"],
 ];
 
-const READ_ONLY = /^(ls|cat|head|tail|wc|pwd|echo|grep|rg|find|fd|tree|stat|file|which|diff|sort|uniq|cut|true|test|\[|dotnet\s+(--info|--version|--list-sdks|--list-runtimes|(nuget\s+)?list\s+package|package\s+list|sln\s+list|workload\s+list)(\s|$))/;
 /** Running and looking at the product inside the session: the factory-app helper, the containers it started, and requests to it on localhost. */
 const PRODUCT = /^(factory-app(\s|$)|docker\s+(ps|logs|images|inspect|stats\s+--no-stream)(\s|$)|docker\s+compose\s+(ps|logs)(\s|$)|curl\s+(-[a-zA-Z]+\s+)*['"]?https?:\/\/(localhost|127\.0\.0\.1)[:/])/;
-/** The session image's own read of SonarQube and of the pull request's builds, through the broker. They change nothing. */
-const SONAR = /^factory-(sonar|ci)(\s|$)/;
-const RESTORE = /^(dotnet\s+(restore|tool\s+restore)|npm\s+(ci|install)|pnpm\s+install|yarn(\s+install)?)(\s|$)/;
 
 const CREDENTIAL_FILES = /(^|\/)(\.git-credentials|\.npmrc|\.netrc|nuget\.config|id_[a-z0-9]+|\.env(\.[^/]*)?)$/i;
 
@@ -95,19 +93,6 @@ function locate(policy: Policy, path: string): { area: "workspace"; rel: string 
   if (rel !== undefined) return { area: "workspace", rel };
   if (policy.scratch.some((dir) => inside(dir, resolve(policy.workspace, path)) !== undefined)) return { area: "scratch" };
   return undefined;
-}
-
-function declared(policy: Policy, segment: string): boolean {
-  return Object.values(policy.commands).some((command) => {
-    if (!command) return false;
-    const base = command.trim();
-    return segment === base || segment.startsWith(`${base} `);
-  });
-}
-
-function byTier(policy: Policy, what: string): Decision {
-  if (policy.tier === "exploration") return allow("tier", `${what}: allowed in the exploration tier`);
-  return deny("tier", `${what}: not covered by a rule, and asking a person is not available yet in the ${policy.tier} tier. Use the repository's declared commands or another approach.`);
 }
 
 const who = (policy: Policy) => policy.role ?? "a review session";
@@ -137,9 +122,8 @@ export function decide(ask: Ask, policy: Policy): Decision {
         if (fetches) return deny("hard-deny", `${who(policy)} fetches nothing; work from the repository and the task`);
         return allow("rule", "a command in a session whose copy of the repository is thrown away");
       }
-      const unknown = parts.filter((part) => !(/^git(\s|$)/.test(part) || READ_ONLY.test(part) || RESTORE.test(part) || PRODUCT.test(part) || SONAR.test(part) || declared(policy, part)));
-      if (unknown.length === 0) return allow("rule", "git, read-only, package restore, running the product, or a declared repository command");
-      return byTier(policy, `command "${unknown[0]!.slice(0, 80)}"`);
+      // What a command can reach is the fence's to decide: the broker for git and the feeds, the gateway for everything else.
+      return allow("rule", "a command inside the session's pod");
     }
     case "read": {
       const where = locate(policy, ask.path);
@@ -164,22 +148,17 @@ export function decide(ask: Ask, policy: Policy): Decision {
     }
     case "url":
       if (policy.readOnly) return deny("hard-deny", `${who(policy)} fetches nothing; work from the repository and the task`);
-      // The egress gateway decides what is reachable; this decides whether to try.
-      return byTier(policy, `fetching ${ask.url.slice(0, 120)}`);
+      // The egress gateway decides what is reachable.
+      return allow("rule", `fetching ${ask.url.slice(0, 120)}: the egress gateway decides whether it is reachable`);
     case "mcp":
       // Only servers the factory configured (on the board) are used at all.
       if (!(policy.mcpServers ?? []).includes(ask.server)) return deny("hard-deny", `the MCP server "${ask.server.slice(0, 60)}" is not one the factory configured`);
-      // A tool that says it only reads is allowed; one that changes something depends on the tier.
-      if (ask.readOnly) return allow("rule", `read-only tool of the MCP server ${ask.server}`);
-      // The image's own browser acts inside the pod, on pages the fence lets it reach: usable in every tier.
-      // It is baked in, so installing one is never the answer (and would be a download).
-      if ((policy.browsers ?? []).includes(ask.server)) {
-        if (/install/i.test(ask.tool)) return deny("hard-deny", "the browser is already in the session image; nothing is installed in a session");
-        return allow("rule", `the session's own browser (${ask.tool.slice(0, 60)})`);
-      }
-      return byTier(policy, `MCP tool ${ask.server}-${ask.tool.slice(0, 60)}`);
+      // The image's own browser is baked in, so installing one is never the answer (and would be a download).
+      if ((policy.browsers ?? []).includes(ask.server) && /install/i.test(ask.tool)) return deny("hard-deny", "the browser is already in the session image; nothing is installed in a session");
+      // A person put the server on the board for this repository, with the tools sessions may see.
+      return allow("rule", `${ask.readOnly ? "read-only tool" : "tool"} of the MCP server ${ask.server} (${ask.tool.slice(0, 60)})`);
     case "other":
       if (policy.readOnly) return deny("hard-deny", `${who(policy)} only reads the repository (${ask.what.slice(0, 60)})`);
-      return byTier(policy, ask.what);
+      return allow("rule", ask.what.slice(0, 120));
   }
 }

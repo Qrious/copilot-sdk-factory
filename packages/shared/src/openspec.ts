@@ -1,10 +1,9 @@
 /**
- * The OpenSpec flow: a goal whose tier asks for it is built from an OpenSpec
+ * The OpenSpec flow: a goal in a repository that asks for it is built from an OpenSpec
  * change. A plan session (read only) drafts the proposal, the tasks and the
  * spec deltas; they are checked here, written into the branch by the runner
  * and worked through by build sessions, a few tasks at a time. All pure.
  */
-import type { Tier } from "./types.ts";
 
 export interface SpecScenario {
   name: string;
@@ -152,7 +151,7 @@ function deltaFile(delta: SpecDelta): string {
  * a box per step, a delta per capability, and .openspec.yaml with what the
  * factory knows about it (OpenSpec ignores the x- keys).
  */
-export function changeFiles(id: string, goal: { id: string; tier: Tier; workItemId?: number }, proposal: Proposal, steps: string[]): Record<string, string> {
+export function changeFiles(id: string, goal: { id: string; workItemId?: number }, proposal: Proposal, steps: string[]): Record<string, string> {
   if (!CHANGE_ID.test(id)) throw new Error(`"${id}" is not a change name OpenSpec takes`);
   const folder = changeFolder(id);
   const files: Record<string, string> = {
@@ -163,7 +162,7 @@ export function changeFiles(id: string, goal: { id: string; tier: Tier; workItem
       "schema: spec-driven",
       ...(proposal.noSpecChange ? ["skip_specs: true"] : []),
       ...(goal.workItemId !== undefined ? [`x-tracker: AB#${goal.workItemId}`] : []),
-      `x-tier: ${goal.tier}`, `x-goal: ${goal.id}`, "",
+      `x-goal: ${goal.id}`, "",
     ].join("\n"),
   };
   for (const delta of proposal.specs) files[`${folder}/specs/${delta.capability}/spec.md`] = deltaFile(delta);

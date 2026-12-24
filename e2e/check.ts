@@ -43,7 +43,7 @@ async function waitForStatus(id: string, wanted: Goal["status"], seconds = 300):
 }
 
 const step = (text: string) => console.log(`\n== ${text}`);
-const task = (title: string) => ({ title, description: `End-to-end test task: ${title}.`, repoId: "orders-api", tier: "routine" });
+const task = (title: string) => ({ title, description: `End-to-end test task: ${title}.`, repoId: "orders-api" });
 
 step("Tickets assigned to me, from every project, with the current sprint marked");
 const ticketList = await waitFor("the first ticket fetch", async () => {
@@ -242,7 +242,7 @@ assert.equal(metrics.outcomes.stopped, 1, "the goal stopped by the kill switch")
 console.log(`merged ${metrics.kpis.merged}, sessions ${metrics.sessions}, follow-ups per merged ${metrics.kpis.followUpsPerMerged}, agent ${metrics.time.agentHours} h`);
 
 step("A goal from a single task, with its PBI as context and its pull request linked to both");
-const fromTask = (await call<{ goal: Goal }>(API, "/api/tickets/104/start", { repoId: "orders-api", tier: "routine", note: "Keep it small" })).goal;
+const fromTask = (await call<{ goal: Goal }>(API, "/api/tickets/104/start", { repoId: "orders-api", note: "Keep it small" })).goal;
 assert.deepEqual([fromTask.source, fromTask.workItemId, fromTask.parentWorkItemId, fromTask.workItemType], ["ticket", 104, 101, "Task"]);
 assert.match(fromTask.description, /# Context: the Product Backlog Item this task belongs to/);
 assert.match(fromTask.description, /Keep it small/);
@@ -289,7 +289,7 @@ step("A vague task is checked by a read-only session first, waits for an answer,
 // The review queue holds one pull request; make room first.
 await call(ADO, `/_e2e/prs/${passed.prId}/complete`, {});
 await waitForStatus(r.id, "merged", 60);
-const p = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Planned e2e task", description: "End-to-end test task: a vague one, on purpose.", repoId: "orders-planned", tier: "routine" })).goal;
+const p = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Planned e2e task", description: "End-to-end test task: a vague one, on purpose.", repoId: "orders-planned" })).goal;
 assert.equal(p.stage, "design");
 const unclearP = await waitForStatus(p.id, "waiting");
 assert.equal(unclearP.waitingFor, "plan");
@@ -354,8 +354,8 @@ step("A goal built from an OpenSpec change: the planner drafts it, sessions take
 // The review queue holds one pull request; make room first.
 await call(ADO, `/_e2e/prs/${builtP.prId}/complete`, {});
 await waitForStatus(p.id, "merged", 60);
-const s = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Spec e2e task", description: "End-to-end test task: built from an OpenSpec change.", repoId: "orders-spec", tier: "routine" })).goal;
-assert.equal(s.stage, "design", "a goal of a tier that needs a change starts with the session that drafts it, without plan being on");
+const s = (await call<{ goal: Goal }>(API, "/api/goals", { title: "Spec e2e task", description: "End-to-end test task: built from an OpenSpec change.", repoId: "orders-spec" })).goal;
+assert.equal(s.stage, "design", "a goal in a repository that asks for a change starts with the session that drafts it, without plan being on");
 const builtS = await waitFor("the change's tasks to be done", async () => {
   const current = (await goal(s.id)).goal;
   if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
@@ -387,7 +387,7 @@ step("A task starts from a branch a person picks; another continues on that bran
 await call(ADO, `/_e2e/prs/${builtS.prId}/complete`, {});
 await waitForStatus(s.id, "merged", 60);
 type FakePr = { pullRequestId: number; sourceRefName: string; targetRefName: string; status: string };
-const start = { description: "End-to-end test task: starts from a branch a person picked.", repoId: "orders-api", tier: "routine" };
+const start = { description: "End-to-end test task: starts from a branch a person picked.", repoId: "orders-api" };
 // On a branch of its own, cut from linux: the repository's base branch handling is left out, and the pull request goes into linux.
 const own = (await call<{ goal: Goal }>(API, "/api/goals", { ...start, title: "Start branch e2e", startBranch: "linux", autoFix: true })).goal;
 assert.equal(own.startBranch, "linux");
@@ -525,7 +525,7 @@ await waitForStatus(rv.id, "merged", 60);
 console.log(`reviewed pull request ${byHand.pullRequestId}, opened by hand: 1 of ${rvDone.review?.findings.length} findings published by choice, nothing pushed`);
 
 step("An interactive session stays open: messages reach the same pod, and it delivers when the person finishes");
-const live = (await call<{ goal: Goal }>(API, "/api/goals", { title: "E2E: a conversation", description: "End-to-end test task: worked on in a conversation.", repoId: "orders-api", tier: "routine", interactive: true })).goal;
+const live = (await call<{ goal: Goal }>(API, "/api/goals", { title: "E2E: a conversation", description: "End-to-end test task: worked on in a conversation.", repoId: "orders-api", interactive: true })).goal;
 const liveWaiting = () => waitFor("the open session to wait for a message", async () => {
   const current = (await goal(live.id)).goal;
   return current.status === "running" && current.chat?.waiting && current.chat.inbox.length === 0 ? current : undefined;

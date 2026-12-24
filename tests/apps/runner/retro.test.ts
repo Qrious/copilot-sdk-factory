@@ -8,7 +8,7 @@ import { CHAT_OPENING, type Assignment, type KeptFix } from "@cf/shared";
 import { changeSince, takeover } from "../../../apps/runner/src/retro.ts";
 
 const assignment = (over: Partial<Assignment> = {}): Assignment => ({
-  goalId: "g1", title: "Add CSV export", description: "Export the order list.", tier: "routine", repoId: "orders-api", defaultBranch: "main",
+  goalId: "g1", title: "Add CSV export", description: "Export the order list.", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g1", gitPath: "/git/orders-api", path: "orders-api", alongside: [], commands: {}, model: "auto", timeoutMinutes: 45,
   commitName: "n", commitEmail: "e@example.invalid", interactive: { idleMinutes: 20, maxMinutes: 240 }, retro: {}, ...over,
 });

@@ -109,7 +109,7 @@ before(async () => {
     if (req.url?.includes("/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
     if (req.url?.includes("/catalog/")) return void res.end(JSON.stringify({ skills: [], mcpServers: [] }));
     const repoId = req.url?.endsWith("/g2") ? "plain" : "orders-api";
-    res.end(JSON.stringify({ id: "g1", title: "Fix the SonarQube issues", description: "", tier: "routine", repoId, branch: repoId === "plain" ? "feature/none" : "feature/export", sameBranch: true, ...(goalPr !== undefined ? { prId: goalPr } : {}), session: 1 }));
+    res.end(JSON.stringify({ id: "g1", title: "Fix the SonarQube issues", description: "", repoId, branch: repoId === "plain" ? "feature/none" : "feature/export", sameBranch: true, ...(goalPr !== undefined ? { prId: goalPr } : {}), session: 1 }));
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   const options = { config, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}` };

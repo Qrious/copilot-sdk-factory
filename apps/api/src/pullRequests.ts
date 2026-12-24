@@ -1,4 +1,4 @@
-import type { Goal, PrFeedback, PullRequestState } from "@cf/shared";
+import { readStanding, type Goal, type PrFeedback, type PullRequestState } from "@cf/shared";
 import type { PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 
 /** Asks the broker, which holds the Azure DevOps credential, about a goal's pull request. */
@@ -46,9 +46,9 @@ export class BrokerPullRequests implements PullRequestWatcher {
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`The broker answered ${response.status}: ${text.slice(0, 200)}`);
-    const seen = JSON.parse(text) as { state: PullRequestState; conflicts?: unknown; head?: unknown; feedback?: PrFeedback; feedbackProblem?: unknown };
+    const seen = JSON.parse(text) as { state: PullRequestState; conflicts?: unknown; head?: unknown; feedback?: PrFeedback; feedbackProblem?: unknown; standing?: unknown };
     return {
-      state: seen.state, ...(typeof seen.head === "string" ? { head: seen.head } : {}), ...(seen.conflicts === true ? { conflicts: true } : {}),
+      state: seen.state, ...(readStanding(seen.standing) ? { standing: readStanding(seen.standing) } : {}), ...(typeof seen.head === "string" ? { head: seen.head } : {}), ...(seen.conflicts === true ? { conflicts: true } : {}),
       ...(seen.feedback ? { feedback: seen.feedback } : {}), ...(typeof seen.feedbackProblem === "string" ? { feedbackProblem: seen.feedbackProblem } : {}),
     };
   }

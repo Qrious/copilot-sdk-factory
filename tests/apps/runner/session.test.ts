@@ -4,7 +4,7 @@ import type { Assignment } from "@cf/shared";
 import { prompt, testsFirstSection } from "../../../apps/runner/src/session.ts";
 
 const base: Assignment = {
-  goalId: "g", title: "Add export", description: "Add a CSV export.", tier: "routine", repoId: "orders-api", defaultBranch: "main",
+  goalId: "g", title: "Add export", description: "Add a CSV export.", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g-add-export", gitPath: "/git/orders-api", path: "repo", alongside: [], commands: { test: "dotnet test" }, model: "auto", timeoutMinutes: 5,
   commitName: "F", commitEmail: "f@f.invalid",
 };

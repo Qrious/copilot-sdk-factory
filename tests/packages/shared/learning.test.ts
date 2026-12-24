@@ -4,7 +4,7 @@ import { alike, chatLearning, evalCases, keywords, reviewLearning, suggestInstru
 import type { Goal, SavedInstruction, SessionEvent } from "../../../packages/shared/src/types.ts";
 
 const goal = (id: string, over: Partial<Goal> = {}): Goal => ({
-  id, title: `Goal ${id}`, description: `Task ${id}`, source: "adhoc", repoId: "orders-api", tier: "routine", stage: "review", status: "merged", branch: `factory/${id}`,
+  id, title: `Goal ${id}`, description: `Task ${id}`, source: "adhoc", repoId: "orders-api", stage: "review", status: "merged", branch: `factory/${id}`,
   createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-06T10:00:00.000Z", ...over,
 });
 let seq = 0;

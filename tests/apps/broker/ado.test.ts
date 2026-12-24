@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { RepoConfig } from "@cf/shared";
-import { FOR_SESSION, branchTip, createBranch, createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
+import { FOR_SESSION, branchTip, createBranch, createWorkItem, draftHtml, sprintsOn, findOpenPullRequest, getPullRequestDetails, getPullRequestState, standingOf, getPullRequestBuilds, getPullRequestComments, getPullRequestFeedback, updateWorkItem } from "../../../apps/broker/src/ado.ts";
 
 const repo = { id: "orders-api", project: "Source A", repository: "orders-api" } as RepoConfig;
 const org = "https://dev.azure.com/contoso";
@@ -177,11 +177,25 @@ test("creating a work item: one JSON patch to the configured project and type, a
 
 test("a pull request's state says when Azure DevOps found it in conflict with its target, for an open one only", async () => {
   answer([["/pullrequests/7", { status: "active", mergeStatus: "conflicts", lastMergeSourceCommit: { commitId: "abc" } }]]);
-  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc", conflicts: true });
+  const nobody = { draft: false, reviewers: 0, approved: 0, changesAsked: 0, requiredOpen: 0 };
+  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc", conflicts: true, standing: nobody });
   answer([["/pullrequests/7", { status: "active", mergeStatus: "succeeded", lastMergeSourceCommit: { commitId: "abc" } }]]);
-  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc" });
+  assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "active", head: "abc", standing: nobody });
   answer([["/pullrequests/7", { status: "completed", mergeStatus: "conflicts" }]]);
   assert.deepEqual(await getPullRequestState(org, repo, "pat", 7), { state: "completed" });
+});
+
+test("a pull request's state says whether it is still a draft and how its reviewers voted, in counts and without names", async () => {
+  answer([["/pullrequests/7", { status: "active", isDraft: true, reviewers: [] }]]);
+  assert.deepEqual((await getPullRequestState(org, repo, "pat", 7)).standing, { draft: true, reviewers: 0, approved: 0, changesAsked: 0, requiredOpen: 0 });
+  answer([["/pullrequests/7", { status: "active", isDraft: false, reviewers: [
+    { displayName: "Ada", vote: 10, isRequired: true }, { displayName: "Grace", vote: 5 }, { displayName: "Team", vote: 0, isRequired: true, isContainer: true },
+    { displayName: "Linus", vote: -5 }, { displayName: "Ken", vote: -10 }, { displayName: "Odd", vote: "yes" },
+  ] }]]);
+  const seen = await getPullRequestState(org, repo, "pat", 7);
+  assert.deepEqual(seen.standing, { draft: false, reviewers: 6, approved: 2, changesAsked: 2, requiredOpen: 1 });
+  assert.doesNotMatch(JSON.stringify(seen), /Ada|Grace|Linus/);
+  assert.deepEqual(standingOf({ isDraft: false, reviewers: "none" }), { draft: false, reviewers: 0, approved: 0, changesAsked: 0, requiredOpen: 0 });
 });
 
 test("a pull request is read as a person would name it: its branches without refs/heads, its address, and whether it comes from a fork", async () => {

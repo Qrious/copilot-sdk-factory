@@ -26,7 +26,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|chat\.opened|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|chat\.opened|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit)|needs\.(dismissed|restored))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -88,6 +88,8 @@ const OUTCOME_TITLE: Record<string, string> = {
   "plan.accepted": "Plan accepted",
   "workitem.asked": "You asked on the work item",
   "workitem.reread": "Work item read again",
+  "needs.dismissed": "Taken off Needs you",
+  "needs.restored": "Put back under Needs you",
   "plan.skipped": "No plan",
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",

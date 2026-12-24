@@ -23,3 +23,4 @@ export * from "./chat.ts";
 export * from "./retro.ts";
 export * from "./readiness.ts";
 export * from "./workItemQuestion.ts";
+export * from "./prStanding.ts";

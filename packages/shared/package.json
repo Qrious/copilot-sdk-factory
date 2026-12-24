@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts", "./types": "./src/types.ts", "./metrics": "./src/metrics.ts", "./usage": "./src/usage.ts", "./branchName": "./src/branchName.ts", "./review": "./src/review.ts", "./learning": "./src/learning.ts", "./sonarqube": "./src/sonarqube.ts",
-    "./chat": "./src/chat.ts", "./retro": "./src/retro.ts", "./readiness": "./src/readiness.ts", "./workItemQuestion": "./src/workItemQuestion.ts" },
+    "./chat": "./src/chat.ts", "./retro": "./src/retro.ts", "./readiness": "./src/readiness.ts", "./workItemQuestion": "./src/workItemQuestion.ts", "./prStanding": "./src/prStanding.ts" },
   "dependencies": { "yaml": "^2.8.0" }
 }

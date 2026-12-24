@@ -426,7 +426,7 @@ function ServerForm({ server, repos, onDone }: { server?: McpServerView; repos: 
         <label>
           Tools sessions may use
           <input value={tools} onChange={(e) => setTools(e.target.value)} placeholder="All tools" />
-          <span className="field-hint">Comma-separated; empty means all. Tools that only read are allowed; others follow the goal's tier.</span>
+          <span className="field-hint">Comma-separated; empty means all. A session may call every tool it sees, also one that changes something: list the tools here to keep it to those.</span>
         </label>
         <ScopeField repos={repos} value={scope} onChange={setScope} />
         {problem && <p className="banner" role="alert">{problem}</p>}

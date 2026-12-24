@@ -1,8 +1,8 @@
 import { RepoSelect } from "./RepoSelect.tsx";
-import { AutoFix, Interactive, ReviewChoice, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
+import { AutoFix, ChangeChoice, Interactive, ReviewChoice, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import DOMPurify from "dompurify";
 import { useEffect, useRef, useState } from "react";
-import type { Goal, Ticket, TicketDetail, Tier } from "@cf/shared/types";
+import type { Goal, Ticket, TicketDetail } from "@cf/shared/types";
 import { checkFirst, readiness, type Readiness, type ReadinessLevel } from "@cf/shared/readiness";
 import { getTicket, startTicket, type FactoryInfo } from "./api.ts";
 import { ModelSelect } from "./Model.tsx";
@@ -49,9 +49,9 @@ const LEVEL: Record<ReadinessLevel, { verdict: string; tone: string; tell: strin
 };
 
 /** What a goal from this item starts with: the readiness check, or building as it reads. */
-function firstStep(info: FactoryInfo, repoId: string, tier: Tier, level: ReadinessLevel): { check: boolean; text: string } {
+function firstStep(info: FactoryInfo, repoId: string, change: boolean, level: ReadinessLevel): { check: boolean; text: string } {
   const repo = info.repos.find((r) => r.id === repoId);
-  if (repo?.openspec.includes(tier)) return { check: true, text: "A session that only reads drafts an OpenSpec change first. You accept it before anything is built." };
+  if (repo?.openspec && change) return { check: true, text: "A session that only reads drafts an OpenSpec change first, and the item is built from it. What it leaves unclear waits for you under Needs you." };
   if (repo?.plan || checkFirst(info.plan.workItems, level)) {
     return { check: true, text: "A session that only reads checks it first: it proposes acceptance criteria and asks what is unclear. A clear item goes on to building by itself; an unclear one waits for you under Needs you." };
   }
@@ -69,7 +69,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
   const isTask = info.tickets.taskTypes.some((t) => t.toLowerCase() === ticket.type.toLowerCase());
   const existing = goals.find((g) => g.workItemId === ticket.id && ["queued", "running", "pr_open"].includes(g.status));
   const [repoId, setRepoId] = useState(() => guessRepo(ticket, info.repos));
-  const [tier, setTier] = useState<Tier>(() => info.repos.find((r) => r.id === guessRepo(ticket, info.repos))?.defaultTier ?? "routine");
+  const [change, setChange] = useState(true);
   const [start, setStart] = useState<Start>(NO_START);
   const [autoFix, setAutoFix] = useState(false);
   const [review, setReview] = useState(true);
@@ -81,7 +81,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
   const [problem, setProblem] = useState<string>();
   const repo = info.repos.find((r) => r.id === repoId);
   const level = result ? LEVEL[result.level] : undefined;
-  const first = result ? firstStep(info, repoId, tier, result.level) : undefined;
+  const first = result ? firstStep(info, repoId, change, result.level) : undefined;
 
   const verdict = result && level && (
     <>
@@ -123,7 +123,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
   }
   const chips = [
     repoId || "no repository",
-    tier,
+    ...(repo?.openspec ? [change ? "from an OpenSpec change" : "no OpenSpec change"] : []),
     model === info.models.default ? `model ${model}` : `model ${model} (picked)`,
     start.branch ? `from ${start.branch}` : `from ${repo?.baseBranch ?? repo?.defaultBranch ?? "the default branch"}`,
     interactive ? "as a conversation" : "runs by itself",
@@ -140,7 +140,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
           e.preventDefault();
           setBusy(true);
           setProblem(undefined);
-          startTicket(ticket.id, { repoId, tier, ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start, repo?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onStarted, (err: Error) => {
+          startTicket(ticket.id, { repoId, ...(change ? {} : { openspec: false }), ...(model !== info.models.default ? { model } : {}), ...(note.trim() ? { note: note.trim() } : {}), ...startBody(start, repo?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onStarted, (err: Error) => {
             setProblem(err.message);
             setBusy(false);
           });
@@ -157,14 +157,6 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
               Repository
               <RepoSelect repos={info.repos} value={repoId} onChange={setRepoId} />
             </label>
-            <label>
-              Tier
-              <select value={tier} onChange={(e) => setTier(e.target.value as Tier)}>
-                <option value="exploration">Exploration</option>
-                <option value="routine">Routine</option>
-                <option value="critical">Critical</option>
-              </select>
-            </label>
             <label className="wide">
               Model
               <ModelSelect models={info.models} value={model} onChange={setModel} />
@@ -172,6 +164,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
             <div className="wide">
               <StartBranch repo={repo} value={start} onChange={setStart} />
               <Interactive value={interactive} onChange={setInteractive} />
+              <ChangeChoice repo={repo} value={change} onChange={setChange} />
               <AutoFix value={autoFix} onChange={setAutoFix} />
               <ReviewChoice repo={repo} value={review} interactive={interactive} onChange={setReview} />
             </div>

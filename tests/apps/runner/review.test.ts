@@ -8,7 +8,7 @@ import { REVIEW_RULE } from "@cf/shared";
 import { askForVerdict, newNonce, reviewPrompt, rulesAt } from "../../../apps/runner/src/review.ts";
 
 const assignment: Assignment = {
-  goalId: "g", title: "Add export", description: "Add a CSV export.", tier: "routine", repoId: "orders-api", defaultBranch: "main",
+  goalId: "g", title: "Add export", description: "Add a CSV export.", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g-add-export", gitPath: "/git/orders-api", path: "repo", alongside: [], commands: { test: "dotnet test" }, model: "auto", timeoutMinutes: 20,
   commitName: "F", commitEmail: "f@f.invalid",
   review: { round: 1, rule: REVIEW_RULE, findings: [], authorSummary: "Added it.", maxRounds: 3, significantLines: 400, significantFiles: 15 },

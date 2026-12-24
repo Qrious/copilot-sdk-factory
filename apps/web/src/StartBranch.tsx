@@ -49,6 +49,24 @@ export function AutoFix({ value, onChange }: { value: boolean; onChange: (on: bo
  * repository where that is on. It can only be switched off here; where review
  * is off for the repository there is nothing to choose, and nothing is shown.
  */
+/** Whether this task is built from an OpenSpec change, where the repository's goals are. Off is for a quick task that changes no behaviour worth a spec. */
+export function ChangeChoice({ repo, value, onChange }: { repo: { openspec: boolean } | undefined; value: boolean; onChange: (on: boolean) => void }) {
+  if (!repo?.openspec) return null;
+  return (
+    <fieldset className="choice">
+      <label className="switch">
+        <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
+        Build from an OpenSpec change
+      </label>
+      <p className="field-hint">
+        {value
+          ? "A session that only reads drafts the proposal, the tasks and the spec deltas first, and the task is built from them."
+          : "Off: the task is built as it is asked, with no change written into the branch."}
+      </p>
+    </fieldset>
+  );
+}
+
 export function ReviewChoice({ repo, value, interactive, onChange }: { repo: { review: boolean } | undefined; value: boolean; interactive: boolean; onChange: (on: boolean) => void }) {
   if (!repo?.review) return null;
   return (

@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, TIERS, openspecFor, planOn, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, openspecFor, planOn, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -146,6 +146,12 @@ export function publicServer(options: PublicServerOptions): Server {
     const stopMatch = /^\/api\/goals\/([a-z0-9]+)\/stop$/.exec(path);
     if (stopMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.stop(stopMatch[1]!) });
 
+    // Taking something off Needs you, with a reason, and putting it back.
+    const needMatch = /^\/api\/goals\/([a-z0-9]+)\/needs\/(dismiss|restore)$/.exec(path);
+    if (needMatch && req.method === "POST") {
+      return sendJson(res, 200, { goal: needMatch[2] === "dismiss" ? await factory.dismissNeed(needMatch[1]!, await readJson(req)) : await factory.restoreNeed(needMatch[1]!) });
+    }
+
     const removeMatch = /^\/api\/goals\/([a-z0-9]+)\/remove$/.exec(path);
     if (removeMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.remove(removeMatch[1]!) });
 
@@ -160,10 +166,10 @@ export function publicServer(options: PublicServerOptions): Server {
       return sendJson(res, 200, {
         organization: config.azureDevOps.organization,
         repos: config.azureDevOps.repos.map((repo) => ({
-          id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default,
+          id: repo.id, project: repo.project, repository: repo.repository,
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}), review: reviewOn(config, repo),
           // What a task in it starts with, so the board can say so before it is started.
-          plan: planOn(config, repo), openspec: TIERS.filter((tier) => openspecFor(config, repo, tier)),
+          plan: planOn(config, repo), openspec: openspecFor(config, repo),
         })),
         plan: { workItems: config.plan.workItems },
         review: { maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, ...(config.review.model ? { model: config.review.model } : {}), comment: config.review.comment, publish: config.review.publish },

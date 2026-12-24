@@ -29,10 +29,10 @@ test("config: intake and write-back are checked, and absent unless given", () =>
   const plain = parseConfig(yaml("")).azureDevOps.tickets;
   assert.equal(plain.intake, undefined);
   assert.equal(plain.writeBack, undefined);
-  assert.deepEqual(parseConfig(yaml(", intake: { tag: factory, repo: orders-api, tier: routine }, writeBack: { started: In Progress, merged: Done }")).azureDevOps.tickets.writeBack, { started: "In Progress", merged: "Done", comment: true, questions: false });
+  assert.deepEqual(parseConfig(yaml(", intake: { tag: factory, repo: orders-api }, writeBack: { started: In Progress, merged: Done }")).azureDevOps.tickets.writeBack, { started: "In Progress", merged: "Done", comment: true, questions: false });
   assert.throws(() => parseConfig(yaml(", intake: { tag: 'a;b' }")), /tickets.intake.tag must be a tag name/);
   assert.throws(() => parseConfig(yaml(", intake: { tag: factory, repo: nope }")), /tickets.intake.repo names "nope"/);
-  assert.throws(() => parseConfig(yaml(", intake: { tag: factory, tier: huge }")), /tickets.intake.tier must be one of/);
+  assert.throws(() => parseConfig(yaml(", intake: { tag: factory, tier: routine }")), /tickets.intake.tier is no longer a setting: the factory has one mode/);
   assert.throws(() => parseConfig(yaml(", writeBack: { comment: maybe }")), /tickets.writeBack.comment/);
 });
 

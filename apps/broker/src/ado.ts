@@ -1,5 +1,5 @@
 import { adoAuthHeader } from "./adoAuth.ts";
-import { OWN_COMMENT, type BuildFailure, type DraftItem, type PrBuild, type PrComment, type PrFeedback, type PullRequestState, type RepoConfig } from "@cf/shared";
+import { OWN_COMMENT, type BuildFailure, type DraftItem, type PrBuild, type PrComment, type PrFeedback, type PrStanding, type PullRequestState, type RepoConfig } from "@cf/shared";
 
 /** Every request to Azure DevOps gets its header here: a PAT, or an Entra token (adoAuth.ts). */
 const basic = adoAuthHeader;
@@ -164,6 +164,23 @@ export interface PullRequestSeen {
   head?: string;
   /** Azure DevOps tried the merge and found conflicts with the target branch. */
   conflicts?: boolean;
+  /** For an open one: whether it is still a draft, and how its reviewers voted. */
+  standing?: PrStanding;
+}
+
+/** Whether an open pull request is a draft and how its reviewers voted, from what Azure DevOps returned for it. Votes: 10 and 5 approve, -5 waits for the author, -10 rejects. */
+export function standingOf(seen: { isDraft?: unknown; reviewers?: unknown }): PrStanding {
+  const reviewers = (Array.isArray(seen.reviewers) ? seen.reviewers : []).map((r) => {
+    const reviewer = (typeof r === "object" && r !== null ? r : {}) as { vote?: unknown; isRequired?: unknown };
+    return { vote: typeof reviewer.vote === "number" ? reviewer.vote : 0, required: reviewer.isRequired === true };
+  });
+  return {
+    draft: seen.isDraft === true,
+    reviewers: reviewers.length,
+    approved: reviewers.filter((r) => r.vote >= 5).length,
+    changesAsked: reviewers.filter((r) => r.vote < 0).length,
+    requiredOpen: reviewers.filter((r) => r.required && r.vote < 5).length,
+  };
 }
 
 /** An existing pull request, as a person would name it when asking for a review of it. */
@@ -212,10 +229,12 @@ export async function getPullRequestState(organization: string, repo: RepoConfig
   if (response.status === 203 || response.status === 401) throw new Error(REJECTED);
   const text = await response.text();
   if (!response.ok) throw new Error(`Azure DevOps did not return pull request ${id} (${response.status}): ${text.slice(0, 200)}`);
-  const seen = JSON.parse(text) as { status?: string; mergeStatus?: unknown; lastMergeSourceCommit?: { commitId?: unknown } };
+  const seen = JSON.parse(text) as { status?: string; mergeStatus?: unknown; lastMergeSourceCommit?: { commitId?: unknown }; isDraft?: unknown; reviewers?: unknown };
   const head = seen.lastMergeSourceCommit?.commitId;
   const conflicts = seen.status === "active" && seen.mergeStatus === "conflicts";
-  if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") return { state: seen.status, ...(typeof head === "string" ? { head } : {}), ...(conflicts ? { conflicts: true } : {}) };
+  if (seen.status === "active" || seen.status === "completed" || seen.status === "abandoned") {
+    return { state: seen.status, ...(typeof head === "string" ? { head } : {}), ...(conflicts ? { conflicts: true } : {}), ...(seen.status === "active" ? { standing: standingOf(seen) } : {}) };
+  }
   throw new Error(`Pull request ${id} has an unknown status "${seen.status}"`);
 }
 

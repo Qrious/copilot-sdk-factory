@@ -60,7 +60,7 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
       <h3>Repositories</h3>
       <table className="viz-table">
         <thead>
-          <tr><th>Id</th><th>Azure DevOps</th><th>Sessions start from</th><th>Pull requests to</th><th>Default tier</th><th>AI review</th></tr>
+          <tr><th>Id</th><th>Azure DevOps</th><th>Sessions start from</th><th>Pull requests to</th><th>OpenSpec</th><th>AI review</th></tr>
         </thead>
         <tbody>
           {info.repos.map((repo) => (
@@ -69,7 +69,7 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
               <td>{repo.project} / {repo.repository}</td>
               <td><code>{repo.baseBranch ?? repo.defaultBranch}</code></td>
               <td><code>{repo.defaultBranch}</code></td>
-              <td>{repo.defaultTier}</td>
+              <td>{repo.openspec ? "on" : "off"}</td>
               <td>{repo.review ? "on" : "off"}</td>
             </tr>
           ))}

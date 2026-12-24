@@ -53,7 +53,7 @@ test("openspec: the CLI's verdict on the change is valid, invalid with what it s
 });
 
 test("openspec: a build session is told to work through the tasks, tick what is done, and leave the main specs alone", () => {
-  const assignment = { goalId: "g1", title: "Export", description: "Add it.", tier: "routine", repoId: "orders-api", defaultBranch: "main", branch: "factory/g1", path: "repo", alongside: [], commands: {}, timeoutMinutes: 30, openspec: { changeId: "g1-export", tasksPerSession: 2 } } as unknown as Assignment;
+  const assignment = { goalId: "g1", title: "Export", description: "Add it.", repoId: "orders-api", defaultBranch: "main", branch: "factory/g1", path: "repo", alongside: [], commands: {}, timeoutMinutes: 30, openspec: { changeId: "g1-export", tasksPerSession: 2 } } as unknown as Assignment;
   const section = openspecSection(assignment).join("\n");
   assert.match(section, /`openspec\/changes\/g1-export\/`/);
   assert.match(section, /at most 2 in this session/);

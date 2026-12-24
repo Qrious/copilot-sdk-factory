@@ -41,7 +41,7 @@ Each artifact is committed when it is accepted, and that commit starts the next 
 |---|---|---|---|---|
 | Plan | explore, then the proposal | `proposal.md` (Intent, Scope, Approach) + the PBI | You with Copilot, in the wizard | You accept the proposal (PBI gets `factory:ready`) |
 | Design | continue: delta specs, then design | `specs/<capability>/spec.md` (ADDED / MODIFIED / REMOVED requirements with scenarios), `design.md` | Copilot | `openspec validate --strict` passes, then you approve |
-| Build | continue: tasks, then apply | `tasks.md`, the diff, tests; checkboxes ticked as work lands | Copilot | You accept `tasks.md` (auto for the exploration tier) |
+| Build | continue: tasks, then apply | `tasks.md`, the diff, tests; checkboxes ticked as work lands | Copilot | You accept `tasks.md` |
 | Test | verify, plus the repo's build, test and lint commands | verify report, test results | Copilot | Commands pass; no CRITICAL verify finding |
 | Deploy | PR, review, archive | PR + findings; on approval the change is archived, which merges the deltas into `openspec/specs/` | Copilot, then people | People approve and merge in Azure DevOps |
 | Maintain | Not in v1 | | | |
@@ -72,29 +72,33 @@ The agent does the writing through the skills OpenSpec generates for Copilot
 (`.github/skills/openspec-*`, from `openspec init --tools github-copilot`). The
 factory uses the expanded profile, because its one-artifact-at-a-time `continue`
 step is what lets a gate sit between artifacts; `propose` (everything in one
-step) is used for the exploration tier only.
+step) is not used.
 
-**What is built of this, and how it differs.** The flow above has the agent write each artifact through OpenSpec's skills, with a gate between them. What is built is narrower and keeps the session that drafts read only: the plan session answers with the proposal, the deltas and the tasks as data, the API checks them (`readProposal`), a person accepts them for the tiers in `openspec.approve`, and the runner writes the files (`changeFiles`). So there is one gate, on the whole change, and the agent never authors the proposal it is then held to. Of the CLI only `validate --strict` is used, by the runner before delivery. Build sessions take the tasks a few at a time, and the broker reads the ticks from its own fetch of the branch to decide whether another session follows. Archive and `openspec init` are left to a person: the main specs are a protected path.
+**What is built of this, and how it differs.** The flow above has the agent write each artifact through OpenSpec's skills, with a gate between them. What is built is narrower and keeps the session that drafts read only: the plan session answers with the proposal, the deltas and the tasks as data, the API checks them (`readProposal`), a person accepts them when `openspec.approve` is on, and the runner writes the files (`changeFiles`). So there is one gate, on the whole change, and the agent never authors the proposal it is then held to. Of the CLI only `validate --strict` is used, by the runner before delivery. Build sessions take the tasks a few at a time, and the broker reads the ticks from its own fetch of the branch to decide whether another session follows. Archive and `openspec init` are left to a person: the main specs are a protected path.
 
 Conventions:
 
 - Change id: `<work-item-id>-<slug>`, for example `48213-order-export-csv`.
-- `.openspec.yaml` in the change carries `x-tracker: AB#48213`, `x-tier` and `x-goal` (OpenSpec ignores `x-` keys).
+- `.openspec.yaml` in the change carries `x-tracker: AB#48213` and `x-goal` (OpenSpec ignores `x-` keys).
 - A change with no behaviour change (refactor, tooling) sets `skip_specs: true`; the wizard asks, the agent does not decide this itself.
 - Archive is the last commit on the PR branch, made after the review pass. Main then always has specs that match the code, and two changes that touched the same requirement show up as an ordinary merge conflict in `openspec/specs/`.
 - A repo that has no `openspec/` yet gets a one-off onboarding PR (`openspec init`, a `config.yaml` with the repo's context and rules). Specs start empty and grow one change at a time.
 
-### Risk tiers
+### One mode
 
-Every goal carries a tier, set in the wizard and changeable until Build starts.
+The first design gave every goal a risk tier (exploration, routine, critical),
+with more gates and a stricter permission handler per tier. In use the
+stricter tiers refused harmless commands (changing directory, listing package
+sources, reading a package index) and bought no safety, because the handler is
+not the boundary: the pod, the broker and the egress gateway are. So the
+tiers are gone and the factory has one mode, which is what exploration was. A
+session may run any command and call any configured tool; what that reaches
+is the fence's to decide.
 
-| Tier | Example | Gates you hold | Permission handler |
-|---|---|---|---|
-| Exploration | prototype, spike, throwaway script | proposal only; result is a branch, PR optional | permissive inside the workspace |
-| Routine | small, well-tested change | proposal, specs and design, tasks, PR | default rules |
-| Critical | auth, payments, data migrations, pipelines | every stage, plus each escalated action | strict; unknown commands always ask |
-
-Per repo, path patterns can force a tier (`**/Auth/**` → critical).
+What the tiers decided besides permissions has its own switch now: whether a
+repository's goals are built from an OpenSpec change (`openspec.enabled`, a
+repository's `openspec`, and per task on the board), and whether a proposal
+waits for a person (`openspec.approve`, or `plan.gate: ask`).
 
 ### The unit of work: the backlog item, with Tasks as scope
 
@@ -300,19 +304,24 @@ runner answer those requests in code, which is the reason to use it.
 
 The runner is a small program in the session image. It:
 
-1. Reads its assignment (goal, change id, the artifact or step to do, repo, tier) from the broker.
+1. Reads its assignment (goal, change id, the artifact or step to do, repo) from the broker.
 2. Starts a Copilot session with the stage's system message, the factory's skills, the repo as working directory, and its hooks and permission handler.
 3. Streams every session event to the collector and the API.
 4. Ends by pushing the branch with the stage's artifact and handing back a result record.
 
 ### Decision ladder
 
+**What is built of this.** Rung 1, and then everything else is allowed: the
+factory has one mode (see One mode above), so there is no tier policy, no
+classifier and no asking a person. The ladder below is the first design, kept
+for the reasoning; rungs 3 and 4 are not built and are not planned as written.
+
 Each tool call goes through `onPreToolUse` and the permission callback. The
 handler resolves it at the first rung that has an answer:
 
-1. **Hard deny.** Never allowed in any tier: changing remotes, credential files wherever they are, `az`, `kubectl`, deploy and publish commands, editing protected paths (pipelines, `openspec/specs/**` before the archive step, other goals' change folders, and artifacts of stages already accepted unless the update step is running).
+1. **Hard deny.** Never allowed: changing remotes, credential files wherever they are, `az`, `kubectl`, deploy and publish commands, editing protected paths (pipelines, `openspec/specs/**` before the archive step, other goals' change folders, and artifacts of stages already accepted unless the update step is running).
 2. **Rule allow.** Reads and writes inside the workspace; the repo's declared build, test, lint and format commands; git, including `git push` to the assigned repo; package restore through the feed proxy and the allowlisted public registries.
-3. **Tier policy.** Exploration allows unknown shell commands inside the workspace. Routine allows them if a classifier call (a cheap model, given the command, the plan and the tier) rates them consistent with the plan. Critical skips the classifier.
+3. **Tier policy (first design, not built).** Exploration allows unknown shell commands inside the workspace. Routine allows them if a classifier call (a cheap model, given the command, the plan and the tier) rates them consistent with the plan. Critical skips the classifier.
 4. **Ask a person.** The request is parked, shows up in the UI's inbox with the command, the plan step it belongs to and the classifier's view, and waits up to a timeout. No answer means deny, and the agent is told why so it can try another way.
 
 Answers given in the inbox can be saved as a rule for that repo ("always allow
@@ -345,7 +354,6 @@ azureDevOps:
       defaultBranch: main
       match: { areaPath: "Tickets\\Orders" }        # how a PBI finds its repo
       commands: { build: "dotnet build", test: "dotnet test", lint: "dotnet format --verify-no-changes" }
-      tier: { default: routine, critical: ["**/Auth/**", "**/Migrations/**"] }
     - id: portal-web
       project: <SourceProjectB>
       ...
@@ -377,15 +385,15 @@ person per merged pull request.
 
 | View | Shows |
 |---|---|
-| Line | What needs you, as a card each, on top. Then the line: your backlog (Tasks grouped under their item, each item with what its own fields say about building from it), and goals under Check, Build, Review and Yours, with what ended this week. A work item opens next to "Ready for the factory?", where it is started. A goal opens as a page: where it stands, its sessions as a conversation, the acceptance criteria, the AI review. |
-| Needs you | Everything waiting on you, in full: gates to approve, pull requests to review, parked permission requests, readiness problems on incoming PBIs (Phase 3) |
+| Line | What needs you, as a card each, on top. Then the line: your backlog (Tasks grouped under their item, each item with what its own fields say about building from it), and goals under Check, Build, Review, Yours and With reviewers (a pull request a person published, until a reviewer asks for changes or approves), with what ended this week. A work item opens next to "Ready for the factory?", where it is started. A goal opens as a page: where it stands, its sessions as a conversation, the acceptance criteria, the AI review. |
+| Needs you | Everything waiting on you, in full, and nothing that waits on somebody else; anything can be taken off with a reason and put back: gates to approve, pull requests to review, parked permission requests, readiness problems on incoming PBIs (Phase 3) |
 | Learning | The autonomy rate per week, what was said more than once, what merges say about the review, what the factory was missing in a conversation and the change made in it |
 | Metrics | Speed (ready to merged, time per stage, time waiting on a person against time waiting on the agent), quality (pull requests abandoned or reverted), autonomy (follow-ups, refusals and person touches per merged pull request), cost (tokens per goal), all as weekly trends and per repository; later the skills table (section 7) |
 | Settings | Session pods, queue, limits, pause, egress denials, PAT expiry, instructions, component health |
 
 The goal view (proposal, delta specs, design and tasks beside the PBI, with
-task checkboxes filling in live) and Settings (repo mapping, learned rules,
-tier patterns) arrive with Phases 2 and 3.
+task checkboxes filling in live) and Settings (repo mapping, learned rules)
+arrive with Phases 2 and 3.
 
 ### The goal wizard
 
@@ -393,20 +401,19 @@ A conversation with a form filling in beside it, not a form with a chat bolted o
 
 1. **Source.** Start from an existing PBI, a new idea, or an ad hoc task.
 2. **Interview.** This is OpenSpec's explore step: it thinks with you and writes no code. The agent asks what an analyst would ask: the problem, the outcome wanted, who and what is affected, constraints, what success looks like. It reads the candidate repos (read-only session) so its questions are about the real code.
-3. **Readiness check.** A goal is ready when it has: a problem statement, a measurable outcome, acceptance criteria that can each be tested, named repos, a tier, and no open question marked blocking. The wizard shows what is missing and keeps asking until it is not, or you overrule it.
+3. **Readiness check.** A goal is ready when it has: a problem statement, a measurable outcome, acceptance criteria that can each be tested, named repos, and no open question marked blocking. The wizard shows what is missing and keeps asking until it is not, or you overrule it.
 4. **Size check.** Too big (several independent outcomes) gets a proposal to split into PBIs under a Feature. Too small for a ticket is offered as ad hoc.
 5. **Write.** Creates or updates the PBI (title, description, acceptance criteria, area path, tags), creates the OpenSpec change and commits `proposal.md`. You accept, and Design starts.
 
-Ad hoc tasks take the same steps with a shorter interview, default to the
-exploration tier, and by default still create a PBI so the work is traceable.
-"No ticket" is allowed for exploration only.
+Ad hoc tasks take the same steps with a shorter interview, and by default
+still create a PBI so the work is traceable.
 
 ## 7. Telemetry
 
 The runner turns SDK session events and hook calls into OpenTelemetry spans and
 sends them to the collector. One trace per session; spans for turns, tool calls
 and permission decisions. Every span carries: goal, work item, repo, stage,
-tier, model, and the skills (name and version) loaded in the session.
+model, and the skills (name and version) loaded in the session.
 
 ### What is measured
 
@@ -449,7 +456,7 @@ cases. Rerun the eval set whenever a skill, rule or model changes.
 - Repo context: `AGENTS.md` / `.github/copilot-instructions.md` in each source repo, kept under a page: build, test and lint commands, conventions, what the agent gets wrong. A correction made twice goes in here.
 - The stage work is done by OpenSpec's generated skills in each source repo (`.github/skills/openspec-*`), pinned to one OpenSpec version across repos and refreshed with `openspec update`. Repo-specific guidance for them goes in `openspec/config.yaml` (`context`, and `rules` per artifact).
 - The factory's own skills live in this repo under `skills/` (`goal-interview` for the wizard, `reviewer`) and are versioned by commit. They are mounted into every session, so a change reaches the next session without touching the source repos.
-- Skills and MCP servers are also managed on the board (Settings), per repository or for all, and switched on or off without a deploy. They are stored on the control side. A skill becomes a `SKILL.md` in a folder outside the repository, given to the session as a skill directory (`skills.directories` in the Copilot SDK); the chat shows when one is used. An MCP server goes in the session's `mcp.servers`. A remote one (streamable HTTP) is reached only through the broker: the session gets a broker path and calls it with its own session token, and the broker forwards to the server with the server's stored headers, so an API key never enters a pod and the server needs no place on the egress allowlist. The broker forwards to the configured address exactly (a session cannot add a path or a query), only while the session runs, and asks the API for the repository's servers on every request instead of keeping them. A remote server can also use OAuth sign-in: a person signs in from the board in their own browser, the API runs the flow (metadata discovery, client registration where the server allows it, PKCE; `https` only and no redirect followed; the callback's state is taken from the store in one step before the code is traded, so it works once) and keeps and renews the tokens, and the broker is handed only a current access token as an `Authorization` header. A server nobody is signed in to is left out of a session. A local one (a command in the pod) gets no secrets and reaches only allowlisted hosts. Every MCP tool call goes through the permission handler: only configured servers, read-only tools by rule, the rest by tier.
+- Skills and MCP servers are also managed on the board (Settings), per repository or for all, and switched on or off without a deploy. They are stored on the control side. A skill becomes a `SKILL.md` in a folder outside the repository, given to the session as a skill directory (`skills.directories` in the Copilot SDK); the chat shows when one is used. An MCP server goes in the session's `mcp.servers`. A remote one (streamable HTTP) is reached only through the broker: the session gets a broker path and calls it with its own session token, and the broker forwards to the server with the server's stored headers, so an API key never enters a pod and the server needs no place on the egress allowlist. The broker forwards to the configured address exactly (a session cannot add a path or a query), only while the session runs, and asks the API for the repository's servers on every request instead of keeping them. A remote server can also use OAuth sign-in: a person signs in from the board in their own browser, the API runs the flow (metadata discovery, client registration where the server allows it, PKCE; `https` only and no redirect followed; the callback's state is taken from the store in one step before the code is traded, so it works once) and keeps and renews the tokens, and the broker is handed only a current access token as an `Authorization` header. A server nobody is signed in to is left out of a session. A local one (a command in the pod) gets no secrets and reaches only allowlisted hosts. Every MCP tool call goes through the permission handler: only configured servers, and of those every tool a session sees.
 - The session image carries the pinned `openspec` CLI with its telemetry and update check switched off (`OPENSPEC_TELEMETRY=0`, `OPENSPEC_NO_UPDATE_CHECK=1`).
 - Policy that must always hold is a hook or a handler rule, not a skill. Skills are advisory.
 
@@ -489,7 +496,7 @@ piece that would move if another one fits better.
 
 **Phase 2: tickets, the wizard and the OpenSpec flow.** Intake polling, repo routing, the wizard with the readiness check, the change state machine on `openspec status`, Plan/Design/Build gates in the UI, write-back to Azure DevOps.
 
-**Phase 3: the handler.** Decision ladder, inbox, learned rules, tiers, classifier in shadow mode.
+**Phase 3: the handler.** Inbox and learned rules. The decision ladder's tier policy and classifier were dropped with the tiers.
 
 **Phase 4: telemetry.** Collector, stage metrics, skills table, baseline import from Azure DevOps.
 

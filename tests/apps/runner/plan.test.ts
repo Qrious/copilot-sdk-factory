@@ -7,7 +7,7 @@ import type { Assignment } from "@cf/shared";
 import { planPrompt, runPlan } from "../../../apps/runner/src/plan.ts";
 
 const assignment = (over: Partial<Assignment> = {}): Assignment => ({
-  goalId: "g1", title: "Add CSV export", description: "Add a CSV export to the orders list.", tier: "routine", repoId: "orders-api", defaultBranch: "main",
+  goalId: "g1", title: "Add CSV export", description: "Add a CSV export to the orders list.", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g1", gitPath: "/git/orders-api", path: "orders-api", alongside: [], commands: {}, model: "auto", timeoutMinutes: 10,
   commitName: "n", commitEmail: "e@example.invalid", plan: { round: 1, history: [] }, ...over,
 });

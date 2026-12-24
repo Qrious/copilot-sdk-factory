@@ -2,11 +2,13 @@ import type { FactoryStatus, Goal } from "@cf/shared/types";
 import type { FactoryInfo } from "./api.ts";
 import { DraftCard } from "./Draft.tsx";
 import { useState } from "react";
-import { acceptPlan, askOnWorkItem, decideBudget, rereadWorkItem, sendFeedback } from "./api.ts";
+import { acceptPlan, askOnWorkItem, decideBudget, rereadWorkItem, restoreNeed, sendFeedback } from "./api.ts";
 import { QUESTION_LIMIT, questionDraft } from "@cf/shared/workItemQuestion";
 import { STATUS, age, safeLink } from "./format.ts";
 import { ReviewChip } from "./Review.tsx";
-import { waitingLine } from "./needs.ts";
+import { dismissKey, setAside, waitingLine, withReviewers } from "./needs.ts";
+import { standingText } from "@cf/shared/prStanding";
+import { Dismiss } from "./Line.tsx";
 
 /**
  * Everything waiting on you. In a dark factory this is the main screen, and
@@ -14,9 +16,15 @@ import { waitingLine } from "./needs.ts";
  * that ended without one, and a stop trigger; Phases 2 and 3 add the gates
  * (accepting a proposal or tasks) and parked permission requests.
  */
-export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: Goal[]; status?: FactoryStatus; now: number; info?: FactoryInfo; onOpen: (goalId: string) => void; onChanged?: () => void }) {
+export function Inbox({ goals: everything, status, now, info, onOpen, onChanged }: { goals: Goal[]; status?: FactoryStatus; now: number; info?: FactoryInfo; onOpen: (goalId: string) => void; onChanged?: () => void }) {
   const [busy, setBusy] = useState<string>();
   const [problem, setProblem] = useState<string>();
+  // What you took off, with your reason: listed at the end, and left out of everything above it.
+  const aside = setAside(everything);
+  const goals = everything.filter((goal) => !aside.includes(goal));
+  // Pull requests you published wait on their reviewers, not on you.
+  const parked = withReviewers(goals);
+  const dismiss = (goal: Goal) => <Dismiss need={{ goalId: goal.id, key: dismissKey(goal), title: goal.title }} />;
   // Comments people left on a pull request, which the agent has not been told yet.
   const commented = goals.filter((g) => (g.feedback?.pending.length ?? 0) > 0 && g.status !== "merged" && g.status !== "abandoned");
   // Goals no session works on until you have said something: a plan to accept, or questions about the task.
@@ -40,12 +48,12 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
   const open = goals.filter((g) => g.status === "pr_open").sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   // A review the factory could not settle needs a decision before the pull request is worth reading.
   const heldReviews = open.filter((g) => g.review?.state === "held" && !g.followUp);
-  const reviews = open.filter((g) => !heldReviews.includes(g));
+  const reviews = open.filter((g) => !heldReviews.includes(g) && !parked.includes(g));
   const fortnight = now - 14 * 86_400_000;
   const ended = goals
     .filter((g) => (g.status === "failed" || g.status === "stopped" || g.status === "no_changes") && Date.parse(g.updatedAt) >= fortnight)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const nothing = open.length === 0 && ended.length === 0 && commented.length === 0 && waiting.length === 0 && !(status?.paused && status.by === "trigger");
+  const nothing = reviews.length === 0 && heldReviews.length === 0 && ended.length === 0 && commented.length === 0 && waiting.length === 0 && !(status?.paused && status.by === "trigger");
 
   const row = (goal: Goal, action: string) => {
     const pr = safeLink(goal.prUrl);
@@ -67,6 +75,7 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
             </a>
           )}
           <button onClick={() => onOpen(goal.id)}>{action}</button>
+          {!parked.includes(goal) && dismiss(goal)}
         </div>
       </li>
     );
@@ -145,6 +154,7 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
                   {goal.waitingFor === "plan" && (
                     <button className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={busy === goal.id} onClick={() => void act(goal, false, "plan")}>{goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}</button>
                   )}
+                  {dismiss(goal)}
                 </div>
               </li>
             ))}
@@ -174,6 +184,7 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
                 <div className="inbox-actions">
                   <button disabled={busy === goal.id} onClick={() => void act(goal, true)}>Put aside</button>
                   <button className="primary" disabled={busy === goal.id || goal.status !== "pr_open"} title={goal.status === "pr_open" ? undefined : "A session is still going"} onClick={() => void act(goal, false)}>Send to the agent</button>
+                  {dismiss(goal)}
                 </div>
               </li>
             ))}
@@ -198,6 +209,45 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
           <h3>Sessions that ended without a pull request <span className="count">{ended.length}</span></h3>
           <p className="muted hint">From the last two weeks. Reply to try again, or leave them.</p>
           <ul className="inbox">{ended.map((g) => row(g, "Open and reply"))}</ul>
+        </>
+      )}
+      {parked.length > 0 && (
+        <>
+          <h3>With reviewers <span className="count">{parked.length}</span></h3>
+          <p className="muted hint">Pull requests you published. They wait on somebody else and are not counted as needing you; one comes back when a reviewer asks for changes or approves.</p>
+          <ul className="inbox quiet-list">
+            {parked.map((goal) => (
+              <li key={goal.id} className="inbox-row">
+                <div>
+                  <button className="link" onClick={() => onOpen(goal.id)}>{goal.title}</button>
+                  <span className="muted">{goal.repoId} · {standingText(goal)} · {age(goal.updatedAt, now)}</span>
+                </div>
+                <div className="inbox-actions">
+                  {safeLink(goal.prUrl) && <a href={safeLink(goal.prUrl)} target="_blank" rel="noreferrer noopener">Open pull request</a>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {aside.length > 0 && (
+        <>
+          <h3>Set aside by you <span className="count">{aside.length}</span></h3>
+          <p className="muted hint">What you took off Needs you, with your reason. Something new on the goal shows again by itself.</p>
+          <ul className="inbox quiet-list">
+            {aside.map((goal) => (
+              <li key={goal.id} className="inbox-row">
+                <div>
+                  <button className="link" onClick={() => onOpen(goal.id)}>{goal.title}</button>
+                  <span className="muted">{goal.repoId} · <span className={`status ${goal.status}`}>{STATUS[goal.status]}</span> · set aside, {age(goal.dismissed!.at, now)}</span>
+                  <span className="inbox-summary">{goal.dismissed!.reason}</span>
+                </div>
+                <div className="inbox-actions">
+                  <button disabled={busy === goal.id} onClick={() => { setBusy(goal.id); restoreNeed(goal.id).catch((error: Error) => setProblem(error.message)).finally(() => setBusy(undefined)); }}>Put back</button>
+                </div>
+              </li>
+            ))}
+          </ul>
         </>
       )}
       <p className="muted hint inbox-later">

@@ -1,4 +1,4 @@
-import type { Goal, Tier } from "@cf/shared/types";
+import type { Goal } from "@cf/shared/types";
 import { useEffect, useRef, useState } from "react";
 import { approveDraft, createDraft, type FactoryInfo } from "./api.ts";
 import { ModelSelect } from "./Model.tsx";
@@ -80,7 +80,6 @@ export function DraftCard({ goal, info, onChanged, onReply }: { goal: Goal; info
   const [description, setDescription] = useState(item?.description ?? "");
   const [criteria, setCriteria] = useState((item?.acceptanceCriteria ?? []).join("\n"));
   const [outOfScope, setOutOfScope] = useState((item?.outOfScope ?? []).join("\n"));
-  const [tier, setTier] = useState<Tier>(goal.tier);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   // A new draft from the session replaces what is in the fields.
@@ -96,7 +95,7 @@ export function DraftCard({ goal, info, onChanged, onReply }: { goal: Goal; info
   const approve = (start: boolean) => {
     setBusy(true);
     setProblem(undefined);
-    approveDraft(goal.id, { item: { title, description, acceptanceCriteria: lines(criteria), outOfScope: lines(outOfScope) }, start, tier }).then(
+    approveDraft(goal.id, { item: { title, description, acceptanceCriteria: lines(criteria), outOfScope: lines(outOfScope) }, start }).then(
       () => onChanged?.(),
       (e: Error) => {
         setProblem(e.message);
@@ -158,11 +157,6 @@ export function DraftCard({ goal, info, onChanged, onReply }: { goal: Goal; info
             <button disabled={busy} onClick={() => approve(false)}>
               Create the {what}
             </button>
-            <select value={tier} onChange={(e) => setTier(e.target.value as Tier)} aria-label="Tier to start it with" disabled={busy}>
-              <option value="exploration">Exploration</option>
-              <option value="routine">Routine</option>
-              <option value="critical">Critical</option>
-            </select>
             <button className="primary" disabled={busy} onClick={() => approve(true)}>
               Create and start
             </button>

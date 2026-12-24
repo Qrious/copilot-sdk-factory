@@ -4,7 +4,7 @@ import { autonomyLevel, computeMetrics, failureCause, median, weekOf } from "../
 import type { Goal, SessionEvent } from "../../../packages/shared/src/types.ts";
 
 const goal = (id: string, status: Goal["status"], createdAt: string, extra: Partial<Goal> = {}): Goal => ({
-  id, title: id, description: "d", source: "adhoc", repoId: "orders-api", tier: "routine", stage: "review", status, branch: `b/${id}`, createdAt, updatedAt: createdAt, ...extra,
+  id, title: id, description: "d", source: "adhoc", repoId: "orders-api", stage: "review", status, branch: `b/${id}`, createdAt, updatedAt: createdAt, ...extra,
 });
 let seq = 0;
 const ev = (goalId: string, at: string, type: string, text = "", data?: Record<string, unknown>): SessionEvent => ({ goalId, seq: ++seq, at, type, text, ...(data ? { data } : {}) });

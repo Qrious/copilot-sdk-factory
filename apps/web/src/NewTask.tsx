@@ -1,22 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { Goal, Tier } from "@cf/shared/types";
+import type { Goal } from "@cf/shared/types";
 import { RepoSelect } from "./RepoSelect.tsx";
 import { ModelCards } from "./Model.tsx";
-import { AutoFix, Interactive, ReviewChoice, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
+import { AutoFix, ChangeChoice, Interactive, ReviewChoice, NO_START, StartBranch, startBody, type Start } from "./StartBranch.tsx";
 import { createTask, type FactoryInfo } from "./api.ts";
-
-const TIER_CHOICES: Array<{ id: Tier; title: string; hint: string }> = [
-  { id: "exploration", title: "Exploration", hint: "Any command inside the workspace." },
-  { id: "routine", title: "Routine", hint: "Only git and the repository's declared commands." },
-  { id: "critical", title: "Critical", hint: "The same rules as routine for now." },
-];
 
 /** A task that is not a work item: one session in the repository you pick. */
 export function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClose: () => void; onCreated: (goal: Goal) => void }) {
   const [repoId, setRepoId] = useState(info.repos[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [tier, setTier] = useState<Tier>("exploration");
+  const [change, setChange] = useState(true);
   const [model, setModel] = useState(info.models.default);
   const [start, setStart] = useState<Start>(NO_START);
   const [autoFix, setAutoFix] = useState(false);
@@ -33,7 +27,7 @@ export function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClo
     event.preventDefault();
     setBusy(true);
     setProblem(undefined);
-    createTask({ repoId, title, description, tier, ...(model !== info.models.default ? { model } : {}), ...startBody(start, info.repos.find((repo) => repo.id === repoId)?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
+    createTask({ repoId, title, description, ...(change ? {} : { openspec: false }), ...(model !== info.models.default ? { model } : {}), ...startBody(start, info.repos.find((repo) => repo.id === repoId)?.defaultBranch), ...(autoFix ? { autoFix: true } : {}), ...(review ? {} : { review: false }), ...(interactive ? { interactive: true } : {}) }).then(onCreated, (e: Error) => {
       setProblem(e.message);
       setBusy(false);
     });
@@ -65,17 +59,7 @@ export function NewTask({ info, onClose, onCreated }: { info: FactoryInfo; onClo
         <Interactive value={interactive} onChange={setInteractive} />
         <AutoFix value={autoFix} onChange={setAutoFix} />
         <ReviewChoice repo={info.repos.find((repo) => repo.id === repoId)} value={review} interactive={interactive} onChange={setReview} />
-        <fieldset className="choice">
-          <legend>Tier</legend>
-          <div className="segmented wide">
-            {TIER_CHOICES.map((choice) => (
-              <button type="button" key={choice.id} className={tier === choice.id ? "on" : ""} aria-pressed={tier === choice.id} onClick={() => setTier(choice.id)}>
-                {choice.title}
-              </button>
-            ))}
-          </div>
-          <p className="field-hint">{TIER_CHOICES.find((choice) => choice.id === tier)?.hint}</p>
-        </fieldset>
+        <ChangeChoice repo={info.repos.find((repo) => repo.id === repoId)} value={change} onChange={setChange} />
         {problem && (
           <p className="banner" role="alert">
             {problem}

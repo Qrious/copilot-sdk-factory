@@ -39,7 +39,7 @@ before(async () => {
       if (req.url?.includes("/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
       if (req.url?.includes("/catalog/")) return void res.end(JSON.stringify({ skills: [{ id: "s", name: "a-skill", description: "d", body: "b", enabled: true, repos: "all" }], mcpServers: [] }));
       res.end(JSON.stringify({
-        id: "g1", title: "Add CSV export", description: "Details", tier: "routine", repoId: "orders-api", branch: "factory/g1-add-csv-export", model: "claude-sonnet-4.5",
+        id: "g1", title: "Add CSV export", description: "Details", repoId: "orders-api", branch: "factory/g1-add-csv-export", model: "claude-sonnet-4.5",
         reviewed: true, review: { round: 1, findings: [], authorSummary: "Added it." }, session: 1,
       }));
     });

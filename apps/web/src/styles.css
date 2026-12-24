@@ -753,3 +753,15 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
   .ticket-cols { grid-template-columns: minmax(0, 1fr); }
   .card.ready-card { position: static; }
 }
+
+/* Taking something off Needs you, with a reason */
+.need-actions .dismiss-open { margin-left: auto; }
+.dismiss { flex: 1 1 100%; display: flex; flex-direction: column; gap: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--line); text-align: left; }
+.dismiss label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.82rem; color: var(--muted); }
+.dismiss-reasons { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.dismiss-reasons button { border: 1px solid var(--line); border-radius: 999px; padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+.dismiss-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.dismiss .banner { margin: 0; }
+.inbox-actions { flex-wrap: wrap; justify-content: flex-end; }
+.inbox-actions .dismiss { min-width: 17rem; white-space: normal; }
+.quiet-list .inbox-row { background: transparent; }

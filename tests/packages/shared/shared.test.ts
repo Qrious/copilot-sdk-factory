@@ -21,7 +21,7 @@ test("config: defaults and trimming", () => {
   assert.equal(config.sessions.maxConcurrent, 2);
   const repo = findRepo(config, "orders-api");
   assert.equal(repo?.defaultBranch, "main");
-  assert.equal(repo?.tier.default, "routine");
+  assert.throws(() => parseConfig(yaml.replace("repository: orders-api", "repository: orders-api\n      tier: { default: routine }")), /repos\[0\]\.tier is no longer a setting: the factory has one mode/);
   assert.equal(repo?.commands.lint, undefined);
 });
 

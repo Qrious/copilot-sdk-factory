@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { DEFAULT_BRANCH_NAME, branchPatternProblem } from "./branchName.ts";
 import { DEFAULT_PR_FOOTER, prFooterProblem } from "./pullRequest.ts";
-import { TIERS, type DotnetFormat, type RepoCommands, type Tier } from "./types.ts";
+import type { DotnetFormat, RepoCommands } from "./types.ts";
 
 export interface RepoConfig {
   id: string;
@@ -17,7 +17,6 @@ export interface RepoConfig {
    */
   baseBranch?: string;
   commands: RepoCommands;
-  tier: { default: Tier; critical: string[] };
   /** The folder this repository is cloned into, under the session's work folder. */
   path: string;
   /**
@@ -36,7 +35,7 @@ export interface RepoConfig {
   review?: boolean;
   /** Whether a readiness check runs before this repository's tasks are built; absent: plan.enabled. */
   plan?: boolean;
-  /** Whether this repository's goals are built from an OpenSpec change, for the tiers that ask for one; absent: openspec.enabled. */
+  /** Whether this repository's goals are built from an OpenSpec change; absent: openspec.enabled. */
   openspec?: boolean;
   /** Run `dotnet format` on the files a session changed, before its commits are delivered. */
   dotnetFormat?: DotnetFormat;
@@ -89,7 +88,7 @@ export interface TicketsConfig {
   /** Work item types that count as tasks. */
   taskTypes: string[];
   /** Tickets with this tag become goals by themselves. Absent: a person starts every goal. */
-  intake?: { tag: string; repo?: string; tier?: Tier };
+  intake?: { tag: string; repo?: string };
   /** What the factory writes on a goal's work item as the goal moves. Absent: nothing. */
   /** `questions`: a person may send what the readiness check left open to the work item, from the board. */
   writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean; questions: boolean };
@@ -189,17 +188,15 @@ export interface FactoryConfig {
     publish: boolean;
   };
   /**
-   * The OpenSpec flow: goals of the listed tiers are built from an OpenSpec
+   * The OpenSpec flow: goals are built from an OpenSpec
    * change (proposal, tasks, spec deltas) that a plan session drafts, and a
    * change without one gets no pull request.
    */
   openspec: {
     /** Whether it is on, for repositories that do not say themselves (repos[].openspec). */
     enabled: boolean;
-    /** The tiers whose goals need a change. */
-    tiers: Tier[];
-    /** The tiers whose proposal a person accepts before anything is built; the others are built once the planner calls the task clear. */
-    approve: Tier[];
+    /** Whether a person accepts each proposal before anything is built; otherwise it is built once the planner calls the task clear. */
+    approve: boolean;
     /** The most tasks one session takes; 0 for all of them in one session. */
     tasksPerSession: number;
     /** The most sessions the factory starts by itself to go on with open tasks. */
@@ -330,9 +327,7 @@ export function parseConfig(text: string): FactoryConfig {
     if (seen.has(id)) throw new ConfigError(`${where}.id "${id}" is used twice`);
     seen.add(id);
     const commands = repo.commands === undefined ? {} : obj(repo.commands, `${where}.commands`);
-    const tier = repo.tier === undefined ? {} : obj(repo.tier, `${where}.tier`);
-    const defaultTier = (tier.default ?? "routine") as Tier;
-    if (!TIERS.includes(defaultTier)) throw new ConfigError(`${where}.tier.default must be one of ${TIERS.join(", ")}`);
+    if (repo.tier !== undefined) throw new ConfigError(`${where}.tier is no longer a setting: the factory has one mode, and every goal works under the same rules. Remove it.`);
     const workspace = workspaceSettings(repo, where);
     return {
       id,
@@ -345,7 +340,6 @@ export function parseConfig(text: string): FactoryConfig {
         test: optStr(commands.test, `${where}.commands.test`),
         lint: optStr(commands.lint, `${where}.commands.lint`),
       },
-      tier: { default: defaultTier, critical: Array.isArray(tier.critical) ? tier.critical.map(String) : [] },
       ...workspace,
       ...(repo.review === undefined || repo.review === null ? {} : { review: flag(repo.review, `${where}.review`) }),
       ...(repo.plan === undefined || repo.plan === null ? {} : { plan: flag(repo.plan, `${where}.plan`) }),
@@ -362,9 +356,8 @@ export function parseConfig(text: string): FactoryConfig {
     if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,48}$/.test(tag)) throw new ConfigError("azureDevOps.tickets.intake.tag must be a tag name of letters, digits, spaces, dots, dashes and underscores");
     const repo = optStr(raw.repo, "azureDevOps.tickets.intake.repo");
     if (repo !== undefined && !repos.some((r) => r.id === repo)) throw new ConfigError(`azureDevOps.tickets.intake.repo names "${repo}", which is not one of the repos`);
-    const tier = optStr(raw.tier, "azureDevOps.tickets.intake.tier");
-    if (tier !== undefined && !(TIERS as readonly string[]).includes(tier)) throw new ConfigError(`azureDevOps.tickets.intake.tier must be one of ${TIERS.join(", ")}`);
-    intake = { tag, ...(repo ? { repo } : {}), ...(tier ? { tier: tier as Tier } : {}) };
+    if (raw.tier !== undefined) throw new ConfigError("azureDevOps.tickets.intake.tier is no longer a setting: the factory has one mode, and every goal works under the same rules. Remove it.");
+    intake = { tag, ...(repo ? { repo } : {}) };
   }
   let create: TicketsConfig["create"];
   if (tickets.create !== undefined && tickets.create !== null && tickets.create !== false) {
@@ -532,19 +525,16 @@ const QUANTITY = /^\d+(\.\d+)?(Ki|Mi|Gi|m)?$/;
 /** The workspace layout and run settings of one repository. */
 function openspecSettings(value: unknown): FactoryConfig["openspec"] {
   const raw = value === undefined || value === null ? {} : obj(value, "openspec");
-  const tiers = (key: "tiers" | "approve", fallback: Tier[]): Tier[] => {
-    if (raw[key] === undefined || raw[key] === null) return fallback;
-    const list = raw[key];
-    if (!Array.isArray(list) || list.some((t) => !(TIERS as readonly unknown[]).includes(t))) throw new ConfigError(`openspec.${key} must be a list of tiers (${TIERS.join(", ")})`);
-    return [...new Set(list as Tier[])];
-  };
+  // Both were lists of tiers. There is one mode now: a repository's goals are built from a change or they are not.
+  if (raw.tiers !== undefined) throw new ConfigError("openspec.tiers is no longer a setting: with openspec.enabled (or a repository's own openspec) every goal is built from a change, unless a task is started without one on the board. Remove it.");
+  if (Array.isArray(raw.approve)) throw new ConfigError("openspec.approve is true or false now, not a list of tiers: true makes every proposal wait until you accept it.");
   const tasksPerSession = Number(raw.tasksPerSession ?? 0);
   if (!Number.isInteger(tasksPerSession) || tasksPerSession < 0 || tasksPerSession > 50) throw new ConfigError("openspec.tasksPerSession must be a whole number from 0 (all tasks in one session) to 50");
   const maxSessions = Number(raw.maxSessions ?? 5);
   if (!Number.isInteger(maxSessions) || maxSessions < 0 || maxSessions > 30) throw new ConfigError("openspec.maxSessions must be a whole number from 0 to 30");
   return {
     enabled: raw.enabled === undefined ? false : flag(raw.enabled, "openspec.enabled"),
-    tiers: tiers("tiers", ["routine", "critical"]), approve: tiers("approve", ["critical"]), tasksPerSession, maxSessions,
+    approve: raw.approve === undefined || raw.approve === null ? false : flag(raw.approve, "openspec.approve"), tasksPerSession, maxSessions,
   };
 }
 
@@ -677,9 +667,9 @@ export function reviewOn(config: FactoryConfig, repo: Pick<RepoConfig, "review">
   return repo?.review ?? config.review.enabled;
 }
 
-/** Whether a goal of this tier, in this repository, is built from an OpenSpec change. */
-export function openspecFor(config: FactoryConfig, repo: Pick<RepoConfig, "openspec"> | undefined, tier: Tier): boolean {
-  return (repo?.openspec ?? config.openspec.enabled) && config.openspec.tiers.includes(tier);
+/** Whether goals in this repository are built from an OpenSpec change. A person can start one task without (`noChange` on the goal). */
+export function openspecFor(config: FactoryConfig, repo: Pick<RepoConfig, "openspec"> | undefined): boolean {
+  return repo?.openspec ?? config.openspec.enabled;
 }
 
 export function planOn(config: FactoryConfig, repo: Pick<RepoConfig, "plan"> | undefined): boolean {

@@ -314,7 +314,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if ((claims.review === true) !== (goal.review !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a review");
       if ((claims.plan === true) !== (goal.plan !== undefined)) throw new HttpError(409, "This session's token and the goal's state disagree about whether it is a plan session");
       const assignment: Assignment = {
-        goalId: goal.id, title: goal.title, description: goal.description, tier: goal.tier,
+        goalId: goal.id, title: goal.title, description: goal.description,
         repoId: repo.id, defaultBranch: between.defaultBranch, ...(between.baseBranch ? { baseBranch: between.baseBranch } : {}),
         ...(between.defaultBranch !== repo.defaultBranch ? { rulesBranch: repo.defaultBranch } : {}),
         ...(goal.sameBranch ? { existingBranch: true } : {}),

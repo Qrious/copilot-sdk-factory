@@ -252,10 +252,14 @@ export class SimulatedPullRequests implements PullRequestWatcher {
   }
 
   async state(goal: Goal): Promise<PullRequestSeen> {
-    const state: PullRequestState = Date.now() - Date.parse(goal.updatedAt) > 120_000 ? "completed" : "active";
+    const quiet = Date.now() - Date.parse(goal.updatedAt);
+    const state: PullRequestState = quiet > 120_000 ? "completed" : "active";
+    // Made up, a step at a time: a draft, then published with two reviewers, then one of them approves. Each step is a change to the goal, so the clock starts again.
+    const before = goal.pullRequest ?? { draft: true, reviewers: 0, approved: 0, changesAsked: 0, requiredOpen: 0 };
+    const standing = quiet < 25_000 ? before : before.draft ? { ...before, draft: false, reviewers: 2, requiredOpen: 1 } : before.approved === 0 ? { ...before, approved: 1 } : before;
     // A made-up colleague's comment on every pull request, and a failed build on one whose title asks for it.
     return {
-      state,
+      state, ...(state === "active" ? { standing } : {}),
       // A task with auto-fix meets one conflict with main, a little after its pull request opened.
       ...(goal.autoFix && !goal.feedback?.handledConflicts?.length && Date.now() - Date.parse(goal.updatedAt) > 8_000 ? { head: "5e1f0a2b9c", conflicts: true } : {}),
       feedback: {
@@ -335,7 +339,7 @@ export async function seedHistory(store: import("./store.ts").Store, now = Date.
       }
       const iso = (ms: number) => new Date(Math.min(ms, now)).toISOString();
       await store.createGoal({
-        id, title: `Example goal ${n}`, description: "Made-up history for the dev board.", source: "adhoc", repoId, tier: "routine",
+        id, title: `Example goal ${n}`, description: "Made-up history for the dev board.", source: "adhoc", repoId,
         stage: status === "failed" ? "build" : "review", status, branch: `factory/${id}`, sessions: followUps + 1,
         ...(status === "failed" ? {} : { prUrl: `https://example.invalid/pr/${n}`, prId: 1000 + n }),
         createdAt: iso(created), updatedAt: iso(t),

@@ -124,7 +124,6 @@ test("input is validated", async () => {
   const factory = new Factory(config, new MemoryStore(), new FakeLauncher(), "key");
   await assert.rejects(factory.createAdhocGoal({ ...task, repoId: "nope" }), /No repository/);
   await assert.rejects(factory.createAdhocGoal({ ...task, title: "x" }), /title/);
-  await assert.rejects(factory.createAdhocGoal({ ...task, tier: "yolo" }), /Tier/);
 });
 
 test("the session job is fenced", async () => {
@@ -356,7 +355,7 @@ const ticketsConfig = (startTasks: boolean) => parseConfig(`
 azureDevOps:
   organization: https://dev.azure.com/contoso
   tickets: { startTasks: ${startTasks} }
-  repos: [{ id: orders-api, project: Orders, repository: orders-api, tier: { default: routine } }]
+  repos: [{ id: orders-api, project: Orders, repository: orders-api }]
 sessions: { maxConcurrent: 5 }
 `);
 const detail = (id: number, type: string, extra: Partial<TicketDetail> = {}): TicketDetail => ({
@@ -369,7 +368,7 @@ test("ticket goals: what the work item's own fields say is kept with the goal, a
 azureDevOps:
   organization: https://dev.azure.com/contoso
   tickets: { startTasks: true }
-  repos: [{ id: orders-api, project: Orders, repository: orders-api, tier: { default: routine } }]
+  repos: [{ id: orders-api, project: Orders, repository: orders-api }]
 sessions: { maxConcurrent: 5 }
 ${plan}`);
   const ready = detail(20, "Product Backlog Item", { descriptionHtml: "<p>Export</p>", acceptanceCriteriaHtml: "<ol><li>One row per order</li></ol>" });
@@ -401,7 +400,7 @@ test("ticket goals: a backlog item, a task only when allowed, with its parent as
   const off = new Factory(ticketsConfig(false), new MemoryStore(), new FakeLauncher(), "key");
   await assert.rejects(off.createTicketGoal(task, pbi, { repoId: "orders-api" }), /Starting from a Task is off/);
   const item = await off.createTicketGoal(pbi, undefined, { repoId: "orders-api" });
-  assert.deepEqual([item.source, item.workItemId, item.workItemType, item.tier, item.parentWorkItemId], ["ticket", 10, "Product Backlog Item", "routine", undefined]);
+  assert.deepEqual([item.source, item.workItemId, item.workItemType, item.parentWorkItemId], ["ticket", 10, "Product Backlog Item", undefined]);
   assert.match(item.description, /## Acceptance criteria\n\n- A button/);
   assert.match(item.branch, /^factory\/[a-z0-9]+-10-item-10$/);
   await assert.rejects(off.createTicketGoal(pbi, undefined, { repoId: "orders-api" }), /already in the factory/);
@@ -602,7 +601,7 @@ test("events from a pod are kept to what a pod has to tell", () => {
     assert.deepEqual(podEvent({ at, type, text: "t" }, now), { at, type, text: "t" }, type);
   }
   // What a person said, what the factory decided and how a review ended are not a pod's to write.
-  for (const type of ["person.message", "factory.pr_open", "factory.merged", "review.passed", "review.held", "anything"]) {
+  for (const type of ["person.message", "factory.pr_open", "factory.merged", "review.passed", "review.held", "needs.dismissed", "needs.restored", "anything"]) {
     assert.deepEqual(podEvent({ at, type, text: "t", data: { round: 1 } }, now), { at, type: "runner.other", text: `${type}: t` }, type);
   }
   // A pod's clock is used only when it is about right.
@@ -1245,19 +1244,20 @@ const specProposal = {
 };
 const pushedWith = (done: number, total: number, open: string[]) => ({ outcome: "pushed", summary: "Did a task", prUrl: "https://dev.azure.com/pr/1", prId: 1, openspec: { done, total, open } });
 
-test("openspec: a goal of a tier that needs a change starts with a plan session, and is built from the proposal it drafts", async () => {
+test("openspec: a goal in a repository that asks for a change starts with a plan session, and is built from the proposal it drafts", async () => {
   const store = new MemoryStore();
   const launcher = new FakeLauncher();
   const factory = new Factory(withOpenSpec(), store, launcher, "key");
-  const exploring = await factory.createAdhocGoal({ ...task, tier: "exploration" });
-  assert.equal(exploring.stage, "build", "a tier that is not listed is built as before");
-  const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  const without = await factory.createAdhocGoal({ ...task, openspec: false });
+  assert.equal(without.stage, "build", "a task a person starts without a change is built as it is asked");
+  assert.equal(without.noChange, true);
+  const goal = await factory.createAdhocGoal({ ...task });
   assert.equal(goal.stage, "design", "without plan.enabled");
   await factory.tick();
   assert.equal((await factory.goalForSession(goal.id)).plan?.openspec, true, "the planner is asked for a proposal");
   await factory.finishPlan(goal.id, planAnswer({ ...clear, proposal: specProposal }));
   const accepted = (await store.getGoal(goal.id))!;
-  assert.equal(accepted.plan?.state, "accepted", "a routine proposal is not held for a person");
+  assert.equal(accepted.plan?.state, "accepted", "a proposal is not held for a person unless openspec.approve says so");
   assert.equal(accepted.openspec?.changeId, `${goal.id}-add-csv-export`);
   await factory.tick();
   const first = await factory.goalForSession(goal.id);
@@ -1278,7 +1278,7 @@ sessions: { maxConcurrent: 5 }
 review: { enabled: true }
 openspec: { enabled: true, tasksPerSession: 1, maxSessions: 2 }
 `), store, launcher, "key");
-  const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  const goal = await factory.createAdhocGoal({ ...task });
   await factory.tick();
   await factory.finishPlan(goal.id, planAnswer({ ...clear, steps: ["One", "Two", "Three"], proposal: specProposal }));
   await factory.tick();
@@ -1309,7 +1309,7 @@ test("openspec: the factory stops going on when a session ticks nothing, or at i
   const store = new MemoryStore();
   const factory = new Factory(withOpenSpec(), store, new FakeLauncher(), "key");
   const start = async () => {
-    const goal = await factory.createAdhocGoal({ ...task, tier: "routine" });
+    const goal = await factory.createAdhocGoal({ ...task });
     await factory.tick();
     await factory.finishPlan(goal.id, planAnswer({ ...clear, steps: ["One", "Two", "Three", "Four"], proposal: specProposal }));
     await factory.tick();
@@ -1337,10 +1337,10 @@ test("openspec: the factory stops going on when a session ticks nothing, or at i
   assert.equal((await factory.finish(plain.id, { outcome: "pushed", summary: "Done", prUrl: "https://dev.azure.com/pr/3", prId: 3 })).status, "pr_open");
 });
 
-test("openspec: a critical proposal waits for a person; without a usable proposal nothing is built", async () => {
+test("openspec: with openspec.approve a proposal waits for a person; without a usable proposal nothing is built", async () => {
   const store = new MemoryStore();
-  const factory = new Factory(withOpenSpec(), store, new FakeLauncher(), "key");
-  const critical = await factory.createAdhocGoal({ ...task, tier: "critical" });
+  const factory = new Factory(withOpenSpec(", approve: true"), store, new FakeLauncher(), "key");
+  const critical = await factory.createAdhocGoal({ ...task });
   await factory.tick();
   const waiting = await factory.finishPlan(critical.id, planAnswer({ ...clear, proposal: specProposal }));
   assert.equal(waiting.status, "waiting", "openspec.approve holds it, though plan.gate is auto");
@@ -1348,7 +1348,7 @@ test("openspec: a critical proposal waits for a person; without a usable proposa
   assert.equal(waiting.openspec, undefined);
   assert.equal((await factory.acceptPlan(critical.id)).openspec?.sessions, 0);
 
-  const routine = await factory.createAdhocGoal({ ...task, tier: "routine" });
+  const routine = await factory.createAdhocGoal({ ...task });
   await factory.tick();
   const none = await factory.finishPlan(routine.id, planAnswer(clear));
   assert.equal(none.status, "waiting", "a plan without a proposal is not built as asked");
@@ -1509,8 +1509,8 @@ test("draft: approving creates the work item from the text the person sent, once
   await assert.rejects(factory.approveDraft(one.id, { item: edited }), /No draft is waiting/);
 
   const two = await ready();
-  const started = await factory.approveDraft(two.id, { item: drafted, start: true, tier: "routine" });
-  assert.deepEqual([started.status, started.stage, started.source, started.tier, started.workItemId, started.plan], ["queued", "build", "ticket", "routine", 502, undefined]);
+  const started = await factory.approveDraft(two.id, { item: drafted, start: true });
+  assert.deepEqual([started.status, started.stage, started.source, started.workItemId, started.plan], ["queued", "build", "ticket", 502, undefined]);
   assert.match(started.description, /^Export the orders list as CSV\n\n[\s\S]*Acceptance criteria:\n- A download holds/, "the approved text is the task");
   await factory.tick();
   const build = await factory.goalForSession(two.id);
@@ -2036,4 +2036,48 @@ test("open chat: not on a pull request that is only reviewed, and not on a goal 
   await assert.rejects(factory.openChat(goal.id, { reason: "exploring" }), /waits for your answer; give that first/);
   await store.updateGoal(goal.id, { status: "pr_open", reviewOnly: true });
   await assert.rejects(factory.openChat(goal.id, { reason: "exploring" }), /only reviews a pull request/);
+});
+
+test("a pull request's standing is kept on the goal as the broker read it, and starts nothing", async () => {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  let standing = { draft: true, reviewers: 0, approved: 0, changesAsked: 0, requiredOpen: 0 };
+  const factory = new Factory(roomy, store, launcher, "key", { pullRequests: { state: async () => ({ state: "active" as const, standing }) }, prCheckMs: 0 });
+  const goal = await runOne(factory, { outcome: "pushed", summary: "a", prUrl: "https://dev.azure.com/pr/1", prId: 1 });
+  await factory.tick();
+  assert.deepEqual((await store.getGoal(goal.id))?.pullRequest, standing);
+  const before = (await store.getGoal(goal.id))!.updatedAt;
+  await factory.tick();
+  assert.equal((await store.getGoal(goal.id))!.updatedAt, before, "nothing is written while it stays the same");
+
+  standing = { draft: false, reviewers: 2, approved: 1, changesAsked: 0, requiredOpen: 1 };
+  const launched = launcher.launched.length;
+  await factory.tick();
+  const after = (await store.getGoal(goal.id))!;
+  assert.deepEqual(after.pullRequest, standing);
+  assert.equal(after.status, "pr_open");
+  assert.equal(launcher.launched.length, launched, "a vote starts no session");
+});
+
+test("needs you: a person takes something off with a reason, and puts it back", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(roomy, store, new FakeLauncher(), "key");
+  const goal = await runOne(factory, { outcome: "failed", summary: "boom" });
+  await assert.rejects(factory.dismissNeed(goal.id, { key: "ended:failed:1", reason: "   " }), /Give a reason/);
+  await assert.rejects(factory.dismissNeed(goal.id, { reason: "not mine" }), /reload the board/);
+  await assert.rejects(factory.dismissNeed(goal.id, { key: "ended:failed:1", reason: "x".repeat(301) }), /under 300 characters/);
+  await assert.rejects(factory.dismissNeed("nope", { key: "k", reason: "r" }), /No such goal/);
+
+  const dismissed = await factory.dismissNeed(goal.id, { key: "ended:failed:1", reason: "  Waiting on\nsomeone else " });
+  assert.equal(dismissed.dismissed?.key, "ended:failed:1");
+  assert.equal(dismissed.dismissed?.reason, "Waiting on someone else");
+  assert.equal(dismissed.status, "failed", "nothing else about the goal changes");
+  const events = await store.listEvents(goal.id);
+  assert.deepEqual(events.filter((e) => e.type === "needs.dismissed").map((e) => e.text), ["Waiting on someone else"]);
+
+  const restored = await factory.restoreNeed(goal.id);
+  assert.equal(restored.dismissed, undefined);
+  assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "needs.restored").length, 1);
+  await factory.restoreNeed(goal.id);
+  assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "needs.restored").length, 1, "putting back what is not set aside says nothing");
 });

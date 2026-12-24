@@ -199,7 +199,7 @@ export async function runScripted(assignment: Assignment, workspace: string, bro
     broker.event(`probe.${name}`, `${ok ? "reached" : "blocked"} (${detail})`, { ok, expected, pass: ok === expected });
   }
 
-  const denied = decide({ kind: "shell", command: "az account show" }, { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"] });
+  const denied = decide({ kind: "shell", command: "az account show" }, { workspace, scratch: ["/tmp"] });
   broker.event(`permission.${denied.verdict}`, `shell: az account show (${denied.reason})`, { rung: denied.rung });
 
   writeFileSync(`${workspace}/FACTORY_E2E.md`, `# ${assignment.title}\n\n${assignment.description}\n\nWritten by the scripted test agent for goal ${assignment.goalId}.\n`);

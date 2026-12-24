@@ -37,14 +37,14 @@ test("catalog: remote servers point at the broker with the session's token; loca
   });
 });
 
-test("permissions: MCP tools from configured servers only; read-only by rule, the rest by tier", () => {
-  const policy = (tier: Policy["tier"]): Policy => ({ workspace: "/work/repo", tier, commands: {}, scratch: ["/tmp"], mcpServers: ["issues"] });
+test("permissions: MCP tools from configured servers only, whether they read or change something", () => {
+  const policy: Policy = { workspace: "/work/repo", scratch: ["/tmp"], mcpServers: ["issues"] };
   const ask = (server: string, readOnly: boolean) => ({ kind: "mcp" as const, server, tool: "create_issue", readOnly });
-  assert.deepEqual([decide(ask("other", true), policy("exploration")).verdict, decide(ask("other", true), policy("exploration")).rung], ["deny", "hard-deny"]);
-  assert.deepEqual([decide(ask("issues", true), policy("critical")).verdict, decide(ask("issues", true), policy("critical")).rung], ["allow", "rule"]);
-  assert.equal(decide(ask("issues", false), policy("exploration")).verdict, "allow");
-  assert.equal(decide(ask("issues", false), policy("routine")).verdict, "deny");
-  assert.match(decide(ask("issues", false), policy("routine")).reason, /MCP tool issues-create_issue/);
+  assert.deepEqual([decide(ask("other", true), policy).verdict, decide(ask("other", true), policy).rung], ["deny", "hard-deny"]);
+  assert.deepEqual([decide(ask("issues", true), policy).verdict, decide(ask("issues", true), policy).rung], ["allow", "rule"]);
+  assert.equal(decide(ask("issues", false), policy).verdict, "allow");
+  assert.match(decide(ask("issues", false), policy).reason, /tool of the MCP server issues \(create_issue\)/);
+  assert.equal(decide(ask("issues", false), { ...policy, readOnly: true, mcpServers: [] }).verdict, "deny", "a review or plan session is configured with no server");
 });
 
 test("catalog: the image's own browser is the command server that runs factory-browser, whatever it is named", () => {

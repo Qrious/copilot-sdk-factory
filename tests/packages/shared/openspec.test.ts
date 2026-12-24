@@ -8,17 +8,20 @@ const yaml = (extra: string, repo = "") => `azureDevOps:\n  organization: https:
 const requirement = { change: "added", name: "CSV download", text: "The system SHALL offer the filtered order list as a CSV file.", scenarios: [{ name: "With a filter", when: "a user downloads the list with a filter on", then: "the file holds one row per order shown" }] };
 const proposal = { why: "Sales managers cannot get the orders they see into a spreadsheet.", changes: ["Add a CSV download of the order list"], specs: [{ capability: "Order Export", requirements: [requirement] }] };
 
-test("openspec: off unless switched on, per repository or for all, and only for the tiers that ask for a change", () => {
+test("openspec: off unless switched on, per repository or for all; a list of tiers is refused with what to do", () => {
   const off = parseConfig(yaml(""));
-  assert.deepEqual(off.openspec, { enabled: false, tiers: ["routine", "critical"], approve: ["critical"], tasksPerSession: 0, maxSessions: 5 });
-  assert.equal(openspecFor(off, off.azureDevOps.repos[0], "routine"), false);
-  const on = parseConfig(yaml("openspec: { enabled: true, tiers: [critical], tasksPerSession: 3 }\n"));
-  assert.equal(openspecFor(on, on.azureDevOps.repos[0], "critical"), true);
-  assert.equal(openspecFor(on, on.azureDevOps.repos[0], "routine"), false, "a tier that is not listed is built without a change");
+  assert.deepEqual(off.openspec, { enabled: false, approve: false, tasksPerSession: 0, maxSessions: 5 });
+  assert.equal(openspecFor(off, off.azureDevOps.repos[0]), false);
+  const on = parseConfig(yaml("openspec: { enabled: true, approve: true, tasksPerSession: 3 }\n"));
+  assert.equal(openspecFor(on, on.azureDevOps.repos[0]), true);
+  assert.equal(on.openspec.approve, true);
   const perRepo = parseConfig(yaml("", ", openspec: true"));
-  assert.equal(openspecFor(perRepo, perRepo.azureDevOps.repos[0], "routine"), true);
-  assert.equal(openspecFor(perRepo, perRepo.azureDevOps.repos[0], "exploration"), false);
-  assert.throws(() => parseConfig(yaml("openspec: { tiers: [huge] }\n")), /openspec.tiers must be a list of tiers/);
+  assert.equal(openspecFor(perRepo, perRepo.azureDevOps.repos[0]), true);
+  const notHere = parseConfig(yaml("openspec: { enabled: true }\n", ", openspec: false"));
+  assert.equal(openspecFor(notHere, notHere.azureDevOps.repos[0]), false, "a repository's own say wins");
+  assert.throws(() => parseConfig(yaml("openspec: { tiers: [routine] }\n")), /openspec.tiers is no longer a setting/);
+  assert.throws(() => parseConfig(yaml("openspec: { approve: [critical] }\n")), /openspec.approve is true or false now, not a list of tiers/);
+  assert.throws(() => parseConfig(yaml("openspec: { approve: maybe }\n")), /openspec.approve/);
   assert.throws(() => parseConfig(yaml("openspec: { tasksPerSession: -1 }\n")), /openspec.tasksPerSession must be a whole number/);
   assert.throws(() => parseConfig(yaml("openspec: { maxSessions: 99 }\n")), /openspec.maxSessions must be a whole number/);
   assert.throws(() => parseConfig(yaml("", ", openspec: maybe")), /repos\[0\].openspec/);
@@ -51,16 +54,16 @@ test("openspec: a plan for a goal that is built from a change is ready only with
 test("openspec: the change's files are the ones the CLI reads, with a box per task", () => {
   assert.equal(changeId({ id: "mabc123", title: "Export orders as CSV!", workItemId: 48213 }), "48213-export-orders-as-csv");
   assert.equal(changeId({ id: "mabc123", title: "Tidy up" }), "mabc123-tidy-up");
-  const files = changeFiles("48213-export", { id: "g1", tier: "routine", workItemId: 48213 }, readProposal(proposal).proposal!, ["Add the CSV writer", "Add the\nendpoint"]);
+  const files = changeFiles("48213-export", { id: "g1", workItemId: 48213 }, readProposal(proposal).proposal!, ["Add the CSV writer", "Add the\nendpoint"]);
   assert.deepEqual(Object.keys(files).sort(), ["openspec/changes/48213-export/.openspec.yaml", "openspec/changes/48213-export/proposal.md", "openspec/changes/48213-export/specs/order-export/spec.md", "openspec/changes/48213-export/tasks.md"]);
   assert.match(files["openspec/changes/48213-export/proposal.md"]!, /^## Why\n\nSales managers[\s\S]*## What Changes\n\n- Add a CSV download/);
   assert.equal(files["openspec/changes/48213-export/tasks.md"], "## 1. Tasks\n\n- [ ] 1.1 Add the CSV writer\n- [ ] 1.2 Add the endpoint\n");
   assert.equal(files["openspec/changes/48213-export/specs/order-export/spec.md"], "## ADDED Requirements\n\n### Requirement: CSV download\nThe system SHALL offer the filtered order list as a CSV file.\n\n#### Scenario: With a filter\n- **WHEN** a user downloads the list with a filter on\n- **THEN** the file holds one row per order shown\n");
-  assert.equal(files["openspec/changes/48213-export/.openspec.yaml"], "schema: spec-driven\nx-tracker: AB#48213\nx-tier: routine\nx-goal: g1\n");
-  const refactor = changeFiles("g1-tidy", { id: "g1", tier: "critical" }, readProposal({ ...proposal, specs: [], noSpecChange: true }).proposal!, ["Move the writer"]);
+  assert.equal(files["openspec/changes/48213-export/.openspec.yaml"], "schema: spec-driven\nx-tracker: AB#48213\nx-goal: g1\n");
+  const refactor = changeFiles("g1-tidy", { id: "g1" }, readProposal({ ...proposal, specs: [], noSpecChange: true }).proposal!, ["Move the writer"]);
   assert.match(refactor["openspec/changes/g1-tidy/.openspec.yaml"]!, /^schema: spec-driven\nskip_specs: true\n/);
   assert.equal(Object.keys(refactor).length, 3);
-  assert.throws(() => changeFiles("../x", { id: "g1", tier: "routine" }, readProposal(proposal).proposal!, ["a"]), /not a change name/);
+  assert.throws(() => changeFiles("../x", { id: "g1" }, readProposal(proposal).proposal!, ["a"]), /not a change name/);
 });
 
 test("openspec: the ticks in tasks.md say how far the change is, and what the next session is told", () => {

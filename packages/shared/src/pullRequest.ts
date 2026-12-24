@@ -6,14 +6,13 @@ import type { Goal } from "./types.ts";
  * footer is a setting (`pullRequests.footer`), with placeholders. All pure.
  */
 
-export const DEFAULT_PR_FOOTER = "Opened by the Copilot factory (goal {goal}, tier {tier}).";
+export const DEFAULT_PR_FOOTER = "Opened by the Copilot factory (goal {goal}).";
 
-type FooterGoal = Pick<Goal, "id" | "tier" | "repoId" | "branch" | "model" | "workItemId">;
+type FooterGoal = Pick<Goal, "id" | "repoId" | "branch" | "model" | "workItemId">;
 
 /** What a footer may name, and what each stands for. */
 export const PR_FOOTER_PLACEHOLDERS: Record<string, (goal: FooterGoal, model: string) => string> = {
   goal: (goal) => goal.id,
-  tier: (goal) => goal.tier,
   repo: (goal) => goal.repoId,
   branch: (goal) => goal.branch,
   model: (_goal, model) => model,

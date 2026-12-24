@@ -47,7 +47,7 @@ before(async () => {
     if (req.url === "/internal/catalog/orders-api") return void res.end(JSON.stringify({ skills: [skill], mcpServers: off ? [] : [server] }));
     if (req.url?.startsWith("/internal/catalog/")) return void res.end(JSON.stringify({ skills: [], mcpServers: [] }));
     if (req.url?.startsWith("/internal/instructions/")) return void res.end(JSON.stringify({ instructions: [] }));
-    res.end(JSON.stringify({ id: "g1", title: "T", description: "D", tier: "routine", repoId: "orders-api", branch: "factory/g1", session: 1 }));
+    res.end(JSON.stringify({ id: "g1", title: "T", description: "D", repoId: "orders-api", branch: "factory/g1", session: 1 }));
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   broker = brokerServer({

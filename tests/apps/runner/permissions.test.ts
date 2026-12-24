@@ -2,19 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decide, protectedPath, segments, type Policy } from "../../../apps/runner/src/permissions.ts";
 
-const policy = (tier: Policy["tier"] = "routine"): Policy => ({
-  workspace: "/work/repo",
-  tier,
-  commands: { build: "dotnet build", test: "dotnet test", lint: "dotnet format --verify-no-changes" },
-  scratch: ["/tmp"],
-});
-const shell = (command: string, tier?: Policy["tier"]) => decide({ kind: "shell", command }, policy(tier));
+const policy = (): Policy => ({ workspace: "/work/repo", scratch: ["/tmp"] });
+const shell = (command: string) => decide({ kind: "shell", command }, policy());
 
 test("segments strips wrappers and splits chains", () => {
   assert.deepEqual(segments("cd src && FOO=1 dotnet test | tee out.txt; sudo az login"), ["cd src", "dotnet test", "tee out.txt", "az login"]);
 });
 
-test("never allowed, in any tier", () => {
+test("never allowed in a session", () => {
   for (const command of [
     "git remote add fork https://example.com/x.git",
     "git remote set-url origin https://example.com/x.git",
@@ -28,38 +23,40 @@ test("never allowed, in any tier", () => {
     "dotnet nuget push pkg.nupkg",
     "docker login registry.example.com",
   ]) {
-    const decision = shell(command, "exploration");
+    const decision = shell(command);
     assert.equal(decision.verdict, "deny", command);
     assert.equal(decision.rung, "hard-deny", command);
   }
 });
 
-test("git, pushes to origin, declared commands, restore and read-only commands pass by rule", () => {
+test("one mode: what is not on the never list is allowed, whatever it is", () => {
   for (const command of [
     "git status",
     "git commit -am 'Add export'",
     "git push -u origin factory/abc-add-export",
-    "dotnet test --filter Orders",
     "dotnet restore && dotnet build",
-    "dotnet tool restore",
-    "dotnet --list-sdks",
-    "dotnet list package --outdated",
-    "npm ci",
+    "dotnet nuget list source",
+    "cd /tmp",
+    "cd src && dotnet test --filter Orders",
+    "python scripts/gen.py",
+    "docker run alpine",
+    "curl -s https://api.nuget.org/v3/index.json | head -50",
+    "curl https://example.com",
     "grep -rn Export src | head -20",
   ]) {
-    const decision = shell(command, "critical");
+    const decision = shell(command);
     assert.deepEqual([decision.verdict, decision.rung], ["allow", "rule"], command);
   }
+  // What a fetch can reach is the egress gateway's to decide, not this rule's.
+  assert.equal(decide({ kind: "url", url: "https://api.nuget.org/v3/index.json" }, policy()).verdict, "allow");
+  assert.equal(decide({ kind: "url", url: "https://example.com" }, policy()).verdict, "allow");
+  assert.equal(decide({ kind: "other", what: "some new kind of request" }, policy()).verdict, "allow");
 });
 
-test("anything else depends on the tier", () => {
-  assert.equal(shell("python scripts/gen.py", "exploration").verdict, "allow");
-  const routine = shell("python scripts/gen.py", "routine");
-  assert.deepEqual([routine.verdict, routine.rung], ["deny", "tier"]);
-  assert.match(routine.reason, /python scripts\/gen\.py/);
-  assert.equal(shell("dotnet testx", "routine").verdict, "deny", "a declared command must match as a whole word");
-  assert.equal(decide({ kind: "url", url: "https://example.com" }, policy("critical")).verdict, "deny");
-  assert.equal(decide({ kind: "other", what: "mcp tool x" }, policy("exploration")).verdict, "allow");
+test("the never list still wins inside a chain of allowed commands", () => {
+  assert.equal(shell("cd /tmp && az account show").rung, "hard-deny");
+  assert.equal(shell("dotnet build && dotnet nuget push pkg.nupkg").rung, "hard-deny");
+  assert.equal(shell("").verdict, "deny");
 });
 
 test("files: anywhere in the pod, minus protected paths in the repository and credential files anywhere", () => {
@@ -97,23 +94,14 @@ test("files: anywhere in the pod, minus protected paths in the repository and cr
 });
 
 test("with a base branch the agent commits and the runner pushes", () => {
-  const p = { workspace: "/work/repo", tier: "exploration" as const, commands: {}, scratch: ["/tmp"], pushAllowed: false };
+  const p = { workspace: "/work/repo", scratch: ["/tmp"], pushAllowed: false };
   assert.equal(decide({ kind: "shell", command: "git push -u origin factory/abc" }, p).verdict, "deny");
   assert.equal(decide({ kind: "shell", command: "git add -A && git commit -m x" }, p).verdict, "allow");
   assert.equal(decide({ kind: "shell", command: "git push -u origin factory/abc" }, { ...p, pushAllowed: true }).verdict, "allow");
 });
 
-test("running the product: factory-app, its containers and localhost pass by rule; other docker and curl do not", () => {
-  for (const command of ["factory-app start", "factory-app logs 200", "docker ps", "docker logs orders-db", "curl -s http://localhost:5000/health", "curl 'http://127.0.0.1:8080/'"]) {
-    assert.deepEqual([shell(command, "critical").verdict, shell(command, "critical").rung], ["allow", "rule"], command);
-  }
-  for (const command of ["docker run alpine", "docker rm -f x", "curl https://example.com", "curl http://localhost.evil.example/"]) {
-    assert.equal(shell(command, "routine").verdict, "deny", command);
-  }
-});
-
 test("a review session may run commands in its own copy, and pushes and fetches nothing", () => {
-  const reviewer: Policy = { workspace: "/work/repo", tier: "exploration", commands: {}, scratch: ["/work/review"], pushAllowed: false, readOnly: true };
+  const reviewer: Policy = { workspace: "/work/repo", scratch: ["/work/review"], pushAllowed: false, readOnly: true };
   const ask = (command: string) => decide({ kind: "shell", command }, reviewer);
   for (const command of [
     "git diff main...HEAD", "git log --oneline -5", "cat src/a.ts | head -20", "rg export src", "ls tests",
@@ -149,7 +137,7 @@ test("the paths only a person changes include the review's own rules", () => {
 });
 
 test("on a branch that was there before the task, a push that replaces or removes commits is refused", () => {
-  const p = { workspace: "/work/repo", tier: "exploration" as const, commands: {}, scratch: ["/tmp"], pushAllowed: true, keepHistory: true };
+  const p = { workspace: "/work/repo", scratch: ["/tmp"], pushAllowed: true, keepHistory: true };
   for (const command of ["git push --force origin feature/x", "git push -f origin feature/x", "git push --force-with-lease", "git push -uf origin feature/x", "git push origin +feature/x", "git push origin :feature/x", "git push --delete origin feature/x", "git add -A && git push --force"]) {
     assert.deepEqual([decide({ kind: "shell", command }, p).verdict, decide({ kind: "shell", command }, p).rung], ["deny", "hard-deny"], command);
   }
@@ -157,25 +145,23 @@ test("on a branch that was there before the task, a push that replaces or remove
   assert.equal(decide({ kind: "shell", command: "git push --force origin factory/abc" }, { ...p, keepHistory: false }).verdict, "allow", "a goal's own branch is its own");
 });
 
-test("the session image's own browser is usable in every tier, a server by another command is not, and nothing is installed", () => {
-  const routine = { workspace: "/work/repo", tier: "routine" as const, commands: {}, scratch: [], mcpServers: ["browser", "other"], browsers: ["browser"] };
+test("the session image's own browser is usable, a server the factory did not configure is not, and nothing is installed", () => {
+  const p = { workspace: "/work/repo", scratch: [], mcpServers: ["browser", "other"], browsers: ["browser"] };
   const click = { kind: "mcp" as const, server: "browser", tool: "browser_click", readOnly: false };
-  assert.equal(decide(click, routine).verdict, "allow");
-  assert.equal(decide(click, { ...routine, tier: "critical" }).verdict, "allow");
-  assert.equal(decide({ ...click, server: "other" }, routine).verdict, "deny", "another server's changing tool still follows the tier");
-  assert.match(decide({ ...click, tool: "browser_install" }, routine).reason, /already in the session image/);
-  assert.equal(decide({ ...click, server: "unknown" }, { ...routine, browsers: ["unknown"] }).verdict, "deny", "only a server the factory configured");
+  assert.equal(decide(click, p).verdict, "allow");
+  assert.equal(decide({ ...click, server: "other" }, p).verdict, "allow", "a tool of a configured server, also one that changes something");
+  assert.match(decide({ ...click, tool: "browser_install" }, p).reason, /already in the session image/);
+  assert.equal(decide({ ...click, server: "unknown" }, { ...p, browsers: ["unknown"] }).verdict, "deny", "only a server the factory configured");
 });
 
-test("factory-sonar and factory-ci pass by rule in every tier, and for a session that only reads", () => {
-  for (const tier of ["exploration", "routine", "critical"] as const) {
-    const p: Policy = { workspace: "/work/repo", tier, commands: {}, scratch: ["/tmp"], pushAllowed: true };
-    for (const command of ["factory-sonar", "factory-sonar issues --rule csharpsquid:S1481 | head -40", "factory-sonar rule csharpsquid:S1481", "factory-ci", "factory-ci log --build 31 | tail -50"]) {
-      const decision = decide({ kind: "shell", command }, p);
-      assert.equal(decision.verdict, "allow", `${tier}: ${command}`);
-      assert.equal(decision.rung, "rule", `${tier}: ${command}`);
-    }
+test("a review or plan session runs the factory's own commands and the product on localhost, and still fetches nothing else", () => {
+  const reviewer: Policy = { workspace: "/work/repo", scratch: ["/work/review"], pushAllowed: false, readOnly: true };
+  for (const command of ["factory-sonar issues", "factory-ci log --build 31 | tail -50", "factory-app start", "curl -s http://localhost:5000/health", "cd src && dotnet test"]) {
+    assert.equal(decide({ kind: "shell", command }, reviewer).verdict, "allow", command);
   }
-  const reviewer: Policy = { workspace: "/work/repo", tier: "routine", commands: {}, scratch: ["/work/review"], pushAllowed: false, readOnly: true };
-  assert.equal(decide({ kind: "shell", command: "factory-sonar issues" }, reviewer).verdict, "allow");
+  for (const command of ["curl -s https://api.nuget.org/v3/index.json", "curl http://localhost.evil.example/", "wget https://example.com/x"]) {
+    assert.equal(decide({ kind: "shell", command }, reviewer).verdict, "deny", command);
+  }
+  assert.equal(decide({ kind: "url", url: "https://api.nuget.org/v3/index.json" }, reviewer).verdict, "deny");
+  assert.equal(decide({ kind: "other", what: "something else" }, reviewer).verdict, "deny");
 });

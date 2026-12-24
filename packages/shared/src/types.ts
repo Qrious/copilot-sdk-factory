@@ -10,9 +10,6 @@ import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
 export const STAGES = ["plan", "design", "build", "test", "review"] as const;
 export type Stage = (typeof STAGES)[number];
 
-export const TIERS = ["exploration", "routine", "critical"] as const;
-export type Tier = (typeof TIERS)[number];
-
 /**
  * Where a goal stands. `waiting` means no session runs and a person is asked
  * something first (`Goal.waitingFor` says what). `merged` and `abandoned` are
@@ -24,6 +21,23 @@ export type GoalStatus = "queued" | "running" | "waiting" | "pr_open" | "merged"
 
 /** What a waiting goal waits for: a plan to accept or questions about the task, a question the agent parked, or more budget. */
 export type WaitingFor = "plan" | "question" | "budget" | "draft";
+
+/**
+ * Where an open pull request stands with people: whether it is still a draft,
+ * and how its reviewers voted. Counts only; no names are kept.
+ */
+export interface PrStanding {
+  /** Still a draft: nobody has been asked to review it yet. */
+  draft: boolean;
+  /** Reviewers on it, people and groups. */
+  reviewers: number;
+  /** Votes "approved" and "approved with suggestions". */
+  approved: number;
+  /** Votes "waiting for the author" and "rejected". */
+  changesAsked: number;
+  /** Required reviewers that have not approved. */
+  requiredOpen: number;
+}
 
 /** Statuses a goal does not leave. */
 export const FINAL_STATUSES: readonly GoalStatus[] = ["merged", "abandoned", "no_changes", "stopped", "failed", "drafted"];
@@ -58,7 +72,6 @@ export interface Goal {
   /** What the work item's own fields said when the goal started: whether it states what done is (readiness.ts). */
   readiness?: { level: ReadinessLevel; notes: string[] };
   repoId: string;
-  tier: Tier;
   stage: Stage;
   status: GoalStatus;
   branch: string;
@@ -85,6 +98,8 @@ export interface Goal {
    * for one. It only ever switches a review off.
    */
   noReview?: boolean;
+  /** A person started this task without an OpenSpec change, in a repository whose goals are built from one. */
+  noChange?: boolean;
   /**
    * Chosen when the task was started: its sessions stay open after each turn
    * and wait for the person's next message, instead of ending with one answer.
@@ -97,6 +112,10 @@ export interface Goal {
   prUrl?: string;
   /** The pull request's number in its repository, to follow what becomes of it. */
   prId?: number;
+  /** Where the open pull request stands with people, as the broker last read it from Azure DevOps. */
+  pullRequest?: PrStanding;
+  /** What a person took off Needs you, and why. It counts for the thing they took off only (`key`); something new on the goal shows again. */
+  dismissed?: { key: string; reason: string; at: string };
   /** A reply waiting for the next session on this goal (a follow-up). */
   followUp?: string;
   /** How many sessions have run for this goal. */
@@ -168,7 +187,6 @@ export interface Assignment {
   goalId: string;
   title: string;
   description: string;
-  tier: Tier;
   repoId: string;
   /** Where the pull request goes. */
   defaultBranch: string;
@@ -312,7 +330,7 @@ export interface ChatTake {
 }
 
 /** What the API tells the broker about a goal when a session asks for its assignment. */
-export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "tier" | "repoId" | "branch" | "startBranch" | "sameBranch" | "targetBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model" | "interactive"> & {
+export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId" | "branch" | "startBranch" | "sameBranch" | "targetBranch" | "prUrl" | "prId" | "workItemId" | "parentWorkItemId" | "model" | "interactive"> & {
   followUp?: FollowUp;
   /** The number of the session that is running for the goal now, when one is. A token for another session is refused. */
   session?: number;

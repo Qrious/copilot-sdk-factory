@@ -317,8 +317,8 @@ export interface Live {
 
 export async function runCopilot(assignment: Assignment, workspace: string, copilotToken: string, broker: Broker, next?: (said: string) => Promise<NextTurn | undefined>, reviewer?: ReviewerRun, live?: Live): Promise<SessionOutcome> {
   const policy: Policy = reviewer
-    ? { workspace, tier: assignment.tier, commands: {}, scratch: [reviewer.packet], pushAllowed: false, readOnly: true, ...(reviewer.role ? { role: reviewer.role } : {}) }
-    : { workspace, tier: assignment.tier, commands: assignment.commands, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch, ...(assignment.existingBranch ? { keepHistory: true } : {}) };
+    ? { workspace, scratch: [reviewer.packet], pushAllowed: false, readOnly: true, ...(reviewer.role ? { role: reviewer.role } : {}) }
+    : { workspace, scratch: ["/tmp"], pushAllowed: !assignment.baseBranch, ...(assignment.existingBranch ? { keepHistory: true } : {}) };
   const client = new CopilotClient({ mode: "coding-agent", github: { token: copilotToken } });
   await client.start();
   let lastMessage = "";

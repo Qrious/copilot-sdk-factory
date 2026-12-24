@@ -11,7 +11,7 @@ person in charge:
 
 - **Sandboxed sessions.** Each session is a pod under [Sysbox](https://github.com/nestybox/sysbox) in k3s, with no inbound traffic and one way out: an egress gateway that only lets allowlisted host names through.
 - **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
-- **A permission handler.** Every tool call the agent makes is checked against rules (never, always, or depending on the goal's risk tier) and recorded.
+- **A permission handler.** Every tool call the agent makes is checked against rules (a short list of things that are never done in a session; everything else is allowed inside the fence) and recorded.
 - **Loop controls.** A cap on draft pull requests waiting for review (backpressure), a stop trigger after repeated failures, and a pause button.
 
 The design follows Anthropic's AI-native SDLC stages and the principles of
@@ -163,7 +163,6 @@ azureDevOps:
       defaultBranch: main                  # where pull requests go
       baseBranch: linux-support            # optional: where sessions start (see below)
       commands: { build: dotnet build, test: dotnet test }
-      tier: { default: routine, critical: ["**/Auth/**"] }
 sessions:
   maxConcurrent: 2                         # sessions at once
   maxOpenPullRequests: 5                   # backpressure: draft PRs waiting for review
@@ -217,7 +216,7 @@ azureDevOps:
 
 **Starting from a ticket.** Open a ticket on the board and choose "Start in
 the factory": pick the repository (pre-selected from a `factory:repo=<id>` tag,
-or the ticket's project), the tier and an optional note. The goal gets the
+or the ticket's project) and an optional note. The goal gets the
 ticket's description, acceptance criteria and repro steps, and its pull
 request is linked to the work item. A ticket has one active goal at a time,
 and the board marks tickets that are in the factory.
@@ -274,9 +273,7 @@ wrong value stops the services at start with a message that names the key.
 | `project`, `repository` | required | Where the repository is in Azure DevOps |
 | `defaultBranch` | `main` | Where pull requests go |
 | `baseBranch` | none | Where sessions start instead (see [Base branch](#configuration)); only the agent's commits reach the pull request |
-| `commands.build`, `commands.test`, `commands.lint` | none | The repository's own commands: the agent is told them, and every tier allows them |
-| `tier.default` | `routine` | The tier a new goal gets: `exploration`, `routine` or `critical` (see [Tiers](#tiers)) |
-| `tier.critical` | none | Path patterns, such as `**/Auth/**`, that mark critical code. Read but not used yet |
+| `commands.build`, `commands.test`, `commands.lint` | none | The repository's own commands: the agent is told them |
 | `path` | `repo` | The folder the repository is cloned into in the session |
 | `alongside[]` | none | Repositories cloned next to it, fetch only: `path`, `branch` (default `main`), and either `project` and `repository` (in Azure DevOps) or `local` (a clone in [local-repos/](local-repos/README.md) on this machine) |
 | `run.command` | required with `run` | What `factory-app start` runs to start the product |
@@ -305,15 +302,14 @@ wrong value stops the services at start with a message that names the key.
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `false` | Also post each round's outcome on the pull request as a comment. Left off, a review stays on the board, where it is kept with the goal |
 | `review.publish` | `true` | Set to `false` and nothing of a review ever goes on a pull request: no comment per round (`review.comment` together with it is refused), and no publishing of the findings you pick on somebody else's pull request. The broker refuses to post, whoever asks |
-| `openspec.enabled` | `false` | Whether goals are built from an OpenSpec change (see OpenSpec, by tier) |
+| `openspec.enabled` | `false` | Whether goals are built from an OpenSpec change (see OpenSpec). A task can be started without one on the board |
 | `repos[].openspec` | `openspec.enabled` | The same, for one repository |
-| `openspec.tiers` | `[routine, critical]` | The tiers whose goals need a change |
-| `openspec.approve` | `[critical]` | The tiers whose proposal waits until you accept it |
+| `openspec.approve` | `false` | Whether every proposal waits until you accept it |
 | `openspec.tasksPerSession` | `0` | The most tasks one session takes; `0` for all of them |
 | `openspec.maxSessions` | `5` | How often the factory goes on by itself while tasks are open |
 | `repos[].dotnetFormat` | none | `true`, or `project`, `whitespaceOnly` and `editorconfig: { repo, path }`: run `dotnet format` on what a goal changed (see dotnet format) |
 | `tickets.create` | none | `true`, or `project`, `type` (default `Product Backlog Item`), `assign` (default `true`), `area`, `iteration` and `iterationUnder`: where a draft you approved is created as a work item (see Drafting a ticket from a request) |
-| `pullRequests.footer` | `Opened by the Copilot factory (goal {goal}, tier {tier}).` | What goes under the description of a pull request the factory opens. Placeholders: `{goal}`, `{tier}`, `{repo}`, `{branch}`, `{model}`, `{workItem}` (`AB#123`, or nothing). May be several lines; `""` for none. A long description is cut before the footer, not the footer |
+| `pullRequests.footer` | `Opened by the Copilot factory (goal {goal}).` | What goes under the description of a pull request the factory opens. Placeholders: `{goal}`, `{repo}`, `{branch}`, `{model}`, `{workItem}` (`AB#123`, or nothing). May be several lines; `""` for none. A long description is cut before the footer, not the footer |
 | `sonarqube.url` | none | The SonarQube Server whose findings on a pull request sessions may read with `factory-sonar` (see SonarQube). Must be `https` |
 | `repos[].sonarqube` | none | The repository's project key in SonarQube |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
@@ -326,7 +322,6 @@ wrong value stops the services at start with a message that names the key.
 | `plan.model` | the goal's model | The model the planner runs with; a small one is enough |
 | `azureDevOps.tickets.intake.tag` | none | Tickets of yours with this tag become goals by themselves. `<tag>:<repository id>` on a ticket picks the repository |
 | `azureDevOps.tickets.intake.repo` | none | The repository for a tagged ticket whose tag names none |
-| `azureDevOps.tickets.intake.tier` | the repository's default | The tier of goals started by intake |
 | `azureDevOps.tickets.writeBack.started` / `.prOpen` / `.merged` | none | The work item state to set at that moment; left out, the state is not touched |
 | `azureDevOps.tickets.writeBack.comment` | `true` | Add a comment to the work item's history at each moment |
 | `azureDevOps.tickets.writeBack.questions` | `false` | You may send what the readiness check left open to the work item, as a comment, from Needs you |
@@ -395,8 +390,8 @@ See [instructions/README.md](instructions/README.md).
 
 ### The views
 
-- **Line**: what needs you, on top, as a card each with the one thing to do about it; then the line itself. Your tickets are the backlog on the left (Tasks grouped under their PBI or Bug, finished Tasks folded away), each with what its own fields say about building from it (ready, thin or vague). Goals stand under Check, Build, Review and Yours, and what ended in the last week is listed under Done; a goal you remove from the line still counts in Metrics. A work item opens with the item as it reads on the left and "Ready for the factory?" on the right: the verdict, what a goal from it starts with, and the start, with the start's settings in one line until you choose to change one. A goal opens as a page of its own: where it stands in the four steps, the conversation with its sessions as the main thing, and beside it the acceptance criteria the readiness check settled on, the AI review and the details. The top bar has the autonomy rate of the last four weeks against the four before, the sessions running, and what the Copilot subscription has left as a ring once a session has reported it; the simulated session makes that up, and the report from a real subscription has not been seen yet.
-- **Needs you**: everything waiting on you, in full: answers, plans and drafts to accept, AI reviews held for you, comments on pull requests, pull requests to review and sessions that ended without one. In a dark factory this list gets shorter.
+- **Line**: what needs you, on top, as a card each with the one thing to do about it; then the line itself. Your tickets are the backlog on the left (Tasks grouped under their PBI or Bug, finished Tasks folded away), each with what its own fields say about building from it (ready, thin or vague). Goals stand under Check, Build, Review and Yours. A pull request you published (no longer a draft) stands under With reviewers while it waits on somebody else, and comes back to Yours when a reviewer asks for changes, or approves with no required reviewer left; the broker reads that from Azure DevOps as counts, without names, and it starts nothing. What ended in the last week is listed under Done; a goal you remove from the line still counts in Metrics. A work item opens with the item as it reads on the left and "Ready for the factory?" on the right: the verdict, what a goal from it starts with, and the start, with the start's settings in one line until you choose to change one. A goal opens as a page of its own: where it stands in the four steps, the conversation with its sessions as the main thing, and beside it the acceptance criteria the readiness check settled on, the AI review and the details. The top bar has the autonomy rate of the last four weeks against the four before, the sessions running, and what the Copilot subscription has left as a ring once a session has reported it; the simulated session makes that up, and the report from a real subscription has not been seen yet.
+- **Needs you**: everything waiting on you, in full: answers, plans and drafts to accept, AI reviews held for you, comments on pull requests, pull requests to review and sessions that ended without one. A pull request that waits on its reviewers is listed apart and not counted. Anything can be taken off with "Dismiss" and a reason (your own words, or one of the three ready ones); the reason is kept in the goal's conversation, the thing is listed under "Set aside by you" with a "Put back" button, and something new on the goal (another comment, another vote, a new question) shows again by itself. Dismissing changes nothing else about the goal. In a dark factory this list gets shorter.
 - **Learning**: the autonomy rate week by week, and what you did after the factory (see below).
 - **Metrics**: is the factory getting faster, better and darker? The autonomy rate (the share of merged goals that went from start to merged pull request without anyone writing to a session; answering a question the factory asked is counted apart as help, and a reply, a pull request comment sent on or a conversation as stepping in), per week too, median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
 - **Settings**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.
@@ -719,12 +714,12 @@ and no MCP servers. Its answer is read and decided on by the API, not in the
 pod. It is the factory's own session and uses none of your follow-ups, and an
 answer to its questions does not either.
 
-### OpenSpec, by tier
+### OpenSpec
 
 With `openspec.enabled: true` (or `openspec: true` on a repository), a goal
-whose tier is in `openspec.tiers` is built from an
-[OpenSpec](https://github.com/Fission-AI/OpenSpec) change. By default that is
-`routine` and `critical`; an `exploration` goal is built as before.
+is built from an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change.
+A single task can be started without one: both start forms have "Build from
+an OpenSpec change", on unless you switch it off for that task.
 
 1. **The planner drafts the change.** The goal starts with the read-only plan
    session, whether or not `plan.enabled` is on. Besides the questions it may
@@ -732,10 +727,9 @@ whose tier is in `openspec.tiers` is built from an
    (requirements that say SHALL or MUST, each with a scenario) and the tasks.
    The API checks that shape; a proposal that does not hold is not built, and
    the goal waits for you with the reason.
-2. **You accept it, for the tiers in `openspec.approve`** (by default
-   `critical`). Needs you shows the reason, the requirements with their
-   scenarios and the tasks. Other tiers are built once the planner calls the
-   task clear.
+2. **You accept it, with `openspec.approve: true`** (off by default). Needs
+   you shows the reason, the requirements with their scenarios and the tasks.
+   Without it a proposal is built once the planner calls the task clear.
 3. **The runner writes the change into the branch**, under
    `openspec/changes/<work item or goal>-<title>/`: `proposal.md`, `tasks.md`
    with a box per task, a delta per capability and `.openspec.yaml`. The agent
@@ -1059,12 +1053,24 @@ request the factory only reviews, or one that is merged or abandoned.
 People's comments on the pull request are not part of auto-fix. They follow
 `feedback.comments`.
 
-### Tiers
+### One mode
 
-**Tiers** decide what the agent may do beyond the rules. `exploration` allows
-any command inside the workspace. `routine` and `critical` allow git, package
-restore, read-only commands and the repository's declared commands, and refuse
-the rest. Phase 3 adds asking a person.
+The factory has **one mode**: a session may run any command, fetch any
+address and call any tool of the MCP servers configured for its repository.
+What that can reach is decided by the fence, not by the handler: git and the
+package feeds go through the broker, everything else through the egress
+gateway and its allowlist. There are no tiers (`exploration`, `routine` and
+`critical` are gone; the one mode is what `exploration` was), and a
+`factory.yaml` that still names one is refused at start with the key to
+remove.
+
+A short list is still never done in a session, whatever the task: changing
+git remotes or git's credential settings, pushing to an address, cloud,
+cluster and remote-shell tools (`az`, `kubectl`, `gh`, `ssh` and the like),
+publishing packages or images, and writing the paths only a person changes.
+A review or plan session keeps its own rules: it pushes and fetches nothing.
+When a session keeps doing something unhelpful, add a rule with a test in
+`apps/runner/src/permissions.ts`.
 
 Files are not kept to the repository's folder. A session's file tools may read
 and write anywhere in its pod (the work folder with the repositories alongside,
@@ -1098,7 +1104,7 @@ deleting it; sessions started after a change get it.
 - **Remote MCP servers** (streamable HTTP, `https` only): sessions reach them through the broker. You can give headers, such as `Authorization: Bearer ...`; the factory keeps their values, the broker adds them to each request, and they are never shown again or given to a session. A remote server needs no place on the egress allowlist, because the broker makes the connection. Legacy SSE-only servers are not supported.
 - **Remote MCP servers with OAuth sign-in**: choose "OAuth sign-in" and the factory asks the server where to sign in (the MCP authorization spec: protected resource metadata, authorization server metadata, PKCE). **Save and sign in** opens the server's sign-in page in a new tab of your own browser; when it sends you back to `/oauth/callback` on the board, the factory keeps the tokens and renews them before they run out. The broker gets a ready `Authorization` header; a session gets neither a token nor the server's address. A server nobody is signed in to is left out of new sessions, and Settings shows "Sign-in needed" with a button. The factory registers itself with the sign-in server when that is allowed (dynamic client registration); otherwise register a client by hand, with the redirect address the form shows, and fill in its client ID under Advanced. Sign in from the address you normally open the board at, since the redirect address is that address.
 - **Command MCP servers** (stdio, such as `npx -y <package>`): they run inside the session pod, so their environment is visible to the agent (never put a secret in it) and they reach only allowlisted hosts.
-- A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, tools that declare themselves read-only by rule, everything else by the goal's tier.
+- A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, and of those every tool a session sees, also one that changes something. Use the tool list to keep a server to the tools you want used.
 
 #### A browser for the agent (Playwright)
 
@@ -1118,8 +1124,8 @@ go in the arguments.
   egress allowlist.
 - Chromium's own sandbox is off (`--no-sandbox`), because it needs privileges
   a session pod does not have. The pod is the fence.
-- Its tools are allowed in every tier, since they act inside the pod; other
-  servers' tools that change something still follow the tier.
+- Its tools act inside the pod. Installing a browser is refused: it is in the
+  image already.
 - Screenshots reach the model, not the board: agent text is shown without
   images on purpose.
 - It adds about 1.5 GB to the session image. Build with
@@ -1157,11 +1163,11 @@ Phase 1, the walking skeleton, is built:
 - The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. A goal starts from a ticket by hand; automatic intake is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
 - Interactive tasks: a session that stays open and takes your messages one turn at a time, until you finish it or leave it idle.
-- Five views: **Line** (what needs you, your backlog with each item's readiness, and the goals under Check, Build, Review and Yours; a goal opens as a page with its conversation), **Needs you** (answers and plans to give, held reviews, pull requests to review, sessions that ended without one, a stop trigger), **Learning** (the autonomy rate per week and what your corrections say), **Metrics** (the autonomy rate, speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Settings** (limits, pause, repositories, tickets, feeds, saved instructions). In light and dark, looked at on the simulated board only.
+- Five views: **Line** (what needs you, your backlog with each item's readiness, and the goals under Check, Build, Review, Yours and With reviewers; a goal opens as a page with its conversation), **Needs you** (answers and plans to give, held reviews, pull requests to review, sessions that ended without one, a stop trigger; a pull request with its reviewers is left out, and anything can be dismissed with a reason and put back), **Learning** (the autonomy rate per week and what your corrections say), **Metrics** (the autonomy rate, speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Settings** (limits, pause, repositories, tickets, feeds, saved instructions). In light and dark, looked at on the simulated board only; the reviewers' votes there are made up, and reading them from real Azure DevOps has not been tried.
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
-- The first three rungs of the permission handler: hard deny, rule allow, tier.
+- The permission handler in one mode: a never list, the paths only a person changes, the rules of a session that only reads; everything else is allowed inside the fence. The classifier and asking a person, which the design describes, are not built.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
 - A model per task, from a list in `factory.yaml`, and OAuth sign-in for remote MCP servers.
 - The first part of Phase 5: a review of each change by a separate, read-only session, with findings going back to the author for a few rounds, off unless switched on. It reviews against the task and the review rule; reviewing against OpenSpec delta specs, archiving on approval and the eval set wait for the OpenSpec flow.
@@ -1400,7 +1406,7 @@ notes under `docs/spikes/` yet):
 **Known limits of Phase 1:**
 
 - The Copilot token is handed to the session as it is, not exchanged for a short-lived one.
-- There is no inbox yet, so in the routine and critical tiers a command outside the rules is denied, not asked.
+- The permission handler never asks a person: a command is refused by a rule or it runs.
 - Goals start from tickets by hand on the board; there is no automatic intake (`factory:ready` tags, claiming) and no write-back of state or comments to Azure DevOps yet.
 - A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
 - The session image has the newest .NET 10 SDK and the newest 10.0.1xx one, for repositories whose `global.json` pins `10.0.100` with `latestPatch`. For another release or feature band, build the runner with, for example, `--build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.

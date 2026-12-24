@@ -1,13 +1,18 @@
 import type { Goal } from "@cf/shared/types";
+import { prTurn, standingText } from "@cf/shared/prStanding";
 import { reviewLine } from "./review.ts";
 
 /**
  * What waits for a person, as one list: the strip at the top of the line and
- * the count on the Needs you tab. Everything not in it is moving by itself or
- * is over. A pure function of the goals, so it can be tested.
+ * the count on the Needs you tab. Everything not in it is moving by itself,
+ * waits on somebody else (a pull request that is with its reviewers), is over,
+ * or was taken off by you with a reason. A pure function of the goals, so it
+ * can be tested.
  */
 export interface Need {
   goalId: string;
+  /** Names this one thing, so that taking it off does not hide what comes after it on the same goal. */
+  key: string;
   kind: "asking" | "plan" | "draft" | "budget" | "question" | "review" | "comments" | "ended" | "pull_request";
   tone: "warn" | "ok" | "bad";
   /** A few words, shown small and in capitals. */
@@ -43,7 +48,22 @@ const https = (url: string | undefined) => (url && /^https:\/\//.test(url) ? url
 /** How long a goal that ended without a pull request stays in the list. */
 const ENDED_DAYS = 2;
 
-function need(goal: Goal): Omit<Need, "goalId" | "title" | "since"> | undefined {
+type Found = Omit<Need, "goalId" | "title" | "since" | "key">;
+
+/** What names the thing a need is about: a new question, round, comment or vote makes a new one. */
+function keyOf(goal: Goal, kind: Need["kind"]): string {
+  if (kind === "asking" || kind === "question") return `question:${goal.question?.at ?? ""}`;
+  if (kind === "plan") return `plan:${goal.plan?.round ?? 0}:${goal.plan?.state ?? ""}`;
+  if (kind === "draft") return `draft:${goal.draft?.state ?? ""}:${goal.draft?.questions.length ?? 0}`;
+  if (kind === "budget") return `budget:${goal.budget?.extra ?? 0}`;
+  if (kind === "review") return `review:${goal.review?.round ?? 0}:${goal.review?.head ?? ""}`;
+  if (kind === "comments") return `comments:${(goal.feedback?.pending ?? []).map((comment) => comment.id).join(",")}`.slice(0, 200);
+  if (kind === "ended") return `ended:${goal.status}:${goal.sessions ?? 0}`;
+  const standing = goal.pullRequest;
+  return `pr:${goal.prId ?? ""}:${prTurn(goal)}:${standing ? `${standing.approved}:${standing.changesAsked}` : ""}`;
+}
+
+function need(goal: Goal): Found | undefined {
   const pr = https(goal.prUrl);
   if (goal.status === "running" && goal.question && goal.question.answer === undefined) return { kind: "asking", tone: "warn", label: "The agent asks, and waits", text: cut(goal.question.text, "It asked a question."), action: "Answer" };
   if (goal.status === "waiting") {
@@ -62,6 +82,11 @@ function need(goal: Goal): Omit<Need, "goalId" | "title" | "since"> | undefined 
     if (pending > 0) return { kind: "comments", tone: "warn", label: count(pending, "comment"), text: cut(goal.feedback!.pending[0]!.text, "Somebody commented on the pull request."), action: "Read them", ...(pr ? { link: { text: "Open pull request", href: pr } } : {}) };
     // A follow-up, a reviewer or the author is still at work on it: not yet a person's turn.
     if (goal.followUp || goal.review?.state === "queued" || goal.review?.state === "running" || goal.review?.state === "changes_requested") return undefined;
+    // Published, and nobody has asked for anything: it waits on its reviewers, not on you.
+    const turn = prTurn(goal);
+    if (turn === "reviewers") return undefined;
+    if (turn === "changes") return { kind: "pull_request", tone: "warn", label: "A reviewer asks for changes", text: `${standingText(goal)}. Their comments are on the pull request.`, action: "See the goal", ...(pr ? { link: { text: "Open pull request", href: pr } } : {}) };
+    if (turn === "approved") return { kind: "pull_request", tone: "ok", label: "Approved", text: `${standingText(goal)}, and nobody asks for changes. The factory does not merge it.`, action: "See the goal", ...(pr ? { link: { text: "Open pull request", href: pr } } : {}) };
     const passed = goal.review?.state === "passed";
     return { kind: "pull_request", tone: "ok", label: passed ? "Reviewed, ready for you" : "Pull request for you", text: cut(reviewLine(goal)?.text, "A draft pull request is open. The factory does not merge it."), action: "See the goal", ...(pr ? { link: { text: "Open pull request", href: pr } } : {}) };
   }
@@ -72,15 +97,34 @@ function need(goal: Goal): Omit<Need, "goalId" | "title" | "since"> | undefined 
 
 const ORDER: Need["kind"][] = ["asking", "question", "plan", "draft", "budget", "review", "comments", "ended", "pull_request"];
 
-/** Everything that waits for a person: the most pressing first, and within a kind the one that has waited longest. */
+/** What taking this goal off Needs you would be about: its need as it is now, or the way it ended. */
+export function dismissKey(goal: Goal): string {
+  const what = need(goal);
+  return keyOf(goal, what ? what.kind : "ended");
+}
+
+/** Whether a person took off what the goal now shows. Something new on the goal has another key, and shows again. */
+export const isSetAside = (goal: Goal): boolean => goal.dismissed !== undefined && goal.dismissed.key === dismissKey(goal);
+
+/** Everything that waits for a person: the most pressing first, and within a kind the one that has waited longest. What they took off is left out. */
 export function needsYou(goals: Goal[], now: number): Need[] {
   const recent = now - ENDED_DAYS * 86_400_000;
   return goals
-    .filter((goal) => !goal.removedAt)
+    .filter((goal) => !goal.removedAt && !isSetAside(goal))
     .flatMap((goal) => {
-      const found = need(goal);
-      if (!found || (found.kind === "ended" && Date.parse(goal.updatedAt) < recent)) return [];
-      return [{ goalId: goal.id, title: goal.title, since: goal.updatedAt, ...found }];
+      const what = need(goal);
+      if (!what || (what.kind === "ended" && Date.parse(goal.updatedAt) < recent)) return [];
+      return [{ goalId: goal.id, key: keyOf(goal, what.kind), title: goal.title, since: goal.updatedAt, ...what }];
     })
     .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.since.localeCompare(b.since));
+}
+
+/** The goals with something a person took off Needs you that is still the same thing, the latest first. The reason is on the goal. */
+export function setAside(goals: Goal[]): Goal[] {
+  return goals.filter((goal) => !goal.removedAt && isSetAside(goal)).sort((a, b) => b.dismissed!.at.localeCompare(a.dismissed!.at));
+}
+
+/** The pull requests that wait on their reviewers: open, published, and nobody at work on them here. Not counted as needing you. */
+export function withReviewers(goals: Goal[]): Goal[] {
+  return goals.filter((goal) => !goal.removedAt && goal.status === "pr_open" && !goal.followUp && prTurn(goal) === "reviewers" && need(goal) === undefined && !["queued", "running", "changes_requested"].includes(goal.review?.state ?? ""));
 }

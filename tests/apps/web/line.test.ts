@@ -7,7 +7,7 @@ import { readTheme } from "../../../apps/web/src/theme.ts";
 import { readRoute } from "../../../apps/web/src/route.ts";
 
 const goal = (over: Partial<Goal> = {}): Goal => ({
-  id: "g1", title: "Add export", description: "d", source: "adhoc", repoId: "orders-api", tier: "routine", stage: "build", status: "running", branch: "b",
+  id: "g1", title: "Add export", description: "d", source: "adhoc", repoId: "orders-api", stage: "build", status: "running", branch: "b",
   createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-05T10:00:00.000Z", ...over,
 });
 const plan = (over: Partial<Plan> = {}): Plan => ({ state: "running", round: 0, steps: [], files: [], questions: [], ...over });
@@ -23,6 +23,20 @@ test("the line: a goal stands under Check, Build, Review, Yours or Done", () => 
   assert.equal(lineColumn(goal({ stage: "review", status: "pr_open", review: review({ state: "held" }) })), "yours", "a held review is a person's to decide");
   assert.equal(lineColumn(goal({ status: "merged" })), "done");
   assert.equal(lineColumn(goal({ status: "failed" })), "done");
+});
+
+test("the line: a pull request you published stands under With reviewers until a reviewer asks for changes or approves", () => {
+  const published = { draft: false, reviewers: 2, approved: 0, changesAsked: 0, requiredOpen: 0 };
+  const open = goal({ stage: "review", status: "pr_open", prId: 7 });
+  assert.equal(lineColumn({ ...open, pullRequest: { ...published, draft: true } }), "yours");
+  assert.equal(lineColumn({ ...open, pullRequest: published }), "others");
+  assert.deepEqual(lineSegments({ ...open, pullRequest: published }), ["ok", "ok", "ok", "muted"]);
+  assert.deepEqual(lineStatus({ ...open, pullRequest: { ...published, approved: 1, requiredOpen: 1 } }), { text: "With reviewers, 1 of 2 approved", tone: "muted" });
+  assert.equal(lineColumn({ ...open, pullRequest: { ...published, changesAsked: 1 } }), "yours");
+  assert.deepEqual(lineStatus({ ...open, pullRequest: { ...published, changesAsked: 1 } }), { text: "A reviewer asks for changes", tone: "warn" });
+  assert.equal(lineColumn({ ...open, pullRequest: { ...published, approved: 2 } }), "yours");
+  assert.equal(lineColumn({ ...open, pullRequest: published, review: review({ state: "held" }) }), "yours", "a held AI review is yours to decide");
+  assert.equal(lineColumn({ ...open, pullRequest: published, review: review({ state: "running" }) }), "review");
 });
 
 test("the line: the segments show the steps passed, the one it is in, and those not reached", () => {

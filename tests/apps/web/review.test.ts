@@ -4,7 +4,7 @@ import type { Goal, Review } from "@cf/shared";
 import { answerText, boardColumn, followUpsUsed, reviewLine, sessionHeading } from "../../../apps/web/src/review.ts";
 
 const goal = (over: Partial<Goal> = {}): Goal => ({
-  id: "g1", title: "Add export", description: "d", source: "adhoc", repoId: "orders-api", tier: "routine", stage: "review", status: "pr_open", branch: "b",
+  id: "g1", title: "Add export", description: "d", source: "adhoc", repoId: "orders-api", stage: "review", status: "pr_open", branch: "b",
   createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-05T10:00:00.000Z", ...over,
 });
 const review = (over: Partial<Review> = {}): Review => ({ state: "passed", round: 1, findings: [], ...over });

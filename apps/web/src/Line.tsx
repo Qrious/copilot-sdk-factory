@@ -6,7 +6,8 @@ import { ticketGroups, type TicketGroup } from "./groups.ts";
 import { TicketModal } from "./TicketModal.tsx";
 import { LINE, lineColumn, lineSegments, lineStatus } from "./line.ts";
 import type { Need } from "./needs.ts";
-import type { FactoryInfo } from "./api.ts";
+import { dismissNeed, type FactoryInfo } from "./api.ts";
+import { DISMISS_REASON_LIMIT } from "@cf/shared/prStanding";
 
 /** A goal's page on the board. */
 export const goalHref = (id: string) => `#/work/${id}`;
@@ -35,12 +36,61 @@ export function NeedsStrip({ needs, now }: { needs: Need[]; now: number }) {
             <div className="need-actions">
               <a className="button primary" href={goalHref(need.goalId)}>{need.action}</a>
               {need.link && <a className="button" href={need.link.href} target="_blank" rel="noreferrer noopener">{need.link.text}</a>}
+              <Dismiss need={need} />
             </div>
           </div>
         ))}
       </div>
       {needs.length > STRIP && <a href="#/inbox">And {needs.length - STRIP} more under Needs you</a>}
     </section>
+  );
+}
+
+/** Reasons that fit most of the time; one click takes the thing off with that reason. */
+const REASONS = ["Waiting on someone else", "Already handled", "Not now"];
+
+/**
+ * Takes one thing off Needs you, with a reason. The reason is kept with the
+ * goal and shown in its conversation; the thing is listed under Needs you as
+ * set aside, where it can be put back. Something new on the goal shows again.
+ */
+export function Dismiss({ need }: { need: Pick<Need, "goalId" | "key" | "title"> }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const send = (why: string) => {
+    if (!why.trim()) return;
+    setBusy(true);
+    setProblem(undefined);
+    // The goal comes back changed over the board's live stream, and the card goes with it.
+    dismissNeed(need.goalId, need.key, why.trim()).catch((error: Error) => {
+      setProblem(error.message);
+      setBusy(false);
+    });
+  };
+  if (!open) return <button type="button" className="quiet dismiss-open" onClick={() => setOpen(true)} title="Take this off Needs you, with a reason">Dismiss</button>;
+  return (
+    <form
+      className="dismiss"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send(reason);
+      }}
+    >
+      <label>
+        Why does this not need you?
+        <input autoFocus value={reason} maxLength={DISMISS_REASON_LIMIT} onChange={(e) => setReason(e.target.value)} placeholder="Your reason" aria-label={`Reason for taking "${need.title}" off Needs you`} />
+      </label>
+      <span className="dismiss-reasons">
+        {REASONS.map((why) => <button key={why} type="button" className="quiet" disabled={busy} onClick={() => send(why)}>{why}</button>)}
+      </span>
+      {problem && <p className="banner" role="alert">{problem}</p>}
+      <span className="dismiss-actions">
+        <button type="button" className="quiet" onClick={() => setOpen(false)}>Cancel</button>
+        <button disabled={busy || !reason.trim()}>{busy ? "Taking it off" : "Take it off"}</button>
+      </span>
+    </form>
   );
 }
 
@@ -62,7 +112,6 @@ function GoalCard({ goal, info }: { goal: Goal; info?: FactoryInfo }) {
       <span className={`line-status ${status.tone}`}>{status.text}</span>
       <span className="chips">
         <span className="chip">{goal.repoId}</span>
-        <span className="chip">{goal.tier}</span>
         {goal.interactive && <span className="chip" title="Its sessions stay open and wait for your messages">conversation</span>}
         {goal.openspec && <span className="chip" title={`Built from the OpenSpec change ${goal.openspec.changeId}`}>OpenSpec{goal.openspec.tasks ? ` ${goal.openspec.tasks.done}/${goal.openspec.tasks.total}` : ""}</span>}
         {info && goal.model && goal.model !== info.models.default && <ModelChip model={goal.model} />}
@@ -115,10 +164,10 @@ export function LineBoard({ goals, tickets, status, info, now, onRefresh, onStar
             );
           }
           return (
-            <div className="column" key={col.id} title={col.hint}>
+            <div className="column" key={col.id} title={col.id === "yours" && status ? `${col.hint}. ${status.openPullRequests} of at most ${status.maxOpenPullRequests} pull requests are open` : col.hint}>
               <h3 className="col-head">
                 <span>{col.title}</span>
-                <span>{col.id === "yours" && status ? `${list.length} of ${status.maxOpenPullRequests}` : list.length}</span>
+                <span>{list.length}</span>
               </h3>
               {col.id !== "done" && list.map((goal) => <GoalCard key={goal.id} goal={goal} info={info} />)}
               {col.id === "done" && (

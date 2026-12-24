@@ -98,7 +98,7 @@ async function plan(assignment: Assignment): Promise<PlanReport> {
 }
 
 async function run(assignment: Assignment): Promise<SessionResult> {
-  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId} (${assignment.tier})${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
+  broker.event("runner.start", `Session for "${assignment.title}" in ${assignment.repoId}${assignment.followUp ? ", answering your reply" : assignment.fix ? `, answering review round ${assignment.fix.round}` : ""}`);
   await requireNodeGuard();
   trustSigning();
 

@@ -60,7 +60,7 @@ before(async () => {
       if (req.url?.endsWith("/events")) events.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { "content-type": "application/json" });
       // The goal's first session is the one that runs.
-      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", tier: "exploration", repoId: "orders-api", branch: "factory/g1-add-csv-export", session: 1, ...goalExtra }));
+      res.end(JSON.stringify({ id: "g1", title: "Add CSV export", description: "Details", repoId: "orders-api", branch: "factory/g1-add-csv-export", session: 1, ...goalExtra }));
     });
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
@@ -441,7 +441,7 @@ test("draft: the broker creates a work item for the API alone, only when factory
 
 test("the pull request's description ends with the configured footer, filled in for the goal", async () => {
   await fetch(`${base}/session/result`, { method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify({ outcome: "pushed", summary: "Added the export." }) });
-  assert.equal(descriptions.at(-1), "Details\n\n---\nAdded the export.\n\nOpened by the Copilot factory (goal g1, tier exploration).");
+  assert.equal(descriptions.at(-1), "Details\n\n---\nAdded the export.\n\nOpened by the Copilot factory (goal g1).");
 });
 
 test("the session's model: a review or a plan has its own when factory.yaml names one, but a person's pick wins for a pull request that is only reviewed", () => {

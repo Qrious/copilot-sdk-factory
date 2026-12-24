@@ -4,7 +4,7 @@ import type { Assignment, ChatTake } from "@cf/shared";
 import { chat, chatSection } from "../../../apps/runner/src/chat.ts";
 
 const assignment = (over: Partial<Assignment> = {}): Assignment => ({
-  goalId: "g1", title: "Add CSV export", description: "d", tier: "routine", repoId: "orders-api", defaultBranch: "main",
+  goalId: "g1", title: "Add CSV export", description: "d", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g1", gitPath: "/git/orders-api", path: "orders-api", alongside: [], commands: {}, model: "auto", timeoutMinutes: 45,
   commitName: "n", commitEmail: "e@example.invalid", interactive: { idleMinutes: 20, maxMinutes: 240 }, ...over,
 });

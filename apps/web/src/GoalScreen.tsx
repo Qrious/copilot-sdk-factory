@@ -107,7 +107,7 @@ export function GoalScreen({ goal, events, maxFollowUps, models, info, onStop, o
           <a href="#/work">Back to the line</a>
           <h1>{goal.title}</h1>
           <span className="muted mono">
-            {[goal.workItemId !== undefined ? `#${goal.workItemId}` : undefined, goal.repoId, goal.tier, `model ${goal.model ?? models.default}`, `branch ${goal.branch}`].filter(Boolean).join(" · ")}
+            {[goal.workItemId !== undefined ? `#${goal.workItemId}` : undefined, goal.repoId, `model ${goal.model ?? models.default}`, `branch ${goal.branch}`].filter(Boolean).join(" · ")}
           </span>
         </div>
         <div className="goal-actions">
@@ -139,8 +139,6 @@ export function GoalScreen({ goal, events, maxFollowUps, models, info, onStop, o
         <dl>
           <dt>Repository</dt>
           <dd>{goal.repoId}</dd>
-          <dt>Tier</dt>
-          <dd>{goal.tier}</dd>
           {goal.startBranch && (
             <>
               <dt>Started from</dt>

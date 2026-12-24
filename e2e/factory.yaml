@@ -32,8 +32,6 @@ azureDevOps:
         ready: Distributed application started
         readyTimeout: 60
         docker: false     # the e2e cluster has no Sysbox, so no Docker in pods
-      tier:
-        default: routine
     # The same repository once more, with review on: a separate, read-only
     # session reviews the change before the pull request waits for a person.
     - id: orders-reviewed

@@ -1,11 +1,11 @@
 import type { Metrics } from "@cf/shared/metrics";
 import type { McpServerView, Skill } from "@cf/shared/types";
 import type { Learning } from "@cf/shared/learning";
-import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList, Tier } from "@cf/shared/types";
+import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList } from "@cf/shared/types";
 
 export interface FactoryInfo {
   organization: string;
-  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string; review: boolean; plan: boolean; openspec: Tier[] }>;
+  repos: Array<{ id: string; project: string; repository: string; defaultBranch: string; baseBranch?: string; review: boolean; plan: boolean; openspec: boolean }>;
   /** Which goals from a work item get the readiness check first where it is off for the repository (plan.workItems). */
   plan: { workItems: "off" | "unready" | "always" };
   /** The review of a change by a separate session (review in factory.yaml). */
@@ -30,6 +30,9 @@ const post = <T,>(path: string, body: unknown = {}) =>
 export const pauseFactory = async (stopRunning: boolean) => (await post<{ status: FactoryStatus }>("/api/factory/pause", { stopRunning })).status;
 export const resumeFactory = async () => (await post<{ status: FactoryStatus }>("/api/factory/resume")).status;
 export const setBranchName = async (branchName: string) => (await post<{ branchName: FactoryInfo["branchName"] }>("/api/factory/branch-name", { branchName })).branchName;
+/** Takes one thing off Needs you, with your reason; `key` names it (needs.ts). And puts it back. */
+export const dismissNeed = async (id: string, key: string, reason: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/needs/dismiss`, { key, reason })).goal;
+export const restoreNeed = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/needs/restore`)).goal;
 export const removeGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/remove`)).goal;
 export const stopGoal = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/stop`)).goal;
 
@@ -48,7 +51,8 @@ export interface NewTask {
   title: string;
   description: string;
   repoId: string;
-  tier: Tier;
+  /** False to start it without an OpenSpec change, where the repository asks for one. */
+  openspec?: boolean;
   model?: string;
   startBranch?: string;
   sameBranch?: boolean;
@@ -87,7 +91,7 @@ export const decideBudget = async (id: string, allow: boolean) => (await post<{ 
 
 /** Build a waiting plan as it stands. */
 export const createDraft = async (body: { repoId: string; request: string; model?: string }) => (await post<{ goal: Goal }>("/api/drafts", body)).goal;
-export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean; tier: Tier }) =>
+export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean }) =>
   (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
 /** Sends your text to the goal's work item as a comment, and has the item read again once somebody answered there. */
@@ -115,7 +119,7 @@ export const deleteInstruction = (id: string) => post<{ ok: true }>(`/api/instru
 export const getMetrics = (weeks: number) => call<Metrics>(`/api/metrics?weeks=${weeks}`);
 
 /** Starts a goal from a work item (a backlog item, or a task when tickets.startTasks allows it). */
-export const startTicket = async (id: number, body: { repoId: string; tier: Tier; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; createFrom?: string; branchName?: string; targetBranch?: string; autoFix?: boolean; review?: boolean; interactive?: boolean }) =>
+export const startTicket = async (id: number, body: { repoId: string; openspec?: boolean; note?: string; model?: string; startBranch?: string; sameBranch?: boolean; createFrom?: string; branchName?: string; targetBranch?: string; autoFix?: boolean; review?: boolean; interactive?: boolean }) =>
   (await post<{ goal: Goal }>(`/api/tickets/${id}/start`, body)).goal;
 
 // Skills and MCP servers, managed on the board. Saving with an id updates that one.
