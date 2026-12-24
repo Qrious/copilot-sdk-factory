@@ -23,6 +23,39 @@ export interface WeekMetrics {
   medianToPrHours?: number;
   /** Median hours a pull request waited until merged, for merges that week. */
   medianReviewHours?: number;
+  /** The merges of that week by how much of a person they took (see `Autonomy`). */
+  alone: number;
+  assisted: number;
+  steppedIn: number;
+}
+
+/**
+ * How much of a person the merged goals took. `alone`: from start to merged
+ * pull request nobody wrote to a session. `assisted`: a person only answered
+ * what the factory asked (a question, a plan to accept). `steppedIn`: a person
+ * replied, sent a pull request comment on, or talked with a session.
+ */
+export interface Autonomy {
+  alone: number;
+  assisted: number;
+  steppedIn: number;
+  /** `alone` as a share of the merged goals; absent with no merges. */
+  share?: number;
+}
+
+export type AutonomyLevel = "alone" | "assisted" | "steppedIn";
+
+/** What a goal's events and the goal itself say about how much of a person it took. */
+export function autonomyLevel(goal: Pick<Goal, "interactive">, events: Array<Pick<SessionEvent, "type" | "data">>): AutonomyLevel {
+  let answered = false;
+  for (const e of events) {
+    // What the factory asked for: an answer to a question (here or on the work item), a plan accepted, more budget allowed.
+    if ((e.type === "person.message" && e.data?.answer === true) || e.type === "plan.accepted" || e.type === "budget.allowed" || e.type === "workitem.asked" || e.type === "workitem.reread") answered = true;
+    else if (e.type === "person.message" || e.type === "chat.opened" || e.type === "person.chat" || e.type === "feedback.sent") return "steppedIn";
+  }
+  // A conversation from the start, even one the person never wrote in: it was not asked to run alone.
+  if (goal.interactive) return "steppedIn";
+  return answered ? "assisted" : "alone";
 }
 
 export interface RepoMetrics {
@@ -62,6 +95,8 @@ export interface Metrics {
     /** Tokens per goal that had a session in the period. */
     tokensPerGoal?: number;
   };
+  /** The goals merged in the period, by how much of a person they took. */
+  autonomy: Autonomy;
   /** Hours, summed over the period: where goal time went. */
   time: { queuedHours: number; agentHours: number; reviewHours: number };
   weekly: WeekMetrics[];
@@ -115,8 +150,9 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
   for (const event of events) byGoal.set(event.goalId, [...(byGoal.get(event.goalId) ?? []), event]);
   for (const list of byGoal.values()) list.sort((a, b) => a.seq - b.seq);
 
-  const weekly = new Map<string, { merged: number; opened: number; toPr: number[]; review: number[] }>();
-  for (let w = 0; w < weeks; w++) weekly.set(new Date(firstWeek + w * 7 * 24 * HOUR).toISOString().slice(0, 10), { merged: 0, opened: 0, toPr: [], review: [] });
+  const weekly = new Map<string, { merged: number; opened: number; toPr: number[]; review: number[]; alone: number; assisted: number; steppedIn: number }>();
+  for (let w = 0; w < weeks; w++) weekly.set(new Date(firstWeek + w * 7 * 24 * HOUR).toISOString().slice(0, 10), { merged: 0, opened: 0, toPr: [], review: [], alone: 0, assisted: 0, steppedIn: 0 });
+  const autonomy: Autonomy = { alone: 0, assisted: 0, steppedIn: 0 };
   const bucket = (iso: string) => weekly.get(weekOf(iso));
 
   const lead: number[] = [];
@@ -250,6 +286,11 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
       repo.lead.push(hours);
       followUpsOnMerged += goalFollowUps;
       if (goalFollowUps === 0) firstPass += 1;
+      // What it took of a person, up to the merge.
+      const level = autonomyLevel(goal, list.filter((e) => e.seq < mergedEvent.seq));
+      autonomy[level] += 1;
+      const week = bucket(mergedEvent.at);
+      if (week) week[level] += 1;
     }
     if (goal.status === "failed") repo.failed += 1;
 
@@ -275,9 +316,10 @@ export function computeMetrics(goals: Goal[], events: SessionEvent[], now = new 
       ...(costSeen ? { cost: round(cost, 2) } : {}),
       tokensPerGoal: goalsWithSessions.size && tokens ? Math.round(tokens / goalsWithSessions.size) : undefined,
     },
+    autonomy: { ...autonomy, ...(merged ? { share: round(autonomy.alone / merged, 3) } : {}) },
     time: { queuedHours: round(time.queuedHours)!, agentHours: round(time.agentHours)!, reviewHours: round(time.reviewHours)! },
     weekly: [...weekly.entries()].map(([week, w]) => ({
-      week, merged: w.merged, opened: w.opened,
+      week, merged: w.merged, opened: w.opened, alone: w.alone, assisted: w.assisted, steppedIn: w.steppedIn,
       ...(w.toPr.length ? { medianToPrHours: round(median(w.toPr)) } : {}),
       ...(w.review.length ? { medianReviewHours: round(median(w.review)) } : {}),
     })),

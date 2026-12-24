@@ -34,6 +34,7 @@ export function planPrompt(assignment: Assignment): string {
     "2. Decide whether a competent developer could build it from this text and this code without guessing at what is wanted.",
     "3. If so, write the plan: the steps in order, each naming the file or type it touches, and the tests that will show it works.",
     "4. If not, ask. A question is worth a person's time only when the answer changes what is built and the code cannot give it: a choice between behaviours, a missing rule, a name or a value nobody stated. Do not ask what you can read, and do not ask for permission to proceed.",
+    '5. Write the acceptance criteria in "criteria": what must be true when the task is done, one statement each, each one something a test can check from outside. Where the task states its own, take those, in its words, and add none. Where a work item states none and what done means is a real choice, propose them from the description and the code, say "ready": false, and ask as one question whether these are the criteria: the session that builds writes a test for each one, so a guess here is built as if it were asked for. A small task whose text leaves no doubt about when it is done needs no such question.',
     "",
     "A task can be clear and still large; size is not a reason to call it unclear. Say so in the summary instead.",
     "",

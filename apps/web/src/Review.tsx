@@ -14,7 +14,7 @@ export function ReviewChip({ goal }: { goal: Goal }) {
 }
 
 /**
- * The review in a goal's detail panel: what was decided, why, and the open
+ * The review on a goal's page: what was decided, why, and the open
  * findings as the reviewer wrote them. Text from a reviewer is shown as text.
  */
 /** Starts a review of a pull request the factory did not open: a repository and the pull request's number or address. */

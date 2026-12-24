@@ -3,6 +3,7 @@ import type { GoalFeedback } from "./feedback.ts";
 import type { GoalOpenSpec, SessionOpenSpec } from "./openspec.ts";
 import type { GoalDraft } from "./draft.ts";
 import type { Plan } from "./plan.ts";
+import type { ReadinessLevel } from "./readiness.ts";
 import type { Question } from "./question.ts";
 import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
 
@@ -50,6 +51,12 @@ export interface Goal {
   parentWorkItemId?: number;
   /** The work item's page in Azure DevOps. */
   workItemUrl?: string;
+  /** What the person wrote when they started the goal from the work item; kept so that it stays when the item is read again. */
+  startNote?: string;
+  /** The last time a person asked on the work item from the board (tickets.writeBack.questions), and what they sent. */
+  asked?: { at: string; text: string };
+  /** What the work item's own fields said when the goal started: whether it states what done is (readiness.ts). */
+  readiness?: { level: ReadinessLevel; notes: string[] };
   repoId: string;
   tier: Tier;
   stage: Stage;
@@ -207,7 +214,7 @@ export interface Assignment {
   /** With `draft`, the session drafts a work item from a request instead of planning a task (see draft.ts). */
   plan?: { round: number; history: ChatTurn[]; openspec?: boolean; draft?: boolean };
   /** Set when a plan was accepted: what the session builds, in the planner's words, and what a person answered on the way. */
-  planned?: { text: string; history: ChatTurn[] };
+  planned?: { text: string; history: ChatTurn[]; /** The acceptance criteria the plan settled on, for a session that writes its tests first. */ criteria?: string[] };
   /** Set when the goal is built from an OpenSpec change. */
   openspec?: SessionOpenSpec;
   /** Set when `dotnet format` runs on what the session changed. */
@@ -216,6 +223,10 @@ export interface Assignment {
   sonarqube?: true;
   /** Set when the session stays open for a person: how long it waits for a message, and how long it may last in all. */
   interactive?: { idleMinutes: number; maxMinutes: number };
+  /** Set when a build session writes a failing test for each acceptance criterion before it changes the code (sessions.testsFirst). */
+  testsFirst?: boolean;
+  /** Set for an interactive session when the factory learns from conversations: afterwards a session that only reads says what the factory was missing, on this model when one is named (retro.ts). */
+  retro?: { model?: string };
   /** Set when this session is the reviewer. It reads the change and reports a verdict; it changes nothing. */
   review?: ReviewAssignment;
 }
@@ -352,7 +363,7 @@ export interface FactoryStatus extends FactoryState {
   budget?: Budget;
 }
 
-/** What a person set on the board (the Factory view) in place of factory.yaml's value. */
+/** What a person set on the board (the Settings view) in place of factory.yaml's value. */
 export interface Settings {
   /** How a goal's branch is named; absent: sessions.branchName from factory.yaml. */
   branchName?: string;
@@ -399,6 +410,12 @@ export interface Ticket {
   matched: boolean;
   /** Whether its state counts as finished (Done, Closed, Removed, Resolved). */
   done: boolean;
+  /**
+   * What the item's own fields say about building from it (readiness.ts), for
+   * the items the query matched and their parents: the level, how many
+   * acceptance criteria it states, and what it has and lacks.
+   */
+  readiness?: { level: ReadinessLevel; criteria: number; notes: string[] };
 }
 
 /** One work item with its long fields, for the board's detail view. The HTML fields come from Azure DevOps as they are; the board cleans them before showing them. */

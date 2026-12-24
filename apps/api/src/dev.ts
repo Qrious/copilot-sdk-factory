@@ -72,7 +72,7 @@ export class SimulatedLauncher implements Launcher {
     }
     const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
       ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"] }
-      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };
+      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       // Harmless where no change is wanted: the factory reads the proposal only for a goal that is built from one.
@@ -171,6 +171,13 @@ export class SimulatedLauncher implements Launcher {
       void (async () => {
         await say("runner.chat", why);
         if (turns > 0) await say("runner.push", `Pushed ${goal.branch} (simulated)`);
+        // What a real session sends when a conversation ends: what was changed in it, and what a session that only read it made of it.
+        if (turns > 0) {
+          const made = madeUpTakeover(turns % 2 === 0 ? "build_failed" : "wrong_approach");
+          await say("runner.chat", "Reading this conversation for what the factory was missing, before the result is reported");
+          await say("runner.fix", made.patch, made.fix);
+          await say("runner.retro", made.answer);
+        }
         this.active.delete(goal.id);
         await this.factory?.finish(goal.id, { outcome: "pushed", summary: `Simulated interactive session: ${turns} message${turns === 1 ? "" : "s"} answered, no pull request exists.`, prUrl: goal.prUrl ?? "https://dev.azure.com/example/_git/example/pullrequest/0" }).catch(() => {});
       })();
@@ -299,11 +306,14 @@ export async function seedHistory(store: import("./store.ts").Store, now = Date.
         events.push([t, "factory.pr_open", "Done"]);
         if (s < followUps) {
           t += (2 + rand() * 20) * hour;
-          // A few corrections that keep coming back, so that the Factory view has something to suggest.
-          // Now and then the person opened a conversation instead of writing a reply, so that the Factory view has reasons to show.
+          // A few corrections that keep coming back, so that the Learning view has something to suggest.
+          // Now and then the person opened a conversation instead of writing a reply, so that the Learning view has reasons to show.
           const why = n % 3 === 0 ? (["build_failed", "wrong_approach", "build_failed", "quicker_together", "review_wrong"] as const)[(n / 3) % 5]! : undefined;
           const opening = { build_failed: "The pipeline fails on the lint step; look at that before anything else.", wrong_approach: "Not a new service for this: extend the one the order list already uses.", quicker_together: "Let us go through the columns one by one.", review_wrong: "The reviewer asks for a test that is already there; leave that and look at the naming." };
-          if (why) events.push([t, "chat.opened", `Why: ${chatReasonLabel(why)}`, { reason: why }], [t, "person.message", opening[why], { chat: true }]);
+          if (why) {
+            const made = madeUpTakeover(why);
+            events.push([t, "chat.opened", `Why: ${chatReasonLabel(why)}`, { reason: why }], [t, "person.message", opening[why], { chat: true }], [t + hour / 2, "runner.fix", made.patch, made.fix], [t + hour / 2, "runner.retro", made.answer]);
+          }
           else events.push([t, "person.message", ["Please also cover the edge case of an empty list in the tests.", "Use the existing DateFormatter instead of formatting dates by hand.", "The tests miss the empty list again: cover that edge case too.", "Again: use the existing DateFormatter, do not format dates by hand."][n % 4]!]);
         }
       }
@@ -333,4 +343,33 @@ export async function seedHistory(store: import("./store.ts").Store, now = Date.
       await store.addEvents(id, events.filter(([at]) => at <= now).map(([at, type, text, data]) => ({ at: iso(at), type, text, ...(data ? { data } : {}) })));
     }
   }
+}
+
+/** A conversation as a real session leaves it for the Learning view: a made-up fix, and a made-up answer in the shape a classifier gives. */
+function madeUpTakeover(why: "build_failed" | "wrong_approach" | "quicker_together" | "review_wrong"): { patch: string; fix: Record<string, unknown>; answer: string } {
+  const made = {
+    build_failed: {
+      files: [{ path: "src/export/toCsv.ts", added: 6, removed: 9 }, { path: "eslint.config.js", added: 0, removed: 0 }],
+      patch: "diff --git a/src/export/toCsv.ts b/src/export/toCsv.ts\n--- a/src/export/toCsv.ts\n+++ b/src/export/toCsv.ts\n@@ -1,6 +1,5 @@\n-import { format } from \"date-fns\";\n import type { Order } from \"../orders.ts\";\n+import { DateFormatter } from \"../format/DateFormatter.ts\";\n \n-const stamp = (d: Date) => format(d, \"yyyy-MM-dd\");\n+const stamp = (d: Date) => DateFormatter.iso(d);\n",
+      retro: { category: "checks", wentWrong: "The session ran the unit tests but not the lint step, and the pipeline's lint refused an unused import and a date formatted by hand.", fix: "Removed the unused import and used the existing DateFormatter.", improve: { kind: "check", text: "Add the lint command to this repository's commands in factory.yaml (commands.lint: npm run lint), so that a session runs it before it delivers." } },
+    },
+    wrong_approach: {
+      files: [{ path: "src/orders/OrderService.ts", added: 31, removed: 4 }, { path: "src/export/ExportService.ts", added: 0, removed: 58 }, { path: "tests/orders/OrderService.test.ts", added: 22, removed: 0 }],
+      patch: "diff --git a/src/orders/OrderService.ts b/src/orders/OrderService.ts\n--- a/src/orders/OrderService.ts\n+++ b/src/orders/OrderService.ts\n@@ -40,6 +40,14 @@ export class OrderService {\n+  /** The orders of a list as CSV, in the list's own order and with its filters. */\n+  toCsv(filter: OrderFilter): string {\n+    return toCsv(this.list(filter));\n+  }\ndiff --git a/src/export/ExportService.ts b/src/export/ExportService.ts\ndeleted file mode 100644\n",
+      retro: { category: "missing_context", wentWrong: "The session added a new ExportService. This code keeps everything about orders in OrderService, and nothing the session was given says so.", fix: "Moved the export into OrderService and deleted the new service.", improve: { kind: "instruction", text: "Do not add a new service class for something that reads or shows orders: extend OrderService, which the order list already uses." } },
+    },
+    review_wrong: {
+      files: [{ path: "src/export/columns.ts", added: 4, removed: 4 }],
+      patch: "diff --git a/src/export/columns.ts b/src/export/columns.ts\n--- a/src/export/columns.ts\n+++ b/src/export/columns.ts\n@@ -3,4 +3,4 @@\n-export const cols = [\"id\", \"cust\", \"total\"];\n+export const columns = [\"id\", \"customer\", \"total\"];\n",
+      retro: { category: "review", wentWrong: "The reviewer asked for a test that was already there, and two sessions went back and forth on it while the naming the person cared about was left alone.", fix: "Renamed the columns; no test was added.", improve: { kind: "settings", text: "Fewer review rounds for this repository (review.maxRounds), so that a finding the author disputes comes to you sooner." } },
+    },
+    quicker_together: {
+      files: [{ path: "src/export/columns.ts", added: 12, removed: 3 }],
+      patch: "diff --git a/src/export/columns.ts b/src/export/columns.ts\n--- a/src/export/columns.ts\n+++ b/src/export/columns.ts\n@@ -1,3 +1,12 @@\n+// The columns of the export, in the order the customer asked for.\n",
+      retro: { category: "choice", wentWrong: "Nothing went wrong: the person chose the columns one by one, which the work item left to them.", fix: "Set the columns and their order.", improve: { kind: "none", text: "" } },
+    },
+  }[why];
+  const added = made.files.reduce((n, f) => n + f.added, 0);
+  const removed = made.files.reduce((n, f) => n + f.removed, 0);
+  return { patch: made.patch, fix: { files: made.files, fileCount: made.files.length, added, removed, cut: false }, answer: `(Simulated.)\n\n\`\`\`json\n${JSON.stringify(made.retro)}\n\`\`\`` };
 }

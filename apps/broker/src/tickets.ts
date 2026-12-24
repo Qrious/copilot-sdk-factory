@@ -1,4 +1,4 @@
-import type { FactoryConfig, Ticket, TicketDetail } from "@cf/shared";
+import { readiness, type FactoryConfig, type ReadinessItem, type Ticket, type TicketDetail } from "@cf/shared";
 import { basicAuthHeader } from "./ado.ts";
 
 /**
@@ -17,6 +17,8 @@ const FIELDS = [
   "System.Id", "System.Title", "System.WorkItemType", "System.State", "System.TeamProject",
   "System.AreaPath", "System.IterationPath", "System.Tags", "System.AssignedTo", "System.ChangedDate", "System.Parent",
 ];
+/** What says whether an item can be built from as it reads: asked for the matched items and their parents only, since these are long. */
+const LONG_FIELDS = ["System.Description", "Microsoft.VSTS.Common.AcceptanceCriteria", "Microsoft.VSTS.TCM.ReproSteps"];
 /** States that count as finished, for a parent's progress. */
 const DONE_STATES = new Set(["done", "closed", "removed", "resolved", "completed"]);
 const MAX_TICKETS = 500;
@@ -104,10 +106,10 @@ export function childrenQuery(ids: number[]): string {
   return `SELECT [System.Id] FROM WorkItemLinks WHERE ([Source].[System.Id] IN (${ids.join(", ")})) AND ([System.Links.LinkType] = 'System.LinkTypes.Hierarchy-Forward') MODE (MustContain)`;
 }
 
-async function fetchItems(doFetch: Fetch, org: string, pat: string, ids: number[]): Promise<WorkItem[]> {
+async function fetchItems(doFetch: Fetch, org: string, pat: string, ids: number[], fields = FIELDS): Promise<WorkItem[]> {
   const items: WorkItem[] = [];
   for (let i = 0; i < ids.length; i += BATCH) {
-    const batch = await call<{ value: WorkItem[] }>(doFetch, `${org}/_apis/wit/workitemsbatch?api-version=7.1`, pat, { ids: ids.slice(i, i + BATCH), fields: FIELDS });
+    const batch = await call<{ value: WorkItem[] }>(doFetch, `${org}/_apis/wit/workitemsbatch?api-version=7.1`, pat, { ids: ids.slice(i, i + BATCH), fields });
     items.push(...batch.value);
   }
   return items;
@@ -126,13 +128,13 @@ export async function listTickets(config: FactoryConfig, pat: string, doFetch: F
   });
   const ids = found.workItems.map((item) => item.id).slice(0, MAX_TICKETS);
   const matched = new Set(ids);
-  const items = await fetchItems(doFetch, org, pat, ids);
+  const items = await fetchItems(doFetch, org, pat, ids, [...FIELDS, ...LONG_FIELDS]);
   const have = new Set(items.map((item) => item.id));
 
   // Up: the parents of matched tasks.
   const parentIds = [...new Set(items.map((item) => Number(item.fields["System.Parent"])).filter((id) => Number.isInteger(id) && id > 0 && !have.has(id)))];
   try {
-    for (const item of await fetchItems(doFetch, org, pat, parentIds.slice(0, MAX_TICKETS))) {
+    for (const item of await fetchItems(doFetch, org, pat, parentIds.slice(0, MAX_TICKETS), [...FIELDS, ...LONG_FIELDS])) {
       items.push(item);
       have.add(item.id);
     }
@@ -161,10 +163,27 @@ export async function listTickets(config: FactoryConfig, pat: string, doFetch: F
   const iterations = await iterationsOf(config, pat, doFetch, projects);
   const day = today(config.azureDevOps.tickets.timeZone, now);
   const order = new Map(ids.map((id, i) => [id, i]));
+  const byId = new Map(items.map((item) => [item.id, item]));
+  // The other tasks of an item are there to be counted: nothing is said about building from them.
+  const judged = new Set([...ids, ...parentIds]);
   return items
     .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.id - b.id)
-    .map((item) => toTicket(item, org, iterations, day, matched.has(item.id)));
+    .map((item) => {
+      const ticket = toTicket(item, org, iterations, day, matched.has(item.id));
+      if (!judged.has(item.id)) return ticket;
+      const parent = byId.get(Number(item.fields["System.Parent"]));
+      const { level, criteria, notes } = readiness(readinessItem(item), parent ? readinessItem(parent) : undefined);
+      return { ...ticket, readiness: { level, criteria: criteria.length, notes } };
+    });
 }
+
+/** The fields the readiness rule reads, from a work item as Azure DevOps gave it. */
+const readinessItem = (item: WorkItem): ReadinessItem => ({
+  type: String(item.fields["System.WorkItemType"] ?? ""),
+  ...(text(item.fields["System.Description"]) ? { descriptionHtml: text(item.fields["System.Description"]) } : {}),
+  ...(text(item.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]) ? { acceptanceCriteriaHtml: text(item.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]) } : {}),
+  ...(text(item.fields["Microsoft.VSTS.TCM.ReproSteps"]) ? { reproStepsHtml: text(item.fields["Microsoft.VSTS.TCM.ReproSteps"]) } : {}),
+});
 
 /**
  * One iteration tree per project. A project whose tree cannot be read still

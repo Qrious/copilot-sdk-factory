@@ -329,7 +329,7 @@ export async function createWorkItem(organization: string, pat: string, where: C
 export async function updateWorkItem(organization: string, pat: string, id: number, change: { state?: string; comment?: string }): Promise<void> {
   const patch = [
     ...(change.state ? [{ op: "add", path: "/fields/System.State", value: change.state }] : []),
-    ...(change.comment ? [{ op: "add", path: "/fields/System.History", value: escapeHtml(change.comment) }] : []),
+    ...(change.comment ? [{ op: "add", path: "/fields/System.History", value: escapeHtml(change.comment).replace(/\n/g, "<br>") }] : []),
   ];
   if (patch.length === 0) return;
   const response = await fetch(`${organization}/_apis/wit/workitems/${id}?api-version=7.1`, {

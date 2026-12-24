@@ -3,7 +3,7 @@ import type { McpAuth, McpServerView, RepoScope, Skill } from "@cf/shared/types"
 import { deleteMcpServer, deleteSkill, getMcpServers, getSkills, probeMcpServer, saveMcpServer, saveSkill, signOutMcpServer, startMcpSignIn } from "./api.ts";
 
 /**
- * The Factory view's Skills and MCP servers: what sessions get besides the
+ * The Settings view's Skills and MCP servers: what sessions get besides the
  * repository's own instructions. Each applies to all repositories or a
  * chosen few, and can be switched off without deleting it.
  */

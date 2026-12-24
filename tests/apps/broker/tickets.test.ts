@@ -74,6 +74,9 @@ test("tickets: one query across the organization, fields in batches, sprint date
   assert.equal(csv!.url, "https://dev.azure.com/contoso/Orders/_workitems/edit/7");
   assert.equal(login!.sprint, undefined, "a project whose iterations cannot be read still lists its tickets");
   assert.equal(old!.sprint?.current, false);
+  // What each item says about building from it comes with the list, from its own fields.
+  assert.ok((calls[1]!.body as { fields: string[] }).fields.includes("Microsoft.VSTS.Common.AcceptanceCriteria"));
+  assert.deepEqual(login!.readiness, { level: "vague", criteria: 0, notes: ["no description", "no steps to reproduce"] });
 });
 
 test("tickets: one work item with its long fields and comments; comments are optional", async () => {

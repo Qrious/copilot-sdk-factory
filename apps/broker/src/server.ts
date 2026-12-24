@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type CiReport, type Goal, type PrBuild, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { FOR_SESSION, branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestBuilds, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -219,9 +219,12 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
       if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
       if (!config.azureDevOps.tickets.writeBack) throw new HttpError(403, "Write-back is off (azureDevOps.tickets.writeBack in factory.yaml)");
-      const body = (await readJson(req)) as { state?: unknown; comment?: unknown } | undefined;
+      const body = (await readJson(req)) as { state?: unknown; comment?: unknown; question?: unknown } | undefined;
       const state = typeof body?.state === "string" ? body.state.slice(0, 60) : undefined;
-      const text = typeof body?.comment === "string" ? body.comment.slice(0, 2000) : undefined;
+      // A person's question from the board goes between the factory's own fixed lines, and only when factory.yaml allows it.
+      const question = typeof body?.question === "string" && body.question.trim() ? body.question : undefined;
+      if (question !== undefined && !config.azureDevOps.tickets.writeBack.questions) throw new HttpError(403, "Asking on a work item is off (azureDevOps.tickets.writeBack.questions in factory.yaml)");
+      const text = question !== undefined ? questionComment(question) : typeof body?.comment === "string" ? body.comment.slice(0, 2000) : undefined;
       try {
         await (options.workItem ?? updateWorkItem)(config.azureDevOps.organization, adoPat, Number(workItem[1]), { ...(state ? { state } : {}), ...(text ? { comment: text } : {}) });
       } catch (error) {
@@ -335,6 +338,9 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(config.sonarqube && repo.sonarqube && options.sonarToken ? { sonarqube: true as const } : {}),
         // An interactive goal's own session stays open for the person; the API says whether this is that session.
         ...(goal.interactive && !goal.review && !goal.plan ? { interactive: { idleMinutes: config.chat.idleMinutes, maxMinutes: config.chat.maxMinutes } } : {}),
+        ...(config.sessions.testsFirst && !goal.review && !goal.plan ? { testsFirst: true } : {}),
+        // After a conversation, a session that only reads says what the factory was missing (chat.retro).
+        ...(goal.interactive && !goal.review && !goal.plan && config.chat.retro ? { retro: config.chat.retroModel ? { model: config.chat.retroModel } : {} } : {}),
         ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };

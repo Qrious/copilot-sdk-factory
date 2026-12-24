@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alike, chatLearning, evalCases, keywords, reviewLearning, suggestInstructions } from "../../../packages/shared/src/learning.ts";
+import { alike, chatLearning, evalCases, keywords, reviewLearning, suggestInstructions, takeoverLearning } from "../../../packages/shared/src/learning.ts";
 import type { Goal, SavedInstruction, SessionEvent } from "../../../packages/shared/src/types.ts";
 
 const goal = (id: string, over: Partial<Goal> = {}): Goal => ({
@@ -111,4 +111,53 @@ test("learning: a goal stepped in to because the factory fell short is a case, a
   ];
   const cases = evalCases(goals, events);
   assert.deepEqual(cases.map((c) => [c.goalId, c.steppedIn, c.corrections]), [["a", ["Wrong approach"], []]]);
+});
+
+const retro = (category: string, improve = { kind: "instruction", text: "Extend OrderService." }) => `\`\`\`json\n${JSON.stringify({ category, wentWrong: "The session did not know.", fix: "Moved it.", improve })}\n\`\`\``;
+const fixData = { files: [{ path: "src/a.ts", added: 3, removed: 1 }], fileCount: 1, added: 3, removed: 1, cut: false };
+
+test("learning: a conversation that was read is a takeover, with why the person stepped in and what was changed", () => {
+  const goals = [goal("a"), goal("b"), goal("r", { reviewOnly: true })];
+  const events = [
+    event("a", "factory.started", "Session 1"),
+    event("a", "chat.opened", "Why: Wrong approach", { reason: "wrong_approach" }),
+    event("a", "runner.fix", "+const a = 1;", fixData),
+    event("a", "runner.retro", retro("missing_context")),
+    event("b", "runner.retro", retro("choice", { kind: "none", text: "" })),
+    event("r", "runner.retro", retro("checks")),
+  ];
+  const learned = takeoverLearning(goals, events);
+  assert.equal(learned.read, 2);
+  assert.deepEqual(learned.takeovers.map((t) => [t.goalId, t.reason, t.retro?.category, t.fix?.added]), [["b", undefined, "choice", undefined], ["a", "wrong_approach", "missing_context", 3]]);
+  assert.deepEqual(learned.byCategory.slice(0, 2).map((c) => [c.category, c.count, c.shortfall]), [["missing_context", 1, true], ["choice", 1, false]]);
+  assert.equal(learned.byCategory.length, 7);
+  // What to change is offered only where the factory fell short.
+  assert.deepEqual(learned.improvements.map((i) => [i.goalId, i.kind, i.text]), [["a", "instruction", "Extend OrderService."]]);
+});
+
+test("learning: a fix belongs to the conversation it was kept in, and stands by itself when the answer could not be read", () => {
+  const goals = [goal("a")];
+  const events = [
+    event("a", "runner.fix", "+one", fixData),
+    event("a", "runner.retro", "Not classified: no answer in 2 minutes"),
+    event("a", "runner.retro", retro("checks")),
+    event("a", "runner.fix", "+two", { ...fixData, files: "nonsense" }),
+    event("a", "runner.fix", "+three", { files: [{ path: "b.ts", added: -4, removed: "x" }], added: 2, removed: 0 }),
+  ];
+  const learned = takeoverLearning(goals, events);
+  assert.equal(learned.read, 1);
+  assert.deepEqual(learned.takeovers.map((t) => [t.retro?.category, t.fix?.patch]), [[undefined, "+three"], ["checks", undefined], [undefined, "+one"]]);
+  assert.deepEqual(learned.takeovers[0]!.fix!.files, [{ path: "b.ts", added: 0, removed: 0 }]);
+});
+
+test("learning: a takeover where the factory fell short is a case, with the fix; a person's own choice is not", () => {
+  const goals = [goal("a"), goal("b")];
+  const events = [
+    event("a", "runner.fix", "+const a = 1;", fixData),
+    event("a", "runner.retro", retro("checks")),
+    event("b", "runner.retro", retro("choice")),
+  ];
+  const cases = evalCases(goals, events);
+  assert.deepEqual(cases.map((c) => c.goalId), ["a"]);
+  assert.deepEqual(cases[0]!.takeovers, [{ category: "checks", wentWrong: "The session did not know.", fix: "Moved it.", improve: "Extend OrderService.", files: ["src/a.ts"], patch: "+const a = 1;" }]);
 });

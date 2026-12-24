@@ -4,6 +4,7 @@
  */
 import type { FactoryConfig } from "./config.ts";
 import type { Ticket } from "./types.ts";
+import { QUESTION_OPENS } from "./workItemQuestion.ts";
 
 /**
  * Where a ticket goes when it carries the intake tag: the repository named in
@@ -32,4 +33,10 @@ export function writeBackComment(moment: "started" | "prOpen" | "merged", prUrl?
   if (moment === "started") return "The factory started working on this.";
   if (moment === "prOpen") return `The factory opened a draft pull request for this${prUrl ? `: ${prUrl}` : "."}`;
   return `The pull request for this was merged${prUrl ? `: ${prUrl}` : "."}`;
+}
+
+/** Whether a comment on a work item is one the factory wrote itself, so that it is not read back as an answer. */
+export function ownComment(text: string): boolean {
+  const start = text.trimStart();
+  return start.startsWith(QUESTION_OPENS) || (["started", "prOpen", "merged"] as const).some((moment) => start.startsWith(writeBackComment(moment).replace(/[.:]$/, "")));
 }

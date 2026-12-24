@@ -318,15 +318,18 @@ wrong value stops the services at start with a message that names the key.
 | `repos[].sonarqube` | none | The repository's project key in SonarQube |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
-| `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in the Inbox until you accept it |
+| `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in Needs you until you accept it |
 | `plan.maxRounds` | `2` | Checks per task before it is built as it stands (1 to 5) |
 | `plan.minutes` | `10` | The longest one check may take |
+| `plan.workItems` | `off` | For tasks started from a work item where checks are off: `unready` checks the ones that do not state what done is, `always` every one |
+| `sessions.testsFirst` | `false` | The session that builds writes a failing test per acceptance criterion and commits it before it changes the code |
 | `plan.model` | the goal's model | The model the planner runs with; a small one is enough |
 | `azureDevOps.tickets.intake.tag` | none | Tickets of yours with this tag become goals by themselves. `<tag>:<repository id>` on a ticket picks the repository |
 | `azureDevOps.tickets.intake.repo` | none | The repository for a tagged ticket whose tag names none |
 | `azureDevOps.tickets.intake.tier` | the repository's default | The tier of goals started by intake |
 | `azureDevOps.tickets.writeBack.started` / `.prOpen` / `.merged` | none | The work item state to set at that moment; left out, the state is not touched |
 | `azureDevOps.tickets.writeBack.comment` | `true` | Add a comment to the work item's history at each moment |
+| `azureDevOps.tickets.writeBack.questions` | `false` | You may send what the readiness check left open to the work item, as a comment, from Needs you |
 | `goalBudget.sessions` | none | The most sessions one goal may have, reviews and the factory's own included (see A budget per goal) |
 | `goalBudget.tokens` | none | The most tokens one goal may use, input and output together |
 | `goalBudget.cost` | none | The most premium requests one goal may use, where the model reports them |
@@ -336,7 +339,7 @@ wrong value stops the services at start with a message that names the key.
 | `questions.max` | `2` | How many a session may ask (1 to 5) |
 | `questions.waitMinutes` | `10` | How long a session waits for your answer; `0` parks the question at once |
 | `feedback.builds` | `false` | A build that fails on the pull request starts a session that fixes it (see Feedback from the pull request) |
-| `feedback.comments` | `off` | People's comments on the pull request: `off`, `ask` (they wait in the Inbox until you send them) or `auto` (sent as they come) |
+| `feedback.comments` | `off` | People's comments on the pull request: `off`, `ask` (they wait in Needs you until you send them) or `auto` (sent as they come) |
 | `feedback.maxSessions` | `3` | The most sessions feedback starts for one goal (1 to 20) |
 
 ### Running the product (Aspire)
@@ -392,10 +395,13 @@ See [instructions/README.md](instructions/README.md).
 
 ### The views
 
-- **Work**: your tickets (Tasks grouped under their PBI or Bug, with finished Tasks folded away and a long list scrolling) and the goals moving through the stages. Closed goals stay for a week, or until you remove them from the board; a removed goal still counts in Metrics. The **Board / Office** switch shows the same goals as an open-plan office seen from a corner instead of columns: a person typing at a desk for every running session (as many desks as `sessions.maxConcurrent`, with a free desk's owner at the coffee machine), queued tasks in the lobby, open pull requests at review desks (as many as `sessions.maxOpenPullRequests`), goals that ended without a merge in the corridor, and a trophy for each merge this week. Everyone stands in a ring in the colour of their status. The desks are behind glass with one gap; when the factory is paused the gap is shut and the lights are off. A click on a person opens the same session panel as a card does. Under a task's name is what its sessions have used so far (tokens, and the cost the model calls report), and the top bar and the line above the office say what the Copilot subscription has left, once a session has reported it; the simulated session makes both up, and the report from a real subscription has not been seen yet. The people and furniture are sprites drawn by an image model, bundled with the board.
-- **Inbox**: what is waiting on you: AI reviews held for you first, then pull requests to review and sessions that ended without one. In a dark factory this is the main screen, and it should get shorter.
-- **Metrics**: is the factory getting faster, better and darker? Median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
-- **Factory**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.
+- **Line**: what needs you, on top, as a card each with the one thing to do about it; then the line itself. Your tickets are the backlog on the left (Tasks grouped under their PBI or Bug, finished Tasks folded away), each with what its own fields say about building from it (ready, thin or vague). Goals stand under Check, Build, Review and Yours, and what ended in the last week is listed under Done; a goal you remove from the line still counts in Metrics. A work item opens with the item as it reads on the left and "Ready for the factory?" on the right: the verdict, what a goal from it starts with, and the start, with the start's settings in one line until you choose to change one. A goal opens as a page of its own: where it stands in the four steps, the conversation with its sessions as the main thing, and beside it the acceptance criteria the readiness check settled on, the AI review and the details. The top bar has the autonomy rate of the last four weeks against the four before, the sessions running, and what the Copilot subscription has left as a ring once a session has reported it; the simulated session makes that up, and the report from a real subscription has not been seen yet.
+- **Needs you**: everything waiting on you, in full: answers, plans and drafts to accept, AI reviews held for you, comments on pull requests, pull requests to review and sessions that ended without one. In a dark factory this list gets shorter.
+- **Learning**: the autonomy rate week by week, and what you did after the factory (see below).
+- **Metrics**: is the factory getting faster, better and darker? The autonomy rate (the share of merged goals that went from start to merged pull request without anyone writing to a session; answering a question the factory asked is counted apart as help, and a reply, a pull request comment sent on or a conversation as stepping in), per week too, median goal-to-merged time, review wait, where goal time went (agent, review, queue), follow-ups per merged pull request, failed sessions by cause, tokens per goal, per week and per repository. Computed from what the factory records; nothing extra to set up.
+- **Settings**: limits and pause, the repositories with their branches, the ticket query, the feeds, the models a task can pick, the skills and MCP servers sessions get (with their sign-in state), and the instructions saved from replies.
+
+The board is light or dark: it follows the system until you pick one with the toggle in the top bar, and the pick is kept in that browser.
 
 In dev mode (`npm run dev:api`) the factory starts with eight weeks of made-up history, so Metrics has something to show; `DEV_HISTORY=0` starts empty.
 
@@ -493,7 +499,7 @@ item shaped for the factory.
    be checked from outside, what is out of scope, and the questions the
    request leaves open. It is the same kind of session as the readiness check:
    the broker forwards only fetch for it and takes no result from it.
-3. **The draft waits in the Inbox.** Every part of it can be edited there. A
+3. **The draft waits in Needs you.** Every part of it can be edited there. A
    reply (an answer to its questions, or a correction) has the request looked
    at again with it.
 4. **Approving creates the work item**, from the text that is in the fields
@@ -593,7 +599,7 @@ the review stands.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
 - **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, or one the first reviewer says changes behaviour a user can observe. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
-- **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of the Inbox.
+- **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of Needs you.
 - **On the board, never an approval.** Each round's outcome and its findings are kept with the goal and shown on the board. Nothing is posted on the pull request unless you set `review.comment: true`; then each round's outcome is also a comment there, open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
 
 A reviewer's verdict is the one JSON block its answer ends with, and it has to
@@ -612,7 +618,7 @@ never counts against the change. A reply of yours to a held review starts a
 follow-up session as usual, and the rounds begin again after it.
 
 You can also ask for a review yourself. A goal with an open pull request has
-a button in its detail panel: "Request a review" when it has none (review is
+a button on its page: "Request a review" when it has none (review is
 off for the repository, or it never got one), and "Review again" otherwise,
 for instance after a pass that was held because the branch changed, or after
 you pushed a commit of your own. It starts the same separate, read-only
@@ -665,12 +671,42 @@ answers one of two things.
 
 - **Clear enough, and here is the plan**: the steps in order and the files it
   expects to change. With `plan.gate: auto` the build starts at once with the
-  plan in its prompt; with `ask` the plan waits in the Inbox until you accept
+  plan in its prompt; with `ask` the plan waits in Needs you until you accept
   it or reply to change it.
 - **Not clear, and this is what is missing**: up to eight questions. The goal
   goes to "Waiting for you" and nothing is built. Your reply sends the task
   back for another look, with your answer; "Build it anyway" builds it with
   the questions left open.
+
+**The work item leads.** Before any session looks, the item's own fields are
+read by rule: an item that states acceptance criteria (a bug: steps to
+reproduce) is *ready*, one that only says what is wanted is *thin*, and one
+with little more than a title is *vague*. Its card in the backlog and its window say which
+(the list carries it, read by the broker from the same fields), and the goal
+keeps it. With `plan.workItems: unready`, a task started from an
+item that is not ready is checked first even where checks are off, and
+`always` checks every one. A task under an item counts by its parent when the
+parent says what done is.
+
+**Acceptance criteria.** The planner also answers with the acceptance
+criteria: the task's own where it states them, its proposal where a work item
+states none. A proposal is put to you as a question, since the session that
+builds is held to it. They show in Needs you under "Done when".
+
+**Tests first.** With `sessions.testsFirst: true`, the session that builds
+writes a failing test for each acceptance criterion, commits those tests as
+they are, and only then changes the code; its summary names the test per
+criterion. It is an instruction to the agent, not a check: nothing outside the
+session verifies yet that the tests came first.
+
+**Asking on the work item.** With `tickets.writeBack.questions: true`, a goal
+that waits with questions gets "Ask on the work item" in Needs you. The box
+starts from the planner's questions and proposed criteria; what you leave in
+it is posted as a comment on the item, between two fixed lines of the
+factory's own. Nothing is posted by itself. When somebody has answered there,
+or changed the item, "Read the work item again" makes the task's text again
+from the item, with the comments written on it since the task started, and
+the check looks at it again.
 
 The planner is told to ask only what changes what gets built and what the code
 cannot answer. After `plan.maxRounds` checks the task is built with what is
@@ -697,7 +733,7 @@ whose tier is in `openspec.tiers` is built from an
    The API checks that shape; a proposal that does not hold is not built, and
    the goal waits for you with the reason.
 2. **You accept it, for the tiers in `openspec.approve`** (by default
-   `critical`). The Inbox shows the reason, the requirements with their
+   `critical`). Needs you shows the reason, the requirements with their
    scenarios and the tasks. Other tiers are built once the planner calls the
    task clear.
 3. **The runner writes the change into the branch**, under
@@ -879,7 +915,7 @@ start. Only builds of the pull request's merge ref are found (see Status).
 
 Without this a session that hits a choice only you can make either guesses or
 stops. With `questions.enabled: true` it may ask. The agent ends a turn with
-its question; the runner puts it on the board (the Inbox, under "Waiting for
+its question; the runner puts it on the board (Needs you, under "Waiting for
 your answer", and the goal's conversation) and the session waits.
 
 - **You answer within `questions.waitMinutes`**: your reply goes to the same
@@ -900,7 +936,7 @@ messages; a pod cannot write the question's place on the board by itself
 
 ### Learning from your corrections
 
-The Factory view has a section that reads what you did after the factory,
+The Learning view reads what you did after the factory,
 from the replies, merges and reviews it already keeps. It stores nothing
 extra and changes no session by itself.
 
@@ -920,9 +956,27 @@ extra and changes no session by itself.
   task or the plan) and the first thing you said in each. "Quicker together"
   and "Just exploring" are counted but say nothing against the factory. A
   goal that was a conversation from the start is counted apart.
+- **What the factory was missing.** When a conversation ends, the session's
+  pod runs one more session that only reads (`chat.retro`, on by default; a
+  small model will do, `chat.retroModel`). It gets the task, what was said and
+  what was changed in the conversation, and answers with one category (the
+  work item was unclear, missing context, wrong approach, its own checks
+  passed and the pipeline failed, the review was wrong, a tool or host was
+  out of reach, or your own choice), what went wrong, and the smallest change
+  that would have made the conversation unnecessary. The categories are
+  counted, and each suggested change is listed with where it would be made;
+  one that is an instruction can be saved as an instruction, in the words you
+  leave in the box. What the classifier says is a reading by a model, shown as
+  plain text: nothing is changed by it. It holds up the pull request for as
+  long as it takes, two minutes at most.
+- **Takeovers, with the fix.** Next to each reading, what was changed in that
+  conversation: the files, the lines, and the first 3,600 characters of the
+  diff. This is the difference between what the factory delivered and what
+  you wanted.
 - **Cases to test a change against.** Every goal you corrected, stepped in to
   because the factory fell short, or whose review you overruled, as JSON (`/api/learning/evals`): the task as the first
-  session got it, and what you had to say afterwards. The factory does not
+  session got it, what you had to say afterwards, and for a conversation that
+  was read, what the factory was missing and the change that was made. The factory does not
   replay these by itself; they are the set to read a changed prompt or review
   rule against before it ships.
 
@@ -944,7 +998,7 @@ them. Both are off until you switch them on under `feedback` in `factory.yaml`.
   with that as its task. Only a build of the commit the pull request is at
   counts, each build is answered once, and a build still running says nothing.
 - **Comments** (`feedback.comments: ask` or `auto`). What people write on the
-  pull request shows in the Inbox under "Comments on pull requests". With
+  pull request shows in Needs you under "Comments on pull requests". With
   `ask`, one click sends them to a session and another puts them aside; with
   `auto` they are sent as they come. Only open threads count, and not Azure
   DevOps's own notes or the factory's review comments.
@@ -996,7 +1050,7 @@ Where it does not rebase:
   the conflict is noted on the goal once and waits for you. Reply to the goal
   and the session moves its commits onto the default branch again.
 
-A goal that is already there has the same switch in its detail panel, also
+A goal that is already there has the same switch in its details, also
 after its sessions have finished. Switched on, the pull request is looked at
 straight away: a conflict or a failed build that is already there starts its
 session then, and one that comes later does too. It is not offered for a pull
@@ -1036,13 +1090,13 @@ your plan lacks fails when the session starts.
 
 ### Skills and MCP servers
 
-Managed in the Factory view, no deploy needed. Each applies to all
+Managed under Settings, no deploy needed. Each applies to all
 repositories or to the ones you pick, and can be switched off without
 deleting it; sessions started after a change get it.
 
 - **Skills**: a name, when to use it (the agent decides from this), and the instructions in Markdown. A session gets them as `SKILL.md` files in a folder outside the repository, so they never end up in a commit. The chat shows when the agent loads one.
 - **Remote MCP servers** (streamable HTTP, `https` only): sessions reach them through the broker. You can give headers, such as `Authorization: Bearer ...`; the factory keeps their values, the broker adds them to each request, and they are never shown again or given to a session. A remote server needs no place on the egress allowlist, because the broker makes the connection. Legacy SSE-only servers are not supported.
-- **Remote MCP servers with OAuth sign-in**: choose "OAuth sign-in" and the factory asks the server where to sign in (the MCP authorization spec: protected resource metadata, authorization server metadata, PKCE). **Save and sign in** opens the server's sign-in page in a new tab of your own browser; when it sends you back to `/oauth/callback` on the board, the factory keeps the tokens and renews them before they run out. The broker gets a ready `Authorization` header; a session gets neither a token nor the server's address. A server nobody is signed in to is left out of new sessions, and the Factory view shows "Sign-in needed" with a button. The factory registers itself with the sign-in server when that is allowed (dynamic client registration); otherwise register a client by hand, with the redirect address the form shows, and fill in its client ID under Advanced. Sign in from the address you normally open the board at, since the redirect address is that address.
+- **Remote MCP servers with OAuth sign-in**: choose "OAuth sign-in" and the factory asks the server where to sign in (the MCP authorization spec: protected resource metadata, authorization server metadata, PKCE). **Save and sign in** opens the server's sign-in page in a new tab of your own browser; when it sends you back to `/oauth/callback` on the board, the factory keeps the tokens and renews them before they run out. The broker gets a ready `Authorization` header; a session gets neither a token nor the server's address. A server nobody is signed in to is left out of new sessions, and Settings shows "Sign-in needed" with a button. The factory registers itself with the sign-in server when that is allowed (dynamic client registration); otherwise register a client by hand, with the redirect address the form shows, and fill in its client ID under Advanced. Sign in from the address you normally open the board at, since the redirect address is that address.
 - **Command MCP servers** (stdio, such as `npx -y <package>`): they run inside the session pod, so their environment is visible to the agent (never put a secret in it) and they reach only allowlisted hosts.
 - A tool list limits which of a server's tools sessions see. Tool calls go through the permission handler: only configured servers, tools that declare themselves read-only by rule, everything else by the goal's tier.
 
@@ -1053,7 +1107,7 @@ drives, so the agent can open the product it started in the session
 (`run` in `factory.yaml`), click through it, read the page and its console,
 and take a snapshot. Nothing is downloaded in a session.
 
-It is off until you add it: in the Factory view choose "Add an MCP server",
+It is off until you add it: under Settings choose "Add an MCP server",
 "A command in the session", then "Use the built-in browser". That fills in
 the command `factory-browser`; pick the repositories it is for, which is
 most useful for the ones with `run` configured. Extra Playwright MCP options
@@ -1103,7 +1157,7 @@ Phase 1, the walking skeleton, is built:
 - The first slice of Phase 2: the board's Plan column lists the tickets assigned to you from every project in the organization, with Tasks grouped under their PBI or Bug (and a colleague's item shown as context for your Tasks in it), a "Current sprint only" switch, and a details window for each. A goal starts from a ticket by hand; automatic intake is next.
 - A session view as a conversation, with capped replies that start follow-up sessions on the same pull request, and instructions saved from replies.
 - Interactive tasks: a session that stays open and takes your messages one turn at a time, until you finish it or leave it idle.
-- Four views: **Work** (the board, or the same goals as an office seen from a corner), **Inbox** (pull requests to review, sessions that ended without one, a stop trigger), **Metrics** (speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Factory** (limits, pause, repositories, tickets, feeds, saved instructions).
+- Five views: **Line** (what needs you, your backlog with each item's readiness, and the goals under Check, Build, Review and Yours; a goal opens as a page with its conversation), **Needs you** (answers and plans to give, held reviews, pull requests to review, sessions that ended without one, a stop trigger), **Learning** (the autonomy rate per week and what your corrections say), **Metrics** (the autonomy rate, speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Settings** (limits, pause, repositories, tickets, feeds, saved instructions). In light and dark, looked at on the simulated board only.
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
@@ -1161,6 +1215,13 @@ The readiness check is covered by unit tests and by the end-to-end test with
 a scripted planner. It has not run with a real model: whether a real planner
 tells a clear task from a vague one, how often it asks what the code could
 have told it, and what a check costs in premium requests are not known.
+
+The work item's readiness by rule, the acceptance criteria on a plan, tests
+first and asking on the work item are covered by unit tests only. None of them
+has run with a real model or against real Azure DevOps, and the end-to-end
+test does not exercise them: whether a planner proposes criteria worth
+building to, whether a session really writes and commits the tests before the
+change, and how the question reads in a work item's history are not known.
 
 Questions from the agent are covered by unit tests and by the end-to-end test
 with the scripted agent, which asks through the same runner code and gets its
@@ -1256,6 +1317,12 @@ goal on a real setup.
 Learning from corrections, and from why you stepped in, is a pure function
 with unit tests, seen on the dev board with made-up history. How well matching by shared words finds real
 repeated corrections is not known, and nothing replays the eval cases yet.
+
+Reading a conversation for what the factory was missing, and keeping the
+change made in it, is covered by unit tests and seen on the dev board with a
+made-up answer. It has not run with a real model: how good a small model's
+reading is, and whether it fits in its two minutes, is not known. The
+end-to-end test's stand-in agent skips it.
 
 Feedback from the pull request (failed builds and comments) is covered by unit
 tests and by the end-to-end test, where the fake Azure DevOps plays a pipeline

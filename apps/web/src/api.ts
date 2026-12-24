@@ -5,7 +5,9 @@ import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail,
 
 export interface FactoryInfo {
   organization: string;
-  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string; review: boolean }>;
+  repos: Array<{ id: string; project: string; repository: string; defaultTier: Tier; defaultBranch: string; baseBranch?: string; review: boolean; plan: boolean; openspec: Tier[] }>;
+  /** Which goals from a work item get the readiness check first where it is off for the repository (plan.workItems). */
+  plan: { workItems: "off" | "unready" | "always" };
   /** The review of a change by a separate session (review in factory.yaml). */
   review: { maxRounds: number; significantLines: number; significantFiles: number; model?: string; comment: boolean; publish: boolean };
   feeds: Array<{ project?: string; name: string }>;
@@ -14,7 +16,8 @@ export interface FactoryInfo {
   /** How goals' branches are named: the pattern in use, factory.yaml's, and the placeholders a pattern may hold. */
   branchName: { pattern: string; default: string; placeholders: Array<{ name: string; meaning: string }> };
   /** `create`: drafting work items is on, and where they go. */
-  tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[]; create?: { project: string; type: string } };
+  /** `ask`: you may send what the readiness check left open to a goal's work item (tickets.writeBack.questions). */
+  tickets: { query: string; timeZone: string; startTasks: boolean; taskTypes: string[]; create?: { project: string; type: string }; ask?: boolean };
   status: FactoryStatus;
 }
 
@@ -87,6 +90,9 @@ export const createDraft = async (body: { repoId: string; request: string; model
 export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean; tier: Tier }) =>
   (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
+/** Sends your text to the goal's work item as a comment, and has the item read again once somebody answered there. */
+export const askOnWorkItem = async (id: string, text: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/work-item/ask`, { text })).goal;
+export const rereadWorkItem = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/work-item/reread`, {})).goal;
 
 /** The comments waiting from a goal's pull request: send them to the author's next session, or put them aside. */
 export const reviewPullRequest = async (body: { repoId: string; pullRequest: string; model?: string }) => (await post<{ goal: Goal }>("/api/reviews", body)).goal;

@@ -86,6 +86,8 @@ const OUTCOME_TITLE: Record<string, string> = {
   "plan.ready": "The task is clear: the plan",
   "plan.unclear": "The task is not clear yet",
   "plan.accepted": "Plan accepted",
+  "workitem.asked": "You asked on the work item",
+  "workitem.reread": "Work item read again",
   "plan.skipped": "No plan",
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",
@@ -430,7 +432,7 @@ export function Chat({ goal, events, maxFollowUps, models, info, onReply }: Chat
       >
         {problem && <p className="banner" role="alert">{problem}</p>}
         {asking && <p className="waiting-note"><span>The agent asked you something and its session is waiting. Answer within a few minutes and it goes on where it stopped; after that it finishes what is certain and your answer starts a new session.</span></p>}
-        {goal.status === "waiting" && goal.waitingFor === "budget" && <p className="waiting-note"><span>This goal has used its budget and starts nothing more. Allow it more, or leave it, in the Inbox.</span></p>}
+        {goal.status === "waiting" && goal.waitingFor === "budget" && <p className="waiting-note"><span>This goal has used its budget and starts nothing more. Allow it more, or leave it, under Needs you.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "draft" && <p className="waiting-note"><span>{goal.draft?.item ? "Edit the draft above and create the work item, or reply to have the request drafted again." : "Reply to have the request drafted again."}</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "question" && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "plan" && (

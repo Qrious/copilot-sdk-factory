@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
+  HttpError, readiness, readinessText, checkFirst, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, TIERS, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail, type Tier,
 } from "@cf/shared";
@@ -50,7 +50,8 @@ export interface BranchMaker {
 }
 
 export interface WorkItemWriter {
-  update(id: number, change: { state?: string; comment?: string }): Promise<void>;
+  /** `question`: a person's text for the work item, which the broker puts between the factory's own fixed lines (tickets.writeBack.questions). */
+  update(id: number, change: { state?: string; comment?: string; question?: string }): Promise<void>;
   /** Makes a work item of an item a person approved. Where and of which type is the broker's to say, from factory.yaml. */
   create(item: DraftItem): Promise<{ id: number; url: string; assigned: boolean; area?: string; iteration?: string }>;
 }
@@ -143,6 +144,36 @@ function secondNeeded(report: ReviewReport, policy: FactoryConfig["review"]): st
 
 /** How often one pull request is looked up. */
 const PR_CHECK_MS = 60_000;
+
+/**
+ * A goal's task as its work item states it. `comments` are what people wrote on the item, as plain text: they
+ * are part of the task the way the description is, and are quoted so that it shows where each one ends.
+ */
+export function ticketDescription(ticket: TicketDetail, parent: TicketDetail | undefined, note: string, comments: string[] = []): string {
+  const section = (heading: string, html?: string) => (html ? [`## ${heading}`, "", htmlToText(html), ""] : []);
+  const lines = [
+    `${ticket.type} ${ticket.id}: ${ticket.title}`,
+    `Azure DevOps: ${ticket.url}`,
+    "",
+    ...section("Description", ticket.descriptionHtml),
+    ...section("Steps to reproduce", ticket.reproStepsHtml),
+    ...section("Acceptance criteria", ticket.acceptanceCriteriaHtml),
+    ...(comments.length > 0 ? ["## Comments on the work item since this task started", "", ...comments.slice(-10).flatMap((text) => [...text.slice(0, 1500).split("\n").map((line) => `> ${line}`), ""])] : []),
+    ...(note ? ["## Note from the person who started this", "", note, ""] : []),
+  ];
+  if (parent) {
+    lines.push(
+      `# Context: the ${parent.type} this task belongs to`,
+      "",
+      `${parent.type} ${parent.id}: ${parent.title}`,
+      "",
+      ...section("Its description", parent.descriptionHtml),
+      ...section("Its acceptance criteria", parent.acceptanceCriteriaHtml),
+      `Do this task only. The ${parent.type}'s other tasks are done separately; do not start on them.`,
+    );
+  }
+  return lines.join("\n").trim().slice(0, 20_000);
+}
 
 export function slug(text: string): string {
   const cleaned = text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -403,9 +434,11 @@ export class Factory {
   }
 
   /** Where a new goal starts: with the readiness check when it is on for the repository, otherwise with building. */
-  private firstStage(repo: RepoConfig | undefined, tier: Tier): Pick<Goal, "stage" | "plan"> {
+  private firstStage(repo: RepoConfig | undefined, tier: Tier, item?: ReadinessLevel): Pick<Goal, "stage" | "plan"> {
     // A goal built from an OpenSpec change always starts with the session that drafts the proposal.
-    return planOn(this.config, repo) || openspecFor(this.config, repo, tier) ? { stage: "design", plan: NEW_PLAN } : { stage: "build" };
+    // A goal from a work item can be checked first even where checks are off (plan.workItems).
+    const check = planOn(this.config, repo) || openspecFor(this.config, repo, tier) || (item !== undefined && checkFirst(this.config.plan.workItems, item));
+    return check ? { stage: "design", plan: NEW_PLAN } : { stage: "build" };
   }
 
   /** Whether this goal is built from an OpenSpec change. */
@@ -464,39 +497,19 @@ export class Factory {
     const model = this.model(body.model);
     const { branch: picked, ...start } = await this.startFor(body, repo);
 
-    const section = (heading: string, html?: string) => (html ? [`## ${heading}`, "", htmlToText(html), ""] : []);
-    const lines = [
-      `${ticket.type} ${ticket.id}: ${ticket.title}`,
-      `Azure DevOps: ${ticket.url}`,
-      "",
-      ...section("Description", ticket.descriptionHtml),
-      ...section("Steps to reproduce", ticket.reproStepsHtml),
-      ...section("Acceptance criteria", ticket.acceptanceCriteriaHtml),
-      ...(note ? ["## Note from the person who started this", "", note, ""] : []),
-    ];
-    if (isTask && parent) {
-      lines.push(
-        `# Context: the ${parent.type} this task belongs to`,
-        "",
-        `${parent.type} ${parent.id}: ${parent.title}`,
-        "",
-        ...section("Its description", parent.descriptionHtml),
-        ...section("Its acceptance criteria", parent.acceptanceCriteriaHtml),
-        `Do this task only. The ${parent.type}'s other tasks are done separately; do not start on them.`,
-      );
-    }
-    const description = lines.join("\n").trim().slice(0, 20_000);
+    const description = ticketDescription(ticket, isTask ? parent : undefined, note);
+    const ready = readiness(ticket, isTask ? parent : undefined);
     const id = newGoalId();
     const now = new Date().toISOString();
     const goal: Goal = {
       id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, tier, ...(model ? { model } : {}), ...start, ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.review === false ? { noReview: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
-      workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url,
+      workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url, ...(note ? { startNote: note } : {}), readiness: { level: ready.level, notes: ready.notes },
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
-      ...this.firstStage(repo, tier), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
+      ...this.firstStage(repo, tier, ready.level), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
     await this.store.createGoal(goal);
     this.publish({ kind: "goal", goal });
-    await this.record(id, [{ at: now, type: "factory.queued", text: [`Started from ${ticket.type} ${ticket.id}`, startText(goal)].filter(Boolean).join(". ") }]);
+    await this.record(id, [{ at: now, type: "factory.queued", text: [`Started from ${ticket.type} ${ticket.id}`, `${readinessText(ready)}${goal.stage === "design" && ready.level !== "ready" ? ", so it is checked before it is built" : ""}`, startText(goal)].filter(Boolean).join(". ") }]);
     void this.tick();
     return goal;
   }
@@ -629,7 +642,7 @@ export class Factory {
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
     const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
-      ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)) } } : {};
+      ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)), ...(goal.plan.criteria && goal.plan.criteria.length > 0 ? { criteria: goal.plan.criteria } : {}) } } : {};
     // The change's files go with the first build session, which writes them; later ones find them on the branch.
     const pushed = events.some((e) => e.type === "runner.push");
     const openspec = goal.openspec && goal.plan?.proposal ? { openspec: {
@@ -685,7 +698,7 @@ export class Factory {
         ? "Replies are turned off (sessions.maxFollowUps is 0). Save what was missing as an instruction, or start a new task."
         : `This goal has had ${used} follow-up${used === 1 ? "" : "s"}, the limit. If the same correction keeps coming back, save it as an instruction; otherwise start a new task.`);
     }
-    if (goal.status === "waiting" && goal.waitingFor === "budget") throw new HttpError(409, "This goal has used its budget. Allow it more first (in the Inbox), then reply.");
+    if (goal.status === "waiting" && goal.waitingFor === "budget") throw new HttpError(409, "This goal has used its budget. Allow it more first (under Needs you), then reply.");
     if (!REPLYABLE.includes(goal.status)) {
       throw new HttpError(409, goal.status === "running" || goal.status === "queued"
         ? "The session is still going; you can reply once it has finished"
@@ -1474,6 +1487,61 @@ export class Factory {
       : { status: "stopped", summary: "Left where it was when its budget was used up." };
     const updated = (await this.update(goalId, { ...patch, waitingFor: undefined, followUp: undefined, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
     await this.record(goalId, [{ at, type: goal.prId !== undefined ? "budget.left" : "factory.stopped", text: goal.prId !== undefined ? "You left it as it is; the pull request stays open" : "Left where it was when its budget was used up." }]);
+    void this.tick();
+    return updated;
+  }
+
+  /**
+   * A person asks on the goal's work item what the readiness check left open. What is written is the text they
+   * sent, between the factory's own fixed lines, and only when factory.yaml allows it. Nothing follows by itself:
+   * the goal goes on waiting until they have the item read again, answer here, or say to build it.
+   */
+  async askOnWorkItem(goalId: string, input: unknown): Promise<Goal> {
+    const body = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (text.length < 2 || text.length > QUESTION_LIMIT) throw new HttpError(400, `Write what to ask in 2 to ${QUESTION_LIMIT.toLocaleString("en-US")} characters`);
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.workItemId === undefined) throw new HttpError(409, "This goal did not start from a work item, so there is none to ask on. Answer here instead");
+    if (!this.config.azureDevOps.tickets.writeBack?.questions || !this.workItems) throw new HttpError(403, "Asking on a work item is off (azureDevOps.tickets.writeBack.questions in factory.yaml)");
+    if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "Nothing is open on this goal to ask about: it is not waiting on its readiness check");
+    try {
+      await this.workItems.update(goal.workItemId, { question: text });
+    } catch (error) {
+      throw new HttpError(502, `Work item ${goal.workItemId} was not written: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+    }
+    const at = new Date().toISOString();
+    const updated = (await this.update(goalId, { asked: { at, text } })) ?? goal;
+    await this.record(goalId, [{ at, type: "workitem.asked", text }]);
+    return updated;
+  }
+
+  /**
+   * The goal's work item as it reads now, after somebody answered on it: the task's text is made again from the
+   * item, with what people wrote on it since the goal started, and the readiness check looks at it again.
+   * `ticket` and `parent` are the control side's own fresh read.
+   */
+  async rereadWorkItem(goalId: string, ticket: TicketDetail, parent?: TicketDetail): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.workItemId === undefined || goal.workItemId !== ticket.id) throw new HttpError(409, "This goal did not start from that work item");
+    if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "The work item is read again only while the goal waits on its readiness check");
+    const under = goal.parentWorkItemId !== undefined ? parent : undefined;
+    // People's own words only: what the factory wrote there itself is not an answer.
+    const comments = ticket.comments.filter((comment) => comment.at > goal.createdAt).map((comment) => htmlToText(comment.html)).filter((text) => text && !ownComment(text));
+    const description = ticketDescription(ticket, under, goal.startNote ?? "", comments);
+    if (description === goal.description) throw new HttpError(409, `Nothing changed on work item ${ticket.id} since it was read: its text is as it was and there is no new comment. Answer here instead, or say to build it`);
+    const ready = readiness(ticket, under);
+    // As with an answer given here: looked at again until the checks are used up, then built with what is known.
+    const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal)
+      ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
+      : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
+    const updated = (await this.update(goalId, { ...next, description, title: ticket.title.slice(0, 120), readiness: { level: ready.level, notes: ready.notes } })) ?? goal;
+    await this.record(goalId, [{
+      at: new Date().toISOString(), type: "workitem.reread",
+      text: `Read ${ticket.type} ${ticket.id} again${comments.length > 0 ? `, with ${comments.length} comment${comments.length === 1 ? "" : "s"} on it` : ""}. ${readinessText(ready)}. ${next.stage === "design" ? "It is checked again" : "The checks are used up, so it is built with what is known"}.`,
+      data: { comments: comments.length, level: ready.level },
+    }]);
     void this.tick();
     return updated;
   }

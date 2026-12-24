@@ -1,4 +1,4 @@
-import { HttpError, log, type DraftItem, type Ticket, type TicketDetail, type TicketList } from "@cf/shared";
+import { HttpError, log, readiness, type DraftItem, type Ticket, type TicketDetail, type TicketList } from "@cf/shared";
 
 export interface TicketSource {
   list(): Promise<Ticket[]>;
@@ -53,7 +53,7 @@ export class BrokerWorkItems {
     this.internalKey = internalKey;
   }
 
-  async update(id: number, change: { state?: string; comment?: string }): Promise<void> {
+  async update(id: number, change: { state?: string; comment?: string; question?: string }): Promise<void> {
     const response = await fetch(`${this.url}/internal/work-items/${id}`, {
       method: "POST", headers: { authorization: `Bearer ${this.internalKey}`, "content-type": "application/json" }, body: JSON.stringify(change), signal: AbortSignal.timeout(30_000),
     });
@@ -161,6 +161,20 @@ export class TicketBoard {
   }
 }
 
+/** The long fields of the made-up tickets: one that says when it is done, a bug that does not, and the rest with next to nothing. */
+function longFields(id: number): Pick<TicketDetail, "descriptionHtml" | "acceptanceCriteriaHtml" | "reproStepsHtml"> {
+  if (id === 4821) {
+    return {
+      descriptionHtml: "<p>As a <b>sales manager</b> I want to download the orders I see as a CSV file, so I can work on them in a spreadsheet.</p><ul><li>Uses the filters on screen</li><li>One row per order</li></ul><script>alert('not run')</script>",
+      acceptanceCriteriaHtml: "<ol><li>A <i>Download CSV</i> button sits above the order list.</li><li>The file opens in Excel with the right columns.</li></ol>",
+    };
+  }
+  if (id === 4830) {
+    return { descriptionHtml: "<p>After saving an order the list goes back to showing every order, and the filter I had set is gone. It happens every time, for every filter, and it makes working through a filtered list very slow.</p>" };
+  }
+  return id === 5102 ? { descriptionHtml: "<p>Customers should see when we can deliver.</p>" } : {};
+}
+
 /** For `npm run dev:api`: made-up tickets in two projects, some in the current sprint. */
 export class SimulatedTickets implements TicketSource {
   async get(id: number): Promise<TicketDetail> {
@@ -168,8 +182,7 @@ export class SimulatedTickets implements TicketSource {
     if (!ticket) throw new HttpError(404, `Work item ${id} was not found`);
     return {
       ...ticket,
-      descriptionHtml: "<p>As a <b>sales manager</b> I want to download the orders I see as a CSV file, so I can work on them in a spreadsheet.</p><ul><li>Uses the filters on screen</li><li>One row per order</li></ul><script>alert('not run')</script>",
-      acceptanceCriteriaHtml: "<ol><li>A <i>Download CSV</i> button sits above the order list.</li><li>The file opens in Excel with the right columns.</li></ol>",
+      ...longFields(ticket.id),
       priority: 2,
       effort: 5,
       createdBy: "A Colleague",
@@ -202,6 +215,11 @@ export class SimulatedTickets implements TicketSource {
       make(5102, "Show delivery windows in the portal", "Product Backlog Item", "Committed", "Portal", current, { assignedTo: "A Colleague", matched: false }),
       make(5104, "Delivery window component", "Task", "In Progress", "Portal", current, { parentId: 5102, assignedTo: "A Colleague", matched: false }),
       make(5200, "Old idea", "Product Backlog Item", "New", "Portal", next),
-    ];
+    ].map((ticket, _, all) => {
+      // As the broker does: said of your items and their parents, from the item's own fields.
+      if (!ticket.matched && !all.some((other) => other.matched && other.parentId === ticket.id)) return ticket;
+      const { level, criteria, notes } = readiness({ type: ticket.type, ...longFields(ticket.id) }, ticket.parentId !== undefined ? { type: all.find((other) => other.id === ticket.parentId)?.type ?? "", ...longFields(ticket.parentId) } : undefined);
+      return { ...ticket, readiness: { level, criteria: criteria.length, notes } };
+    });
   }
 }

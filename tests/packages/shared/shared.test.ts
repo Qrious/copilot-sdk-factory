@@ -200,10 +200,10 @@ test("config: pull request feedback is off unless asked for, and its settings ar
 test("config: the readiness check is off unless switched on, for all repositories or for one", () => {
   const yaml = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: a, project: P, repository: a }, { id: b, project: P, repository: b, plan: true }]\n";
   const config = parseConfig(yaml);
-  assert.deepEqual(config.plan, { enabled: false, gate: "auto", maxRounds: 2, minutes: 10 });
+  assert.deepEqual(config.plan, { enabled: false, gate: "auto", maxRounds: 2, minutes: 10, workItems: "off" });
   assert.equal(planOn(config, findRepo(config, "a")), false);
   assert.equal(planOn(config, findRepo(config, "b")), true);
-  assert.deepEqual(parseConfig(yaml + "plan: { enabled: true, gate: ask, maxRounds: 3, minutes: 5, model: gpt-5-mini }\n").plan, { enabled: true, gate: "ask", maxRounds: 3, minutes: 5, model: "gpt-5-mini" });
+  assert.deepEqual(parseConfig(yaml + "plan: { enabled: true, gate: ask, maxRounds: 3, minutes: 5, model: gpt-5-mini }\n").plan, { enabled: true, gate: "ask", maxRounds: 3, minutes: 5, model: "gpt-5-mini", workItems: "off" });
   assert.throws(() => parseConfig(yaml + "plan: { gate: never }\n"), /plan.gate must be "auto" or "ask"/);
   assert.throws(() => parseConfig(yaml + "plan: { maxRounds: 9 }\n"), /plan.maxRounds must be a whole number from 1 to 5/);
   assert.throws(() => parseConfig(yaml + "plan: { minutes: 0 }\n"), /plan.minutes must be from 1 to 60/);
@@ -266,10 +266,37 @@ ${server}`;
 
 test("chat: an interactive session waits 20 minutes for a message and lasts four hours at most, unless factory.yaml says otherwise", () => {
   const base = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
-  assert.deepEqual(parseConfig(base).chat, { idleMinutes: 20, maxMinutes: 240 });
-  assert.deepEqual(parseConfig(`${base}chat: { idleMinutes: 5, maxMinutes: 60 }\n`).chat, { idleMinutes: 5, maxMinutes: 60 });
+  assert.deepEqual(parseConfig(base).chat, { idleMinutes: 20, maxMinutes: 240, retro: true });
+  assert.deepEqual(parseConfig(`${base}chat: { idleMinutes: 5, maxMinutes: 60 }\n`).chat, { idleMinutes: 5, maxMinutes: 60, retro: true });
   assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 0 }\n`), /chat\.idleMinutes must be a whole number from 1 to 240/);
   assert.throws(() => parseConfig(`${base}chat: { idleMinutes: 30, maxMinutes: 10 }\n`), /chat\.maxMinutes must be a whole number from chat\.idleMinutes to 1440/);
+});
+
+test("config: sending a question to a work item from the board is off unless tickets.writeBack.questions asks for it", () => {
+  const yaml = (writeBack: string) => `azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets${writeBack} }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n`;
+  assert.equal(parseConfig(yaml("")).azureDevOps.tickets.writeBack, undefined);
+  assert.equal(parseConfig(yaml(", writeBack: { merged: Done }")).azureDevOps.tickets.writeBack?.questions, false);
+  assert.deepEqual(parseConfig(yaml(", writeBack: { comment: false, questions: true }")).azureDevOps.tickets.writeBack, { comment: false, questions: true });
+  assert.throws(() => parseConfig(yaml(", writeBack: { questions: sometimes }")), /azureDevOps\.tickets\.writeBack\.questions/);
+});
+
+test("config: work items can be checked before they are built where checks are off, and tests first is a setting of its own", () => {
+  const base = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
+  assert.equal(parseConfig(base).sessions.testsFirst, false);
+  assert.equal(parseConfig(`${base}sessions: { testsFirst: true }\n`).sessions.testsFirst, true);
+  assert.throws(() => parseConfig(`${base}sessions: { testsFirst: sometimes }\n`), /sessions\.testsFirst/);
+  assert.equal(parseConfig(`${base}plan: { workItems: unready }\n`).plan.workItems, "unready");
+  assert.equal(parseConfig(`${base}plan: { workItems: always }\n`).plan.workItems, "always");
+  assert.throws(() => parseConfig(`${base}plan: { workItems: maybe }\n`), /plan\.workItems must be "off", "unready" or "always"/);
+});
+
+test("chat: a conversation is read afterwards for what the factory was missing, unless factory.yaml says otherwise, and on the model it names", () => {
+  const base = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
+  assert.equal(parseConfig(base).chat.retro, true);
+  assert.equal(parseConfig(base).chat.retroModel, undefined);
+  assert.deepEqual(parseConfig(`${base}chat: { retro: false, retroModel: gpt-5-mini }\n`).chat, { idleMinutes: 20, maxMinutes: 240, retro: false, retroModel: "gpt-5-mini" });
+  assert.throws(() => parseConfig(`${base}chat: { retro: perhaps }\n`), /chat\.retro/);
+  assert.throws(() => parseConfig(`${base}chat: { retroModel: "not a model" }\n`), /chat\.retroModel must be a model id/);
 });
 
 test("azureDevOps.auth: a PAT unless factory.yaml asks for an Entra ID token", () => {

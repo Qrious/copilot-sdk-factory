@@ -1,3 +1,4 @@
+import { fixLine, readRetro, retroLabel } from "@cf/shared/retro";
 import type { SessionEvent } from "@cf/shared/types";
 
 /**
@@ -57,6 +58,17 @@ export function stepOf(event: Pick<SessionEvent, "type" | "text" | "data">): Ste
   if (event.type.startsWith("tool.")) return { kind: "tool", title: "Tool", detail: event.text || undefined, bad: false };
   if (event.type.startsWith("probe.")) return { kind: "probe", title: event.data?.pass === false ? "Probe failed" : "Probe", detail: event.text, bad: event.data?.pass === false };
   if (/error|timeout|conflict/.test(event.type)) return { kind: "problem", title: event.text, bad: true };
+  // What a conversation left for the factory to learn from (the Learning view): a line each, not the diff or the answer as it came.
+  if (event.type === "runner.fix") {
+    const files = Array.isArray(event.data?.files) ? event.data.files.length : 0;
+    const total = typeof event.data?.fileCount === "number" ? event.data.fileCount : files;
+    return { kind: "factory", title: `Kept what was changed in this conversation: ${fixLine({ files: Array.from({ length: total }, () => ({ path: "", added: 0, removed: 0 })), added: Number(event.data?.added) || 0, removed: Number(event.data?.removed) || 0 })}`, bad: false };
+  }
+  if (event.type === "runner.retro") {
+    const retro = readRetro(event.text);
+    if (retro) return { kind: "factory", title: `What this conversation says the factory was missing: ${retroLabel(retro.category).toLowerCase()}`, detail: retro.wentWrong, bad: false };
+    return { kind: "factory", title: event.text.startsWith("Not classified") ? `This conversation was not read for what the factory was missing${event.text.slice("Not classified".length)}` : "This conversation was read for what the factory was missing, but the answer could not be used", bad: false };
+  }
   return { kind: "factory", title: event.text, bad: false };
 }
 

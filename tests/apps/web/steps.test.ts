@@ -32,3 +32,12 @@ test("a run of steps is one line of counts, or the factory's last note when no t
   assert.equal(summarize([stepOf({ type: "runner.clone", text: "Cloned orders-api" }), stepOf({ type: "runner.push", text: "Pushed factory/x" })]), "Pushed factory/x");
   assert.equal(summarize([stepOf({ type: "permission.allow", text: "read a" })]), "1 step");
 });
+
+test("what a conversation leaves for the factory to learn from is a line each, not the diff or the answer as it came", () => {
+  assert.deepEqual(stepOf({ type: "runner.fix", text: "+const a = 1;", data: { files: [{ path: "a.ts", added: 3, removed: 1 }], fileCount: 4, added: 30, removed: 12 } }),
+    { kind: "factory", title: "Kept what was changed in this conversation: 4 files, +30 -12", bad: false });
+  assert.deepEqual(stepOf({ type: "runner.retro", text: '```json\n{"category":"checks","wentWrong":"The lint step was not run."}\n```' }),
+    { kind: "factory", title: "What this conversation says the factory was missing: its own checks passed, the pipeline failed", detail: "The lint step was not run.", bad: false });
+  assert.equal(stepOf({ type: "runner.retro", text: "Not classified: no answer in 2 minutes" }).title, "This conversation was not read for what the factory was missing: no answer in 2 minutes");
+  assert.match(stepOf({ type: "runner.retro", text: "I cannot say." }).title, /the answer could not be used/);
+});

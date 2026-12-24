@@ -20,3 +20,6 @@ export * from "./pullRequest.ts";
 export * from "./review.ts";
 export * from "./reviewRule.ts";
 export * from "./chat.ts";
+export * from "./retro.ts";
+export * from "./readiness.ts";
+export * from "./workItemQuestion.ts";

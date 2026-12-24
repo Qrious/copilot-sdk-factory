@@ -91,7 +91,8 @@ export interface TicketsConfig {
   /** Tickets with this tag become goals by themselves. Absent: a person starts every goal. */
   intake?: { tag: string; repo?: string; tier?: Tier };
   /** What the factory writes on a goal's work item as the goal moves. Absent: nothing. */
-  writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean };
+  /** `questions`: a person may send what the readiness check left open to the work item, from the board. */
+  writeBack?: { started?: string; prOpen?: string; merged?: string; comment: boolean; questions: boolean };
   /** Work items the factory may create from a draft a person approved: where, of which type, and whether assigned to the PAT's owner. Absent: none. */
   create?: {
     project: string; type: string; assign: boolean;
@@ -154,6 +155,8 @@ export interface FactoryConfig {
      * stopgap: a correction that keeps coming back belongs in an instruction.
      */
     maxFollowUps: number;
+    /** Build sessions write a failing test for each acceptance criterion before they change the code. */
+    testsFirst: boolean;
     /** The model a session runs with unless its task picks another. `auto` lets Copilot choose. */
     model: string;
     /** The models a person can pick for a task, besides the default and `auto`. */
@@ -214,6 +217,11 @@ export interface FactoryConfig {
     minutes: number;
     /** The model the planner runs with; absent: the goal's own. */
     model?: string;
+    /**
+     * Goals started from a work item, where checks are not on anyway: "unready" checks the ones whose item does
+     * not state what done is (readiness.ts), "always" every one, "off" none.
+     */
+    workItems: "off" | "unready" | "always";
   };
   /**
    * The most one goal may use, over all its sessions (reviews and the
@@ -229,7 +237,8 @@ export interface FactoryConfig {
     footer: string;
   };
   /** Interactive sessions: how long one waits for the person's next message, and how long it may last in all. */
-  chat: { idleMinutes: number; maxMinutes: number };
+  /** `retro`: after a conversation, a session that only reads says what the factory was missing, and what was changed is kept with it; `retroModel` is the model it runs with (absent: the session's own). */
+  chat: { idleMinutes: number; maxMinutes: number; retro: boolean; retroModel?: string };
   questions: {
     enabled: boolean;
     /** How many a session may ask. */
@@ -241,7 +250,7 @@ export interface FactoryConfig {
   feedback: {
     /** A build that fails on the pull request starts a session that fixes it. */
     builds: boolean;
-    /** People's comments on the pull request: left alone, shown in the Inbox to send with one click, or sent by themselves. */
+    /** People's comments on the pull request: left alone, shown under Needs you to send with one click, or sent by themselves. */
     comments: "off" | "ask" | "auto";
     /** The most sessions feedback starts for one goal. */
     maxSessions: number;
@@ -387,7 +396,7 @@ export function parseConfig(text: string): FactoryConfig {
       if (value !== undefined && (value.length === 0 || value.length > 60)) throw new ConfigError(`azureDevOps.tickets.writeBack.${key} must be a work item state name`);
       return value ? { [key]: value } : {};
     };
-    writeBack = { ...state("started"), ...state("prOpen"), ...state("merged"), comment: raw.comment === undefined ? true : flag(raw.comment, "azureDevOps.tickets.writeBack.comment") };
+    writeBack = { ...state("started"), ...state("prOpen"), ...state("merged"), comment: raw.comment === undefined ? true : flag(raw.comment, "azureDevOps.tickets.writeBack.comment"), questions: raw.questions === undefined ? false : flag(raw.questions, "azureDevOps.tickets.writeBack.questions") };
   }
 
   const sessions = root.sessions === undefined ? {} : obj(root.sessions, "sessions");
@@ -409,6 +418,9 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(planRounds) || planRounds < 1 || planRounds > 5) throw new ConfigError("plan.maxRounds must be a whole number from 1 to 5");
   const planMinutes = Number(plan.minutes ?? 10);
   if (!(planMinutes >= 1 && planMinutes <= 60)) throw new ConfigError("plan.minutes must be from 1 to 60");
+  const planWorkItems = plan.workItems === undefined ? "off" : String(plan.workItems);
+  if (planWorkItems !== "off" && planWorkItems !== "unready" && planWorkItems !== "always") throw new ConfigError('plan.workItems must be "off", "unready" or "always"');
+  const testsFirst = sessions.testsFirst === undefined ? false : flag(sessions.testsFirst, "sessions.testsFirst");
   const planModel = optStr(plan.model, "plan.model");
   if (planModel !== undefined && !MODEL.test(planModel)) throw new ConfigError("plan.model must be a model id such as gpt-5, or auto");
 
@@ -433,6 +445,8 @@ export function parseConfig(text: string): FactoryConfig {
   if (!Number.isInteger(chatIdle) || chatIdle < 1 || chatIdle > 240) throw new ConfigError("chat.idleMinutes must be a whole number from 1 to 240");
   const chatMax = Number(chat.maxMinutes ?? 240);
   if (!Number.isInteger(chatMax) || chatMax < chatIdle || chatMax > 1440) throw new ConfigError("chat.maxMinutes must be a whole number from chat.idleMinutes to 1440");
+  const retroModel = optStr(chat.retroModel, "chat.retroModel");
+  if (retroModel !== undefined && !MODEL.test(retroModel)) throw new ConfigError("chat.retroModel must be a model id such as gpt-5-mini, or auto");
   const questionsMax = Number(questions.max ?? 2);
   if (!Number.isInteger(questionsMax) || questionsMax < 1 || questionsMax > 5) throw new ConfigError("questions.max must be a whole number from 1 to 5");
   const questionsWait = Number(questions.waitMinutes ?? 10);
@@ -478,6 +492,7 @@ export function parseConfig(text: string): FactoryConfig {
       pauseAfterFailures,
       docker: sessions.docker === undefined ? false : flag(sessions.docker, "sessions.docker"),
       maxFollowUps,
+      testsFirst,
       timeoutMinutes,
       branchName: branchPattern,
       model,
@@ -496,12 +511,12 @@ export function parseConfig(text: string): FactoryConfig {
     openspec: openspecSettings(root.openspec),
     plan: {
       enabled: plan.enabled === undefined ? false : flag(plan.enabled, "plan.enabled"),
-      gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}),
+      gate: planGate, maxRounds: planRounds, minutes: planMinutes, ...(planModel ? { model: planModel } : {}), workItems: planWorkItems,
     },
     goalBudget,
     ...(sonarqube ? { sonarqube } : {}),
     pullRequests: { footer },
-    chat: { idleMinutes: chatIdle, maxMinutes: chatMax },
+    chat: { idleMinutes: chatIdle, maxMinutes: chatMax, retro: chat.retro === undefined ? true : flag(chat.retro, "chat.retro"), ...(retroModel ? { retroModel } : {}) },
     questions: { enabled: questions.enabled === undefined ? false : flag(questions.enabled, "questions.enabled"), max: questionsMax, waitMinutes: questionsWait },
     feedback: {
       builds: feedback.builds === undefined ? false : flag(feedback.builds, "feedback.builds"),

@@ -25,6 +25,8 @@ export interface Plan {
   files: string[];
   /** What is missing, as questions for a person. */
   questions: string[];
+  /** What done means, one checkable statement each: the task's own acceptance criteria, or the planner's proposal where it states none. */
+  criteria?: string[];
   /** Why there is no usable plan, when skipped. */
   problem?: string;
   /** The OpenSpec proposal, when the goal is built from a change. */
@@ -45,10 +47,11 @@ export interface PlanAnswer {
   steps: string[];
   files: string[];
   questions: string[];
+  criteria: string[];
   proposal?: Proposal;
 }
 
-const LIMITS = { summary: 1500, item: 500, steps: 20, files: 40, questions: 8 };
+const LIMITS = { summary: 1500, item: 500, steps: 20, files: 40, questions: 8, criteria: 12 };
 
 const strings = (value: unknown, max: number): string[] | undefined =>
   Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -81,6 +84,8 @@ export function readPlan(text: string | undefined, want: { proposal?: boolean } 
   const steps = strings(parsed.steps ?? [], LIMITS.steps);
   const files = strings(parsed.files ?? [], LIMITS.files);
   const questions = strings(parsed.questions ?? [], LIMITS.questions);
+  // Acceptance criteria are asked for but not demanded: a plan without them is still a plan.
+  const criteria = strings(parsed.criteria ?? [], LIMITS.criteria) ?? [];
   if (!steps || !files || !questions) return { problem: "the planner's steps, files and questions must be lists of text" };
   const summary = typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, LIMITS.summary) : "";
   if (parsed.ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
@@ -89,9 +94,9 @@ export function readPlan(text: string | undefined, want: { proposal?: boolean } 
   if (want.proposal && parsed.ready) {
     const read = readProposal(parsed.proposal);
     if (!read.proposal) return { problem: read.problem ?? "the planner gave no proposal" };
-    return { plan: { ready: true, summary, steps, files, questions, proposal: read.proposal } };
+    return { plan: { ready: true, summary, steps, files, questions, criteria, proposal: read.proposal } };
   }
-  return { plan: { ready: parsed.ready, summary, steps, files, questions } };
+  return { plan: { ready: parsed.ready, summary, steps, files, questions, criteria } };
 }
 
 /** The shape a planner is asked to answer in. */
@@ -100,6 +105,7 @@ export const PLAN_SHAPE = {
   summary: "one or two sentences: what the task comes to in this code",
   steps: ["each step, in order, naming the file or type it touches"],
   files: ["path/of/a/file/you/expect/to/change"],
+  criteria: ["each acceptance criterion as one statement a test can check: the task's own where it states them, your proposal where it does not"],
   questions: [],
 };
 
@@ -107,12 +113,13 @@ export const PLAN_SHAPE = {
 export const PLAN_SHAPE_OPENSPEC = { ...PLAN_SHAPE, steps: ["each task, in order, small enough to do and check by itself, naming the file or type it touches"], proposal: PROPOSAL_SHAPE };
 
 /** A plan as text: for the board, and for the session that builds it. */
-export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal">): string {
+export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal" | "criteria">): string {
   const lines: string[] = [];
   if (plan.proposal) lines.push(proposalText(plan.proposal), "", "Tasks:");
   if (plan.summary) lines.push(plan.summary, "");
   plan.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
   if (plan.files.length > 0) lines.push("", `Files: ${plan.files.join(", ")}`);
+  if (plan.criteria && plan.criteria.length > 0) lines.push("", "Acceptance criteria:", ...plan.criteria.map((c) => `- ${c}`));
   if (plan.questions.length > 0) lines.push("", "Open questions:", ...plan.questions.map((q) => `- ${q}`));
   return lines.join("\n").trim();
 }

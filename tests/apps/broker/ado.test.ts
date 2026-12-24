@@ -111,6 +111,9 @@ test("write-back: a state and a comment go to the work item as one JSON patch, t
     { op: "add", path: "/fields/System.State", value: "Done" },
     { op: "add", path: "/fields/System.History", value: "Merged: &lt;b&gt;https://dev.azure.com/pr/1&lt;/b&gt; &amp; more" },
   ]);
+  const lines = answer([["/_apis/wit/workitems/104", { id: 104 }]]);
+  await updateWorkItem(org, "not-a-real-pat", 104, { comment: "Still open:\n\n- <script>which</script> zone?" });
+  assert.deepEqual(JSON.parse(String(lines[0]!.init.body)), [{ op: "add", path: "/fields/System.History", value: "Still open:<br><br>- &lt;script&gt;which&lt;/script&gt; zone?" }], "line breaks are kept, and nothing of the text becomes markup");
   await updateWorkItem(org, "not-a-real-pat", 104, {});
   assert.equal(asked.length, 1, "nothing to write, nothing asked");
   answer([["/_apis/wit/workitems/104", { message: "TF401320: Rule Error for field State." }, 400]]);

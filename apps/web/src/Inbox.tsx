@@ -2,20 +2,11 @@ import type { FactoryStatus, Goal } from "@cf/shared/types";
 import type { FactoryInfo } from "./api.ts";
 import { DraftCard } from "./Draft.tsx";
 import { useState } from "react";
-import { acceptPlan, decideBudget, sendFeedback } from "./api.ts";
+import { acceptPlan, askOnWorkItem, decideBudget, rereadWorkItem, sendFeedback } from "./api.ts";
+import { QUESTION_LIMIT, questionDraft } from "@cf/shared/workItemQuestion";
 import { STATUS, age, safeLink } from "./format.ts";
 import { ReviewChip } from "./Review.tsx";
-
-/** What a waiting goal waits for, in a few words. */
-export function waitingLine(goal: Goal): string {
-  if (goal.status === "running" && goal.question) return "The agent is waiting for your answer now";
-  if (goal.waitingFor === "plan" && goal.plan?.proposal) return "An OpenSpec proposal to accept";
-  if (goal.waitingFor === "plan") return goal.plan?.state === "unclear" ? "The task is not clear yet" : "A plan to accept";
-  if (goal.waitingFor === "draft") return goal.draft?.item ? "A drafted work item to approve" : "No usable draft yet";
-  if (goal.waitingFor === "question") return "The agent asked you something";
-  if (goal.waitingFor === "budget") return "Its budget is used up";
-  return "Waiting for you";
-}
+import { waitingLine } from "./needs.ts";
 
 /**
  * Everything waiting on you. In a dark factory this is the main screen, and
@@ -82,8 +73,8 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
   };
 
   return (
-    <section className="page" aria-label="Inbox">
-      <h2>Inbox</h2>
+    <section className="page" aria-label="Needs you">
+      <h2>Needs you</h2>
       <p className="muted">What is waiting on you. In a dark factory this list gets shorter.</p>
       {status?.paused && status.by === "trigger" && (
         <div className="inbox-card bad">
@@ -132,6 +123,13 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
                       )}
                       {goal.plan.questions.length > 0 && <ul className="plan-list">{goal.plan.questions.map((q, i) => <li key={i}><strong>{q}</strong></li>)}</ul>}
                       {goal.plan.steps.length > 0 && <ol className="plan-list">{goal.plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+                      {goal.plan.criteria && goal.plan.criteria.length > 0 && (
+                        <>
+                          <span><strong>Done when</strong></span>
+                          <ul className="plan-list">{goal.plan.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                        </>
+                      )}
+                      {goal.workItemId !== undefined && <WorkItemAsk goal={goal} info={info} now={now} onChanged={onChanged} />}
                     </div>
                   )}
                 </div>
@@ -192,7 +190,7 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
       {reviews.length > 0 && (
         <>
           <h3>Pull requests to review <span className="count">{reviews.length}</span></h3>
-          <ul className="inbox">{reviews.map((g) => row(g, "Open the conversation"))}</ul>
+          <ul className="inbox">{reviews.map((g) => row(g, "Open the goal"))}</ul>
         </>
       )}
       {ended.length > 0 && (
@@ -206,5 +204,51 @@ export function Inbox({ goals, status, now, info, onOpen, onChanged }: { goals: 
         Accepting proposals and tasks (Phase 2) and permission requests the agent parks for you (Phase 3) will show here too.
       </p>
     </section>
+  );
+}
+
+/**
+ * The other way to answer what the readiness check left open: on the work item itself, where the next person
+ * finds it too. You send the text; nothing goes to Azure DevOps by itself. Shown when factory.yaml allows it.
+ */
+function WorkItemAsk({ goal, info, now, onChanged }: { goal: Goal; info?: FactoryInfo; now: number; onChanged?: () => void }) {
+  const [text, setText] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  if (!goal.plan) return null;
+  const run = async (what: () => Promise<unknown>) => {
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      await what();
+      setText(undefined);
+      onChanged?.();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const item = `${goal.workItemType ?? "work item"} ${goal.workItemId}`;
+  return (
+    <div className="item-ask">
+      {goal.asked && <span className="muted">You asked on {item} {age(goal.asked.at, now)} ago.</span>}
+      {text === undefined ? (
+        <span className="item-ask-actions">
+          {info?.tickets.ask && goal.plan.state === "unclear" && <button disabled={busy} onClick={() => setText(questionDraft(goal.plan!))}>{goal.asked ? "Ask again" : `Ask on ${item}`}</button>}
+          <button disabled={busy} onClick={() => void run(() => rereadWorkItem(goal.id))} title="After the item was changed or answered in Azure DevOps">Read {item} again</button>
+        </span>
+      ) : (
+        <>
+          <label htmlFor={`ask-${goal.id}`}>This goes on {item} as a comment, as you leave it here:</label>
+          <textarea id={`ask-${goal.id}`} rows={6} maxLength={QUESTION_LIMIT} value={text} onChange={(event) => setText(event.target.value)} />
+          <span className="item-ask-actions">
+            <button className="primary" disabled={busy || text.trim().length < 2} onClick={() => void run(() => askOnWorkItem(goal.id, text))}>Send to {item}</button>
+            <button disabled={busy} onClick={() => setText(undefined)}>Cancel</button>
+          </span>
+        </>
+      )}
+      {problem && <span className="bad-text" role="alert">{problem}</span>}
+    </div>
   );
 }

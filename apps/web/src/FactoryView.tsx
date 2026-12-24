@@ -1,7 +1,6 @@
 import { BranchNames } from "./BranchNames.tsx";
 import { useCallback, useEffect, useState } from "react";
 import type { FactoryStatus, SavedInstruction, TicketList } from "@cf/shared/types";
-import { Learning } from "./Learning.tsx";
 import { deleteInstruction, getInstructions, pauseFactory, resumeFactory, type FactoryInfo } from "./api.ts";
 import { age } from "./format.ts";
 import { McpSection, SkillsSection } from "./Catalog.tsx";
@@ -24,8 +23,8 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
   }, [load]);
 
   return (
-    <section className="page" aria-label="Factory">
-      <h2>Factory</h2>
+    <section className="page" aria-label="Settings">
+      <h2>Settings</h2>
 
       <div className="tiles">
         <div className="tile">
@@ -121,8 +120,6 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
 
       <SkillsSection repos={info.repos} />
       <McpSection repos={info.repos} />
-
-      <Learning onSaved={load} />
 
       <h3>Instructions saved from replies</h3>
       <p className="muted hint">

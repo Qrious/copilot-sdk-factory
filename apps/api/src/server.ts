@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, TIERS, openspecFor, planOn, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -117,6 +117,17 @@ export function publicServer(options: PublicServerOptions): Server {
     if (path === "/api/drafts" && req.method === "POST") return sendJson(res, 201, { goal: await factory.createDraft(await readJson(req)) });
     const draftMatch = /^\/api\/goals\/([a-z0-9]+)\/draft\/approve$/.exec(path);
     if (draftMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.approveDraft(draftMatch[1]!, await readJson(req)) });
+    // The goal's work item: a person asks on it, or has it read again after somebody answered there.
+    const itemMatch = /^\/api\/goals\/([a-z0-9]+)\/work-item\/(ask|reread)$/.exec(path);
+    if (itemMatch && req.method === "POST") {
+      if (itemMatch[2] === "ask") return sendJson(res, 200, { goal: await factory.askOnWorkItem(itemMatch[1]!, await readJson(req)) });
+      const goal = await store.getGoal(itemMatch[1]!);
+      if (!goal) throw new HttpError(404, "No such goal");
+      if (goal.workItemId === undefined) throw new HttpError(409, "This goal did not start from a work item");
+      const ticket = await tickets.detail(goal.workItemId);
+      const parent = ticket.parentId !== undefined ? await tickets.detail(ticket.parentId).catch(() => undefined) : undefined;
+      return sendJson(res, 200, { goal: await factory.rereadWorkItem(goal.id, ticket, parent) });
+    }
     const planMatch = /^\/api\/goals\/([a-z0-9]+)\/plan\/accept$/.exec(path);
     if (planMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.acceptPlan(planMatch[1]!) });
     const feedbackMatch = /^\/api\/goals\/([a-z0-9]+)\/feedback$/.exec(path);
@@ -151,12 +162,15 @@ export function publicServer(options: PublicServerOptions): Server {
         repos: config.azureDevOps.repos.map((repo) => ({
           id: repo.id, project: repo.project, repository: repo.repository, defaultTier: repo.tier.default,
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}), review: reviewOn(config, repo),
+          // What a task in it starts with, so the board can say so before it is started.
+          plan: planOn(config, repo), openspec: TIERS.filter((tier) => openspecFor(config, repo, tier)),
         })),
+        plan: { workItems: config.plan.workItems },
         review: { maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, ...(config.review.model ? { model: config.review.model } : {}), comment: config.review.comment, publish: config.review.publish },
         feeds: config.azureDevOps.feeds,
         models: { default: config.sessions.model, offered: offeredModels(config) },
         branchName: { ...(await factory.branchPattern()), placeholders: BRANCH_PLACEHOLDERS },
-        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes, ...(config.azureDevOps.tickets.create ? { create: { project: config.azureDevOps.tickets.create.project, type: config.azureDevOps.tickets.create.type } } : {}) },
+        tickets: { query: config.azureDevOps.tickets.query, timeZone: config.azureDevOps.tickets.timeZone, startTasks: config.azureDevOps.tickets.startTasks, taskTypes: config.azureDevOps.tickets.taskTypes, ...(config.azureDevOps.tickets.create ? { create: { project: config.azureDevOps.tickets.create.project, type: config.azureDevOps.tickets.create.type } } : {}), ask: config.azureDevOps.tickets.writeBack?.questions === true },
         status: await factory.status(),
       });
     }

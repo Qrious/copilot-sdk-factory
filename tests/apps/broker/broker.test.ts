@@ -218,6 +218,28 @@ test("a branch that changes what only a person changes gets no pull request", as
   assert.match(JSON.stringify(events.slice(noted)), /factory.unchecked.*could not look at the pushed branch itself: git fetch failed/);
 });
 
+test("write-back: a person's question goes on the work item between the factory's own lines, for the API alone and only when factory.yaml allows it", async () => {
+  const written: Array<{ id: number; comment?: string; state?: string }> = [];
+  const on = brokerServer({
+    config: parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  tickets: { project: Tickets, writeBack: { comment: false, questions: true } }\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n"),
+    signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token", apiUrl: "http://127.0.0.1:9",
+    workItem: async (_org, _pat, id, change) => { written.push({ id, ...change }); },
+  });
+  await new Promise<void>((resolve) => on.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = `http://127.0.0.1:${(on.address() as AddressInfo).port}/internal/work-items/104`;
+    const send = (key: string, body: unknown) => fetch(url, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await send(auth().authorization.slice(7), { question: "Which time zone?" })).status, 401, "a session's token is not the internal key");
+    assert.equal((await send("internal", { question: "Which time zone?", comment: "something else" })).status, 200);
+    assert.equal(written.length, 1);
+    assert.equal(written[0]!.id, 104);
+    assert.match(written[0]!.comment!, /^The factory checked this item before building it\. This is still open:\n\nWhich time zone\?\n\nAnswer in a comment here/);
+    assert.doesNotMatch(written[0]!.comment!, /something else/);
+  } finally {
+    on.close();
+  }
+});
+
 test("write-back: only the API writes on a work item, and only when factory.yaml asks for it", async () => {
   const url = `${base}/internal/work-items/104`;
   const send = (target: string, key: string, body: unknown) => fetch(target, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -242,6 +264,11 @@ test("write-back: only the API writes on a work item, and only when factory.yaml
     assert.equal((await send(onUrl, "internal", { state: "Done", comment: "Merged.", other: "ignored" })).status, 200);
     assert.deepEqual(written, [["https://dev.azure.com/contoso", 104, { state: "Done", comment: "Merged." }]]);
     assert.equal((await fetch(onUrl, { headers: { authorization: "Bearer internal" } })).status, 405);
+    // A person's question from the board is a setting of its own, and off unless it is asked for.
+    const refused = await send(onUrl, "internal", { question: "Which time zone?" });
+    assert.equal(refused.status, 403);
+    assert.match(((await refused.json()) as { error: string }).error, /writeBack\.questions/);
+    assert.equal(written.length, 1);
     fail = true;
     const failed = await send(onUrl, "internal", { state: "Nope" });
     assert.equal(failed.status, 502);

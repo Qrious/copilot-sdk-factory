@@ -3,6 +3,7 @@ import { parseAnswers, requireEnv, type Assignment, type PlanReport, type Review
 import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
 import { chat } from "./chat.ts";
+import { takeover } from "./retro.ts";
 import { fixPrompt, validateChange, writeChange } from "./openspec.ts";
 import { runDotnetFormat, shareEditorconfig } from "./format.ts";
 import type { NextTurn } from "./session.ts";
@@ -19,6 +20,8 @@ const brokerUrl = requireEnv("BROKER_URL").replace(/\/+$/, "");
 const sessionToken = requireEnv("SESSION_TOKEN");
 const broker = new Broker(brokerUrl, sessionToken);
 const workRoot = process.env.WORK_DIR ?? "/work";
+/** What a session does after its work is delivered and before it reports: saying what a conversation tells the factory. */
+let afterwards: (() => Promise<void>) | undefined;
 
 /** Ends the session before anything runs in it when the node guard is not in place (fence.ts). */
 async function requireNodeGuard(): Promise<void> {
@@ -201,10 +204,18 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   // A session a person is in waits for their next message after each turn. Only when they are done does it
   // go on to what every session ends with (the checks, the move onto the default branch, the delivery).
   const talk = assignment.rebase?.only ? undefined : chat(assignment, broker);
+  // What was said and changed in the conversation, for the factory to learn from (retro.ts).
+  const taken = talk ? takeover(assignment) : undefined;
   const afterTurn = async (said: string): Promise<NextTurn | undefined> => {
     if (talk && !talk.over && !moving) {
+      taken?.agent(said);
       const message = await talk.next();
-      if (message) return message;
+      if (message) {
+        taken?.person(message.text);
+        return message;
+      }
+      // The conversation is over: what it changed is read now, before anything is moved or formatted.
+      await taken?.close(workspace, prepared.startHead);
     }
     const answered = moving ? undefined : await question(said);
     if (answered) return answered;
@@ -251,6 +262,25 @@ async function run(assignment: Assignment): Promise<SessionResult> {
     : await (await import("./session.ts")).runCopilot(assignment, workspace, await broker.copilotToken(), broker, afterTurn, undefined, talk ? { stopped: () => talk.stopped(), open: () => !talk.over } : undefined);
   if (outcome.timedOut) broker.event("runner.timeout", `Stopped after ${assignment.timeoutMinutes} minutes`);
   if (assignment.run) await stopApp();
+  if (taken && process.env.FACTORY_AGENT !== "scripted") {
+    if (!moving) await taken.close(workspace, prepared.startHead);
+    // A fresh session that only reads, on the model set for it: it knows nothing of the conversation but what it is shown.
+    afterwards = async () => {
+      mkdirSync(`${workRoot}/retro`, { recursive: true });
+      const { runCopilot } = await import("./session.ts");
+      const copilotToken = await broker.copilotToken();
+      const reader: Assignment = { ...assignment, model: assignment.retro?.model ?? assignment.model, instructions: undefined, catalog: undefined };
+      // What it reads and says is not the conversation's: only what it used goes to the board, and its answer as one event.
+      const quiet = { event: (type: string, text: string, data?: Record<string, unknown>) => { if (type === "assistant.usage" || type === "session.quota") broker.event(type, text, data); } } as unknown as Broker;
+      broker.event("runner.chat", "Reading this conversation for what the factory was missing, before the result is reported");
+      await taken.report(broker, async (prompt, minutes) => {
+        const answered = await runCopilot(reader, workspace, copilotToken, quiet, undefined, { prompt, packet: `${workRoot}/retro`, minutes, role: "a session that only reads the conversation" });
+        if (answered.timedOut) throw new Error(`no answer in ${minutes} minutes`);
+        if (!answered.summary) throw new Error(answered.error ?? "no answer");
+        return answered.summary;
+      });
+    };
+  }
 
   // Not in the middle of a move: what lies uncommitted then is a half-resolved conflict, and deliver() puts it aside.
   if (!moving && (await commitLeftovers(workspace, assignment.title))) broker.event("runner.commit", "Committed changes the session left uncommitted");
@@ -320,6 +350,12 @@ try {
 } catch (error) {
   result = { outcome: "failed", summary: scrub(error) };
   broker.event("runner.error", result.summary);
+}
+try {
+  await afterwards?.();
+} catch (error) {
+  // Learning from a conversation never changes what the session delivered.
+  broker.event("runner.retro", `Not classified: ${scrub(error).slice(0, 300)}`);
 }
 await broker.flush();
 try {

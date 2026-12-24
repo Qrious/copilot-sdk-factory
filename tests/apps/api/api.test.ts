@@ -364,6 +364,36 @@ const detail = (id: number, type: string, extra: Partial<TicketDetail> = {}): Ti
   url: `https://dev.azure.com/contoso/Orders/_workitems/edit/${id}`, matched: true, done: false, comments: [], ...extra,
 });
 
+test("ticket goals: what the work item's own fields say is kept with the goal, and an item that does not say what done is can be checked first", async () => {
+  const yaml = (plan: string) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { startTasks: true }
+  repos: [{ id: orders-api, project: Orders, repository: orders-api, tier: { default: routine } }]
+sessions: { maxConcurrent: 5 }
+${plan}`);
+  const ready = detail(20, "Product Backlog Item", { descriptionHtml: "<p>Export</p>", acceptanceCriteriaHtml: "<ol><li>One row per order</li></ol>" });
+  const thin = detail(21, "Product Backlog Item", { descriptionHtml: "<p>Make the export better</p>" });
+  const task = detail(22, "Task", { parentId: 20 });
+
+  const off = new Factory(yaml(""), new MemoryStore(), new FakeLauncher(), "key");
+  const built = await off.createTicketGoal(thin, undefined, { repoId: "orders-api" });
+  assert.deepEqual([built.stage, built.plan, built.readiness], ["build", undefined, { level: "vague", notes: ["a short description", "no acceptance criteria"] }]);
+
+  const store = new MemoryStore();
+  const unready = new Factory(yaml("plan: { workItems: unready }"), store, new FakeLauncher(), "key");
+  const direct = await unready.createTicketGoal(ready, undefined, { repoId: "orders-api" });
+  assert.deepEqual([direct.stage, direct.readiness?.level], ["build", "ready"]);
+  const checked = await unready.createTicketGoal(thin, undefined, { repoId: "orders-api" });
+  assert.deepEqual([checked.stage, checked.plan?.state], ["design", "queued"]);
+  assert.match((await store.listEvents(checked.id))[0]!.text, /Vague: a short description, no acceptance criteria, so it is checked before it is built/);
+  const under = await unready.createTicketGoal(task, ready, { repoId: "orders-api" });
+  assert.deepEqual([under.stage, under.readiness?.notes], ["build", ["1 acceptance criterion on its Product Backlog Item"]], "a bare task counts by the item it belongs to");
+
+  const always = new Factory(yaml("plan: { workItems: always }"), new MemoryStore(), new FakeLauncher(), "key");
+  assert.equal((await always.createTicketGoal(ready, undefined, { repoId: "orders-api" })).stage, "design");
+});
+
 test("ticket goals: a backlog item, a task only when allowed, with its parent as context, once at a time", async () => {
   const pbi = detail(10, "Product Backlog Item", { descriptionHtml: "<p>As a user</p>", acceptanceCriteriaHtml: "<ol><li>A button</li></ol>" });
   const task = detail(11, "Task", { parentId: 10, descriptionHtml: "<div>Write the <b>CSV</b> writer</div>" });
@@ -903,6 +933,64 @@ test("plan gate: a task that is not clear waits with its questions; the answer h
   const forAuthor = await factory.goalForSession(goal.id);
   assert.deepEqual(forAuthor.planned?.history.map((t) => t.text.slice(0, 3)), ["Not", "CSV"]);
   assert.equal(forAuthor.followUp, undefined);
+});
+
+test("plan gate: what a check left open can be asked on the work item by a person, and the item is read again once it is answered there", async () => {
+  const yaml = (writeBack: string) => parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets${writeBack} }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5, maxFollowUps: 0 }
+plan: { workItems: unready }
+`);
+  const item = (extra: Partial<TicketDetail> = {}) => detail(30, "Product Backlog Item", { descriptionHtml: "<p>Show delivery windows</p>", ...extra });
+  const written: Array<[number, Record<string, unknown>]> = [];
+  let fail = false;
+  const workItems = { update: async (id: number, change: Record<string, unknown>) => { if (fail) throw new Error("TF401019: no permission"); written.push([id, change]); }, create: async () => ({ id: 1, url: "", assigned: true }) };
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(yaml(", writeBack: { comment: false, questions: true }"), store, launcher, "key", { workItems });
+  const goal = await factory.createTicketGoal(item(), undefined, { repoId: "orders-api", note: "Portal only" });
+  await assert.rejects(factory.askOnWorkItem(goal.id, { text: "Which time zone?" }), /not waiting on its readiness check/);
+  await factory.tick();
+  await factory.finishPlan(goal.id, planAnswer({ ...unclear, questions: ["Which time zone?"], criteria: ["The window shows in the customer's time zone"] }), 1);
+
+  await assert.rejects(factory.askOnWorkItem(goal.id, { text: "" }), /2 to 1,500 characters/);
+  fail = true;
+  await assert.rejects(factory.askOnWorkItem(goal.id, { text: "Which time zone?" }), /Work item 30 was not written: TF401019/);
+  assert.equal((await store.getGoal(goal.id))?.asked, undefined, "a failed write is not recorded as asked");
+  fail = false;
+  const asked = await factory.askOnWorkItem(goal.id, { text: "Which time zone do the windows show in?" });
+  assert.deepEqual(written, [[30, { question: "Which time zone do the windows show in?" }]], "the person's text, and nothing of the planner's that they did not send");
+  assert.equal(asked.asked?.text, "Which time zone do the windows show in?");
+  assert.equal(asked.status, "waiting", "nothing follows by itself");
+  assert.ok((await store.listEvents(goal.id)).some((e) => e.type === "workitem.asked"));
+
+  // Read again with nothing new: only the factory's own comment is there, and that is not an answer.
+  const own = { author: "x", at: "2999-01-01T00:00:00Z", html: "<div>The factory checked this item before building it. This is still open:<br><br>Which time zone?</div>" };
+  await assert.rejects(factory.rereadWorkItem(goal.id, item({ comments: [own] })), /Nothing changed on work item 30/);
+  await assert.rejects(factory.rereadWorkItem(goal.id, detail(31, "Bug")), /did not start from that work item/);
+
+  const answer = { author: "x", at: "2999-01-02T00:00:00Z", html: "<div>The customer's <b>own</b> time zone.</div>" };
+  const before = { author: "x", at: "2000-01-01T00:00:00Z", html: "<div>An old remark</div>" };
+  const reread = await factory.rereadWorkItem(goal.id, item({ acceptanceCriteriaHtml: "<ul><li>The window shows in the customer's time zone</li></ul>", comments: [before, own, answer] }));
+  assert.deepEqual([reread.status, reread.stage, reread.plan?.state, reread.readiness?.level], ["queued", "design", "queued", "ready"]);
+  assert.match(reread.description, /## Acceptance criteria\n\n- The window shows in the customer's time zone/);
+  assert.match(reread.description, /## Comments on the work item since this task started\n\n> The customer's own time zone\./);
+  assert.doesNotMatch(reread.description, /An old remark|This is still open/);
+  assert.match(reread.description, /## Note from the person who started this\n\nPortal only/, "what the person wrote at the start stays");
+  assert.match((await store.listEvents(goal.id)).at(-1)!.text, /Read Product Backlog Item 30 again, with 1 comment on it\. Ready: 1 acceptance criterion\. It is checked again/);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(goal.id)).plan?.round, 2);
+
+  const off = new Factory(yaml(", writeBack: { merged: Done }"), new MemoryStore(), new FakeLauncher(), "key", { workItems });
+  const other = await off.createTicketGoal(item(), undefined, { repoId: "orders-api" });
+  await off.tick();
+  await off.finishPlan(other.id, planAnswer(unclear), 1);
+  await assert.rejects(off.askOnWorkItem(other.id, { text: "Which time zone?" }), /writeBack\.questions in factory\.yaml/);
+  const adhoc = await off.createAdhocGoal(task);
+  await assert.rejects(off.askOnWorkItem(adhoc.id, { text: "Which time zone?" }), /did not start from a work item/);
 });
 
 test("plan gate: set to ask, a clear plan waits to be accepted; the checks are bounded; no usable plan means building as asked", async () => {

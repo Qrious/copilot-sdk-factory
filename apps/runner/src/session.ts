@@ -130,6 +130,30 @@ function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
   }
 }
 
+/**
+ * Tests first (sessions.testsFirst): the acceptance criteria become failing tests before the code changes, so
+ * that what done means is on the branch, in a commit of its own, before anything is built to it. For the session
+ * that builds the task; a session that answers a review or a person's reply works on what is there.
+ */
+export function testsFirstSection(assignment: Pick<Assignment, "testsFirst" | "planned" | "followUp" | "fix" | "interactive">): string[] {
+  if (!assignment.testsFirst || assignment.fix || assignment.interactive) return [];
+  if (assignment.followUp) return ["", "# Tests first", "", "Where the reply asks for behaviour that is not there yet, write its test first, see it fail, and then change the code. Do not weaken a test that is already on this branch to get to green."];
+  const criteria = assignment.planned?.criteria ?? [];
+  return [
+    "", "# Tests first", "",
+    "In this repository the tests are written before the change. Work in this order:", "",
+    "1. For each acceptance criterion, write a test that fails now because the behaviour is not there yet. Use the repository's own test framework, put the tests where its other tests are, and name each one after the criterion it checks.",
+    "2. Run them and see each one fail for the right reason: the missing behaviour, not a typo or a missing import. Commit them as they are, failing, in a commit of their own whose message says so.",
+    "3. Then change the code until they pass. Do not weaken, skip or delete one of these tests to get there. If a criterion turns out to be wrong or cannot be met, keep its test, and say so in your summary.",
+    "4. In your summary, list each criterion with the test that checks it.", "",
+    ...(criteria.length > 0
+      ? ["The acceptance criteria, as the plan settled them:", "", ...criteria.map((criterion, i) => `${i + 1}. ${criterion}`)]
+      : ["Take the acceptance criteria from the task above. Where it states none, write down the ones you work to, as checkable statements, before you write the first test, and give them at the top of your summary."]),
+    "",
+    "A criterion no test here can check (how something looks, a step in another system) gets no made-up test: name it in your summary as not covered, and say why.",
+  ];
+}
+
 export function prompt(assignment: Assignment): string {
   const commands = Object.entries(assignment.commands).filter(([, command]) => command);
   const base = assignment.baseBranch;
@@ -156,6 +180,7 @@ export function prompt(assignment: Assignment): string {
     }
   }
   if (assignment.openspec) lines.push(...openspecSection(assignment));
+  lines.push(...testsFirstSection(assignment));
   lines.push(...editorconfigSection(assignment.dotnetFormat));
   if (assignment.followUp) {
     lines.push("", "# Earlier on this task", "");

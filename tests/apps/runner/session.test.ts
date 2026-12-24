@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Assignment } from "@cf/shared";
-import { prompt } from "../../../apps/runner/src/session.ts";
+import { prompt, testsFirstSection } from "../../../apps/runner/src/session.ts";
 
 const base: Assignment = {
   goalId: "g", title: "Add export", description: "Add a CSV export.", tier: "routine", repoId: "orders-api", defaultBranch: "main",
@@ -23,6 +23,22 @@ test("prompt: plain, with a base branch, and for a follow-up", () => {
   assert.match(follow, /# Earlier on this task/);
   assert.match(follow, /A session ended with:\n\n> Added it\.\n> Question\?/);
   assert.match(follow, /# The person's reply, which this session answers\n\n> Include archived orders/);
+});
+
+test("prompt: with tests first, the session that builds writes a failing test per acceptance criterion and commits it before the change", () => {
+  assert.doesNotMatch(prompt(base), /# Tests first/);
+  const own = prompt({ ...base, testsFirst: true });
+  assert.match(own, /# Tests first/);
+  assert.match(own, /Commit them as they are, failing, in a commit of their own/);
+  assert.match(own, /Take the acceptance criteria from the task above/);
+  const planned = prompt({ ...base, testsFirst: true, planned: { text: "1. One", history: [], criteria: ["One row per order", "An empty list gives only the header"] } });
+  assert.match(planned, /as the plan settled them:\n\n1\. One row per order\n2\. An empty list gives only the header/);
+  assert.doesNotMatch(planned, /Take the acceptance criteria from the task above/);
+  const follow = testsFirstSection({ testsFirst: true, followUp: { message: "Also archived orders", history: [], branchExists: true } }).join("\n");
+  assert.match(follow, /Where the reply asks for behaviour that is not there yet, write its test first/);
+  assert.doesNotMatch(follow, /In this repository the tests are written before the change/);
+  assert.deepEqual(testsFirstSection({ testsFirst: true, interactive: { idleMinutes: 20, maxMinutes: 240 } }), [], "a conversation is led by the person");
+  assert.deepEqual(testsFirstSection({ testsFirst: true, fix: { round: 1, findings: [] } as never }), [], "a session that answers a review works on what is there");
 });
 
 test("prompt: the repositories alongside and how to run the product", () => {

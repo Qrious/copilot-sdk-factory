@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeMetrics, failureCause, median, weekOf } from "../../../packages/shared/src/metrics.ts";
+import { autonomyLevel, computeMetrics, failureCause, median, weekOf } from "../../../packages/shared/src/metrics.ts";
 import type { Goal, SessionEvent } from "../../../packages/shared/src/types.ts";
 
 const goal = (id: string, status: Goal["status"], createdAt: string, extra: Partial<Goal> = {}): Goal => ({
@@ -66,9 +66,10 @@ test("metrics: speed, where the time went, autonomy, failures and cost", () => {
   assert.equal(m.kpis.tokensPerGoal, 300, "1200 tokens over 4 goals with sessions");
   assert.deepEqual(m.time, { queuedHours: 1 + 0 + 0 + 0 + 1, agentHours: 1 + 2 + 1 + 0.5 + 1, reviewHours: 10 + 4 + 2 + 4 });
   assert.deepEqual(m.weekly, [
-    { week: "2026-12-14", merged: 2, opened: 2, medianToPrHours: 2, medianReviewHours: 6 },
-    { week: "2026-12-21", merged: 0, opened: 1, medianToPrHours: 2 },
+    { week: "2026-12-14", merged: 2, opened: 2, alone: 1, assisted: 0, steppedIn: 1, medianToPrHours: 2, medianReviewHours: 6 },
+    { week: "2026-12-21", merged: 0, opened: 1, alone: 0, assisted: 0, steppedIn: 0, medianToPrHours: 2 },
   ]);
+  assert.deepEqual(m.autonomy, { alone: 1, assisted: 0, steppedIn: 1, share: 0.5 }, "a merged alone, b after a reply");
   assert.deepEqual(m.repos.map((r) => [r.repoId, r.goals, r.merged, r.failed, r.followUps, r.medianLeadHours ?? null]), [
     ["orders-api", 3, 1, 1, 0, 12],
     ["portal-web", 1, 1, 0, 1, 9],
@@ -121,4 +122,31 @@ test("metrics: a conversation's messages are turns, not follow-ups; opening one 
   assert.equal(m.followUps, 1);
   assert.equal(m.sessions, 3);
   assert.equal(m.time.agentHours, 3, "a message in an open session does not cut its time short");
+});
+
+test("metrics: a goal ran alone unless a person wrote to a session; answering what the factory asked is help, anything else is stepping in", () => {
+  const e = (type: string, data?: Record<string, unknown>) => ({ type, ...(data ? { data } : {}) });
+  assert.equal(autonomyLevel({}, [e("factory.started"), e("review.passed"), e("factory.pr_open")]), "alone");
+  assert.equal(autonomyLevel({}, [e("person.message", { answer: true })]), "assisted");
+  assert.equal(autonomyLevel({}, [e("workitem.asked"), e("workitem.reread")]), "assisted", "asking on the work item is an answer the factory asked for, not stepping in");
+  assert.equal(autonomyLevel({}, [e("person.message", { answer: true }), e("person.message")]), "steppedIn", "a reply");
+  assert.equal(autonomyLevel({}, [e("chat.opened", { reason: "exploring" })]), "steppedIn", "a conversation, whatever the reason");
+  assert.equal(autonomyLevel({}, [e("feedback.sent")]), "steppedIn", "a pull request comment sent on to a session");
+  assert.equal(autonomyLevel({ interactive: true }, [e("factory.started")]), "steppedIn", "a conversation from the start");
+});
+
+test("metrics: the autonomy rate is the share of merged goals nobody wrote to, and what happens after the merge does not count", () => {
+  const now = new Date("2026-12-21T12:00:00Z");
+  const goals = [goal("a", "merged", "2026-12-14T08:00:00Z"), goal("b", "merged", "2026-12-14T08:00:00Z"), goal("c", "merged", "2026-12-14T08:00:00Z"), goal("d", "failed", "2026-12-14T08:00:00Z")];
+  const events = [
+    ev("a", "2026-12-14T09:00:00Z", "factory.started"), ev("a", "2026-12-14T10:00:00Z", "factory.pr_open"), ev("a", "2026-12-15T10:00:00Z", "factory.merged"),
+    ev("a", "2026-12-16T10:00:00Z", "person.message", "One more thing"),
+    ev("b", "2026-12-14T09:00:00Z", "factory.started"), ev("b", "2026-12-14T09:10:00Z", "person.message", "UTC", { answer: true }), ev("b", "2026-12-14T10:00:00Z", "factory.pr_open"), ev("b", "2026-12-21T10:00:00Z", "factory.merged"),
+    ev("c", "2026-12-14T09:00:00Z", "factory.started"), ev("c", "2026-12-14T10:00:00Z", "factory.pr_open"), ev("c", "2026-12-14T11:00:00Z", "chat.opened", "", { reason: "build_failed" }), ev("c", "2026-12-21T10:00:00Z", "factory.merged"),
+    ev("d", "2026-12-14T09:00:00Z", "factory.started"), ev("d", "2026-12-14T10:00:00Z", "factory.failed", "x"),
+  ];
+  const m = computeMetrics(goals, events, now, 2);
+  assert.deepEqual(m.autonomy, { alone: 1, assisted: 1, steppedIn: 1, share: 0.333 });
+  assert.deepEqual(m.weekly.map((w) => [w.alone, w.assisted, w.steppedIn]), [[1, 0, 0], [0, 1, 1]]);
+  assert.equal(computeMetrics([], [], now, 2).autonomy.share, undefined, "no merges, no rate");
 });

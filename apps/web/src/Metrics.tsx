@@ -69,7 +69,14 @@ const PAD = { top: 12, right: 16, bottom: 26, left: 40 };
 const HEIGHT = 200;
 
 /** Merged pull requests per week: one series, so no legend; the title names it. */
-function ColumnChart({ weeks }: { weeks: MetricsData["weekly"] }) {
+/** How much of a person a merged goal took, in the order the bars are stacked. */
+const LEVELS = [
+  { key: "alone", name: "Ran alone", cls: "s1" },
+  { key: "assisted", name: "You answered a question", cls: "s2" },
+  { key: "steppedIn", name: "You stepped in", cls: "s3" },
+] as const;
+
+export function ColumnChart({ weeks }: { weeks: MetricsData["weekly"] }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number>();
   const ticks = niceTicks(Math.max(1, ...weeks.map((w) => w.merged)));
@@ -82,7 +89,7 @@ function ColumnChart({ weeks }: { weeks: MetricsData["weekly"] }) {
   return (
     <div className="viz" ref={ref} onMouseLeave={() => setHover(undefined)}>
       {width > 0 && (
-        <svg width={width} height={HEIGHT} role="img" aria-label="Merged pull requests per week">
+        <svg width={width} height={HEIGHT} role="img" aria-label="Merged pull requests per week, by how much of a person they took">
           {ticks.map((t) => (
             <g key={t}>
               <line className={t === 0 ? "viz-baseline" : "viz-grid"} x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} />
@@ -91,10 +98,20 @@ function ColumnChart({ weeks }: { weeks: MetricsData["weekly"] }) {
           ))}
           {weeks.map((w, i) => {
             const x = PAD.left + i * band + (band - barW) / 2;
-            const h = (w.merged / max) * plotH;
+            const dim = hover === undefined || hover === i ? "" : " dim";
+            // One bar per week, stacked by how much of a person the merges took; only the top part is rounded.
+            const parts = LEVELS.map((level) => ({ ...level, value: w[level.key] })).filter((part) => part.value > 0);
+            let below = 0;
             return (
               <g key={w.week}>
-                {h > 0 && <path className={hover === undefined || hover === i ? "viz-bar s1" : "viz-bar s1 dim"} d={barPath(x, y(w.merged), barW, h)} />}
+                {parts.map((part, n) => {
+                  const top = y(below + part.value);
+                  const h = Math.max(0, (part.value / max) * plotH - (n < parts.length - 1 ? 1 : 0));
+                  below += part.value;
+                  return n === parts.length - 1
+                    ? <path key={part.key} className={`viz-bar ${part.cls}${dim}`} d={barPath(x, top, barW, h)} />
+                    : <rect key={part.key} className={`viz-bar ${part.cls}${dim}`} x={x} y={top + 1} width={barW} height={h} />;
+                })}
                 <text className="viz-tick" x={PAD.left + i * band + band / 2} y={HEIGHT - 8} textAnchor="middle">
                   {(weeks.length - 1 - i) % labelStep(band) ? "" : weekLabel(w.week)}
                 </text>
@@ -109,8 +126,18 @@ function ColumnChart({ weeks }: { weeks: MetricsData["weekly"] }) {
         <Tooltip x={PAD.left + hover * band + band / 2} y={Math.max(PAD.top + 52, y(weeks[hover]!.merged) - 8)}>
           <strong>Week of {weekLabel(weeks[hover]!.week)}</strong>
           <span>{weeks[hover]!.merged} merged · {weeks[hover]!.opened} opened</span>
+          {weeks[hover]!.merged > 0 && LEVELS.map((level) => (
+            <span key={level.key}>
+              <span className={`swatch ${level.cls}`} /> {level.name}: {weeks[hover]![level.key]}
+            </span>
+          ))}
         </Tooltip>
       )}
+      <ul className="viz-legend">
+        {LEVELS.map((level) => (
+          <li key={level.key}><span className={`swatch ${level.cls}`} /> {level.name}</li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -262,9 +289,9 @@ function OutcomeBars({ rows }: { rows: Array<{ name: string; value: number }> })
   );
 }
 
-function Tile({ label, value, sub, title }: { label: string; value: string; sub?: string; title?: string }) {
+function Tile({ label, value, sub, title, wide }: { label: string; value: string; sub?: string; title?: string; wide?: boolean }) {
   return (
-    <div className="tile" title={title}>
+    <div className={wide ? "tile wide" : "tile"} title={title}>
       <span className="tile-label">{label}</span>
       <span className="tile-value">{value}</span>
       {sub && <span className="tile-sub">{sub}</span>}
@@ -328,6 +355,13 @@ export function Metrics() {
       {data && k && (
         <>
           <div className="tiles">
+            <Tile
+              wide
+              label="Autonomy"
+              value={pct(data.autonomy.share)}
+              sub={data.autonomy.share === undefined ? "no merges yet" : `${data.autonomy.alone} of ${k.merged} merged without you`}
+              title="The share of merged goals that went from start to merged pull request without anyone writing to a session. Answering a question the factory asked counts as help; a reply, a pull request comment sent on, or a conversation counts as stepping in."
+            />
             <Tile label="Merged pull requests" value={num(k.merged)} sub={`${data.outcomes.inReview} in review now`} />
             <Tile label="Goal to merged" value={hours(k.medianLeadHours)} sub="median" title="From creating the goal to its pull request being merged" />
             <Tile label="Waiting on review" value={hours(k.medianReviewHours)} sub="median, per merged pull request" />
@@ -347,7 +381,7 @@ export function Metrics() {
 
           <div className="charts">
             <figure className="chart">
-              <figcaption>Merged pull requests per week</figcaption>
+              <figcaption>Merged pull requests per week, and how much of you they took</figcaption>
               <ColumnChart weeks={data.weekly} />
             </figure>
             <figure className="chart">
@@ -424,12 +458,12 @@ export function Metrics() {
             <summary>The weekly numbers as a table</summary>
             <table className="viz-table">
               <thead>
-                <tr><th>Week of</th><th>Merged</th><th>Opened</th><th>To pull request (median)</th><th>In review (median)</th></tr>
+                <tr><th>Week of</th><th>Merged</th><th>Ran alone</th><th>You answered</th><th>You stepped in</th><th>Opened</th><th>To pull request (median)</th><th>In review (median)</th></tr>
               </thead>
               <tbody>
                 {data.weekly.map((w) => (
                   <tr key={w.week}>
-                    <td>{weekLabel(w.week)}</td><td>{w.merged}</td><td>{w.opened}</td><td>{hours(w.medianToPrHours)}</td><td>{hours(w.medianReviewHours)}</td>
+                    <td>{weekLabel(w.week)}</td><td>{w.merged}</td><td>{w.alone}</td><td>{w.assisted}</td><td>{w.steppedIn}</td><td>{w.opened}</td><td>{hours(w.medianToPrHours)}</td><td>{hours(w.medianReviewHours)}</td>
                   </tr>
                 ))}
               </tbody>

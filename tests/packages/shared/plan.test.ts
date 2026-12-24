@@ -6,7 +6,7 @@ const block = (value: unknown) => `Some words first.\n\n\`\`\`json\n${JSON.strin
 
 test("plan: the answer is the last JSON block; ready needs steps and unclear needs a question", () => {
   const ready = readPlan(`${block({ ready: false, questions: ["quoted from the task"] })}\n\n${block({ ready: true, summary: " Small. ", steps: ["One", " ", "Two"], files: ["a.ts"] })}`);
-  assert.deepEqual(ready.plan, { ready: true, summary: "Small.", steps: ["One", "Two"], files: ["a.ts"], questions: [] });
+  assert.deepEqual(ready.plan, { ready: true, summary: "Small.", steps: ["One", "Two"], files: ["a.ts"], questions: [], criteria: [] });
   assert.deepEqual(readPlan(block({ ready: false, questions: ["Which format?"] })).plan?.questions, ["Which format?"]);
   assert.match(readPlan(block({ ready: true, steps: [] })).problem!, /ready but gave no steps/);
   assert.match(readPlan(block({ ready: false, steps: ["One"] })).problem!, /unclear but asked nothing/);
@@ -15,6 +15,14 @@ test("plan: the answer is the last JSON block; ready needs steps and unclear nee
   assert.match(readPlan("It looks fine to me.").problem!, /no JSON block/);
   assert.match(readPlan(undefined).problem!, /gave no answer/);
   assert.equal(readPlan('{"ready":true,"steps":["One"]}').plan?.steps.length, 1, "a bare JSON answer is read too");
+});
+
+test("plan: the acceptance criteria come with the plan when the planner gives them, and a plan without them is still a plan", () => {
+  const plan = readPlan(block({ ready: true, steps: ["One"], files: [], criteria: ["One row per order", " ", "An empty list gives only the header"] })).plan!;
+  assert.deepEqual(plan.criteria, ["One row per order", "An empty list gives only the header"]);
+  assert.deepEqual(readPlan(block({ ready: true, steps: ["One"], criteria: "one row per order" })).plan?.criteria, [], "criteria that are not a list are left out, and the plan stands");
+  assert.equal(readPlan(block({ ready: true, steps: ["One"], criteria: Array.from({ length: 30 }, (_, i) => `criterion ${i}`) })).plan?.criteria.length, 12);
+  assert.equal(planText({ summary: "", steps: ["One"], files: [], questions: [], criteria: ["One row per order"] }), "1. One\n\nAcceptance criteria:\n- One row per order");
 });
 
 test("plan: what a planner sends is cut to size", () => {

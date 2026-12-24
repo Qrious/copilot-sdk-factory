@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { CHAT_REASONS, type ChatReason } from "@cf/shared/chat";
 import type { Learning as LearningData } from "@cf/shared/learning";
+import type { Metrics } from "@cf/shared/metrics";
+import { ColumnChart } from "./Metrics.tsx";
+import { fixLine, retroLabel, type RetroKind } from "@cf/shared/retro";
 import { dismissSuggestion, getLearning, saveInstruction } from "./api.ts";
 
 const label = (name: string) => name.split("_").join(" ");
@@ -14,13 +17,20 @@ const TELLS: Record<ChatReason, string> = {
   exploring: "Nothing went wrong.",
 };
 
+/** Where a change that would have made a conversation unnecessary is made. */
+const WHERE: Record<RetroKind, string> = { work_item: "work item", instruction: "instruction", check: "check", settings: "settings", none: "" };
+
 /**
- * What the factory can learn from what you did after it, in the Factory view:
+ * What the factory can learn from what you did after it, as a view of its own:
  * corrections you gave more than once (to save as an instruction), what your
  * merges and replies say about the AI review, why you opened a conversation on
- * goals that ran by themselves, and the corrected goals as a file of cases.
+ * goals that ran by themselves, what each conversation was found to say the
+ * factory was missing (with the change made in it), and the corrected goals as
+ * a file of cases.
  */
-export function Learning({ onSaved }: { onSaved: () => void }) {
+export function Learning({ metrics }: { metrics?: Metrics }) {
+  // Saved instructions are listed under Settings, which reads them when it opens.
+  const onSaved = () => {};
   const [data, setData] = useState<LearningData>();
   const [problem, setProblem] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -29,13 +39,14 @@ export function Learning({ onSaved }: { onSaved: () => void }) {
   const fail = (e: Error) => setProblem(e.message);
 
   return (
-    <>
-      <h3>Learning from your corrections</h3>
-      <p className="muted hint">From the replies, merges and reviews the factory already keeps. Nothing here changes a session until you save an instruction.</p>
+    <section className="page learning" aria-label="Learning">
+      <h2>Learning</h2>
+      <p className="muted">Every time you step in says something about what the factory was missing. This page turns that into the next thing to fix. Nothing here changes a session until you save an instruction.</p>
+      {metrics && <AutonomyCard metrics={metrics} />}
       {problem && <p className="banner" role="alert">{problem}</p>}
       {data && (
         <>
-          <h4>Said more than once {data.suggestions.length > 0 && <span className="count">{data.suggestions.length}</span>}</h4>
+          <h3>Said more than once {data.suggestions.length > 0 && <span className="count">{data.suggestions.length}</span>}</h3>
           {data.suggestions.length === 0 && <p className="muted">No correction has come back in two goals of the same repository.</p>}
           <ul className="instruction-list">
             {data.suggestions.map((s) => (
@@ -53,7 +64,7 @@ export function Learning({ onSaved }: { onSaved: () => void }) {
             ))}
           </ul>
 
-          <h4>What your merges say about the AI review</h4>
+          <h3>What your merges say about the AI review</h3>
           {data.review.reviewed === 0 ? (
             <p className="muted">No reviewed change has been merged or abandoned yet.</p>
           ) : (
@@ -74,7 +85,7 @@ export function Learning({ onSaved }: { onSaved: () => void }) {
             </>
           )}
 
-          <h4>Why you stepped in</h4>
+          <h3>Why you stepped in</h3>
           {data.chat.stepIns.length === 0 ? (
             <p className="muted">You have not opened a conversation on a goal that ran by itself{data.chat.startedLive > 0 ? `; ${data.chat.startedLive} ${data.chat.startedLive === 1 ? "goal was" : "goals were"} a conversation from the start` : ""}.</p>
           ) : (
@@ -108,14 +119,98 @@ export function Learning({ onSaved }: { onSaved: () => void }) {
             </>
           )}
 
-          <h4>Cases to test a change against</h4>
+          <h3>What the factory was missing {data.takeovers.read > 0 && <span className="count">{data.takeovers.read}</span>}</h3>
+          {data.takeovers.takeovers.length === 0 ? (
+            <p className="muted">No conversation has been read yet. When one ends, a session that only reads says what would have let the task run by itself, and what you changed is kept with it (chat.retro).</p>
+          ) : (
+            <>
+              <p>
+                {data.takeovers.read} {data.takeovers.read === 1 ? "conversation was" : "conversations were"} read afterwards by a session that only reads. What it says is a reading, not a fact: it changes nothing until you act on it.
+              </p>
+              <table className="reasons">
+                <tbody>
+                  {data.takeovers.byCategory.map((c) => (
+                    <tr key={c.category} className={c.count === 0 ? "none" : ""}>
+                      <th scope="row">{c.label}</th>
+                      <td className="num">{c.count}</td>
+                      <td className="reason-bar"><i className={c.shortfall ? "short" : ""} style={{ width: `${(c.count / Math.max(1, data.takeovers.byCategory[0]!.count)) * 100}%` }} /></td>
+                      <td className="muted">{c.count > 0 ? c.hint : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {data.takeovers.improvements.length > 0 && (
+                <>
+                  <p className="muted hint">What would have made a conversation unnecessary, newest first. An instruction can be saved here, in your words; the rest is yours to do where it says.</p>
+                  <ul className="instruction-list">
+                    {data.takeovers.improvements.slice(0, 8).map((i) => (
+                      <li key={i.key} className="suggestion">
+                        <span className="tag muted">{WHERE[i.kind]}</span>
+                        <div className="suggestion-body">
+                          {i.kind === "instruction"
+                            ? <textarea rows={3} aria-label="The instruction to save" value={drafts[i.key] ?? i.text} onChange={(e) => setDrafts({ ...drafts, [i.key]: e.target.value })} />
+                            : <span className="pre">{i.text}</span>}
+                          <span className="muted">{retroLabel(i.category)}, on <a href={`#/work/${i.goalId}`}>{i.title}</a> ({i.repoId})</span>
+                        </div>
+                        <div className="suggestion-actions">
+                          {i.kind === "instruction" && <button className="small" onClick={() => saveInstruction(i.repoId, (drafts[i.key] ?? i.text).trim()).then(() => { onSaved(); return load(); }, fail)}>Save as an instruction</button>}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <h3>Takeovers, with the fix</h3>
+              <ul className="instruction-list takeovers">
+                {data.takeovers.takeovers.slice(0, 10).map((t) => (
+                  <li key={`${t.goalId}.${t.at}`}>
+                    <span className="tag muted">{t.retro ? retroLabel(t.retro.category) : "not read"}</span>
+                    <div className="suggestion-body">
+                      <span><a href={`#/work/${t.goalId}`}>{t.title}</a> <span className="muted">({t.repoId})</span></span>
+                      {t.retro && <span className="pre">{t.retro.wentWrong}</span>}
+                      {t.retro?.fix && <span className="pre muted">The fix: {t.retro.fix}</span>}
+                      {t.fix && (
+                        <details>
+                          <summary>{fixLine({ files: Array.from({ length: t.fix.fileCount }, () => ({ path: "", added: 0, removed: 0 })), added: t.fix.added, removed: t.fix.removed })}: {t.fix.files.slice(0, 4).map((f) => f.path).join(", ")}{t.fix.fileCount > 4 ? ", ..." : ""}</summary>
+                          <pre className="patch">{t.fix.patch}{t.fix.cut ? "\n(cut here)" : ""}</pre>
+                        </details>
+                      )}
+                    </div>
+                    <span className="muted">{t.at.slice(0, 10)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          <h3>Cases to test a change against</h3>
           <p>
             {data.evalCases === 0 ? "No goal has needed a correction yet." : <>{data.evalCases} {data.evalCases === 1 ? "goal" : "goals"} needed a correction, a conversation because the factory fell short, or had a finding overruled. </>}
             {data.evalCases > 0 && <a href="/api/learning/evals" download="factory-eval-cases.json">Download them as JSON</a>}
           </p>
-          <p className="muted hint">Each case is a task as the first session got it, and what you had to say afterwards. Run a changed prompt or rule on these tasks and read whether the corrections would still be needed; the factory does not replay them by itself yet.</p>
+          <p className="muted hint">Each case is a task as the first session got it, what you had to say afterwards, and for a conversation that was read, what the factory was missing and the change that was made. Run a changed prompt or rule on these tasks and read whether the corrections would still be needed; the factory does not replay them by itself yet.</p>
         </>
       )}
-    </>
+    </section>
+  );
+}
+
+/** How much of the merged work took nothing of you, and how that went week by week. */
+function AutonomyCard({ metrics }: { metrics: Metrics }) {
+  const { alone, assisted, steppedIn, share } = metrics.autonomy;
+  const merged = alone + assisted + steppedIn;
+  return (
+    <figure className="chart autonomy-card">
+      <figcaption>Autonomy rate <span className="muted">merged pull requests per week · last {metrics.weeks} weeks</span></figcaption>
+      <div className="autonomy-headline">
+        <strong>{share === undefined ? "–" : `${Math.round(share * 100)}%`}</strong>
+        <span className="muted">
+          {merged === 0
+            ? "Nothing was merged in this period yet."
+            : `${alone} of ${merged} merged pull requests went from start to merge without you. ${assisted} took an answer to a question, ${steppedIn} had you step in.`}
+        </span>
+      </div>
+      <ColumnChart weeks={metrics.weekly} />
+    </figure>
   );
 }
