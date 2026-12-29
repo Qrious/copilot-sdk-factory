@@ -77,10 +77,12 @@ kubectl apply -f deploy/namespaces.yaml >/dev/null
 kubectl create namespace cf-fake-ado >/dev/null
 random() { head -c 32 /dev/urandom | base64 | tr -d '=+/\n'; }
 pat="$(random)"
+# GitHub has a token of its own: the fake tells the two apart, and counts the PAT turning up on its GitHub side.
+github_token="$(random)"
 kubectl -n cf-control create secret generic cf-keys --from-literal=session-signing-key="$(random)" --from-literal=internal-key="$(random)" >/dev/null
 kubectl -n cf-control create secret generic cf-postgres --from-literal=password="$(random)" >/dev/null
 # The scripted agent never asks for the Copilot token; the broker still needs a value.
-kubectl -n cf-control create secret generic cf-credentials --from-literal=ado-pat="$pat" --from-literal=copilot-github-token=unused-in-e2e >/dev/null
+kubectl -n cf-control create secret generic cf-credentials --from-literal=ado-pat="$pat" --from-literal=github-token="$github_token" --from-literal=copilot-github-token=unused-in-e2e >/dev/null
 # The fake's authority goes in as an extra authority, like a company's TLS-inspecting proxy.
 kubectl -n cf-control create configmap cf-extra-ca --from-file=e2e-ca.crt="$WORK/ca.crt" >/dev/null
 kubectl -n cf-sessions create configmap cf-extra-ca --from-file=e2e-ca.crt="$WORK/ca.crt" >/dev/null
@@ -90,7 +92,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=copilot-factory e2e
   -keyout "$WORK/signing.key" -out "$WORK/signing/signing.pem" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
 bootstrap/signing-certs.sh "$WORK/signing" "$WORK/signing-ca"
 kubectl -n cf-sessions create configmap cf-nuget-signing-ca --from-file="$WORK/signing-ca" >/dev/null
-kubectl -n cf-fake-ado create secret generic fake-ado --from-literal=pat="$pat" >/dev/null
+kubectl -n cf-fake-ado create secret generic fake-ado --from-literal=pat="$pat" --from-literal=github-token="$github_token" >/dev/null
 kubectl -n cf-fake-ado create secret tls fake-ado-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
 kubectl -n cf-fake-ado create configmap fake-ado-server --from-file=server.ts=e2e/fake-ado/server.ts >/dev/null
 bootstrap/feed-proxy-cert.sh "$WORK/feed-proxy"

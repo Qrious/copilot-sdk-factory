@@ -16,7 +16,7 @@ a local web app as the place where people watch and decide.
 Goals
 
 - Work is goal-oriented: every run starts from a written, accepted proposal, not a prompt.
-- Tickets live in one Azure DevOps project, source code in four or five others. The factory treats that as normal.
+- Tickets live in one Azure DevOps project, source code in four or five others. The factory treats that as normal. A repository can also be on GitHub (section 5).
 - A wizard turns a rough idea into a PBI that is worked out well enough to analyze, and writes it to Azure DevOps.
 - Ad hoc tasks go through the same pipeline with a shorter path.
 - Sessions run in k3s inside WSL2, under Sysbox, with held network egress.
@@ -376,6 +376,21 @@ starts a session against a guessed repo.
 - Credentials: Azure DevOps is reached with a personal access token (PAT). One PAT covers the tickets project and the source projects, with scopes Work Items (read, write), Code (read, write), which also covers opening PRs and posting review threads, and Packaging (read) for restoring from Azure Artifacts feeds. It is stored as a Kubernetes Secret in `cf-control`, read only by the broker, and set once through the Settings screen or `kubectl`. It never reaches a session pod or a log.
 - Where an organization's conditional access policy refuses PATs (`VS403463`), the broker uses a Microsoft Entra ID token in its place (`azureDevOps.auth: entra`). The token comes from the owner's own `az` sign-in on the machine: a script outside the cluster asks the Azure CLI for one and writes it to a Secret the broker mounts as a file, about every hour. The broker never signs in itself and holds nothing that can renew a sign-in. A service principal would need no person's sign-in, and is the better answer where an administrator allows one.
 - A PAT is tied to you and expires. The Factory screen shows the days left, and work pauses with a clear message, not failed sessions, when the token is rejected. Everything the factory writes shows up in Azure DevOps under your name.
+
+### Repositories on GitHub
+
+Built after the rest of this chapter, for repositories that are not in Azure
+DevOps. `factory.yaml` has a `github` section beside `azureDevOps`, each with
+its own `repos`; a factory can have both, or GitHub alone (then there are no
+work items and no feeds, which stay Azure DevOps things).
+
+- **One shape for both hosts.** The broker's routes ask the repository's own host (`RepoHostApi` in `apps/broker/src/hosts.ts`): open or find a pull request, read its state, details, comments and builds, post a comment, look up or make a branch, fetch a branch for the broker's own look at a change, and where git goes. Nothing above the broker knows which host a repository is on, apart from showing it; a session does not know at all.
+- **The same fence.** Git goes through the same proxy with another upstream, so a push is read and refused by the same rule, and the repositories alongside are fetch only. The token is the broker's alone.
+- **The credential** is a fine-grained personal access token limited to the listed repositories, typed in at deploy time like the PAT. A GitHub App would need no person's token and would give the factory a name of its own on GitHub; it is the better fit once more than one person uses a factory, and is not built.
+- **Builds** are read where a repository says they run (`ci`): the jobs of GitHub Actions, pipelines in Azure DevOps that build the GitHub repository (read from Azure DevOps, in the project `pipelines` names, with the PAT), or both. The Actions API is used for the jobs, not the checks API, because it gives the failed steps and the log and because a fine-grained token is sure to reach it; what other apps reported as checks is added when the token may read checks.
+- **What GitHub does not have** is mapped to the nearest thing: a draft pull request is a draft; a review's comment is one comment in the conversation (there is no thread to close); whose turn a pull request is comes from the last review of each reviewer and from who is still asked; a conflict is GitHub's own `mergeable`; comments that were resolved, hidden or written by a bot are not passed on.
+- **Work items** are linked by text: `AB#123` in the pull request's description, which Azure Boards turns into a link when the repository is connected to it. Nothing is written to Azure DevOps for that.
+- **No redirect is followed** with the token. GitHub redirects a renamed repository; the broker refuses and says so. A job's log is the one place GitHub answers with a redirect by design, to a signed address on another host: that address is fetched without the token.
 
 ## 6. The web app
 

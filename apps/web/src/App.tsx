@@ -214,7 +214,7 @@ export function App() {
           <div className="brand">
             <Logo />
             <h1>Copilot Factory</h1>
-            <span className="org">{info ? info.organization.replace(/^https:\/\/(dev\.azure\.com\/)?/, "") : "Connecting"}</span>
+            <span className="org">{info ? (info.organization || info.github?.url || "").replace(/^https:\/\/(dev\.azure\.com\/)?/, "") : "Connecting"}</span>
           </div>
           <nav className="tabs" aria-label="Views">
             {VIEWS.map((v) => (

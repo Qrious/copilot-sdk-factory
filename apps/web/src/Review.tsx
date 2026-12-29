@@ -58,7 +58,7 @@ export function ReviewPullRequest({ info, onClose, onCreated }: { info: FactoryI
         <label>
           Pull request
           <input className="mono" value={pullRequest} onChange={(e) => setPullRequest(e.target.value)} placeholder="1234" required autoFocus />
-          <span className="field-hint">Its number, or its address ending in /pullrequest/1234. It must be open and come from a branch of this repository.</span>
+          <span className="field-hint">Its number, or its address (ending in /pullrequest/1234 in Azure DevOps, /pull/1234 on GitHub). It must be open and come from a branch of this repository.</span>
         </label>
         <label>
           Model

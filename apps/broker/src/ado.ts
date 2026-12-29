@@ -415,7 +415,7 @@ export interface BuildDetail {
 }
 
 /** What the factory brings to the author's next session by itself: enough to start on. */
-const FOR_FEEDBACK: BuildDetail = { steps: 3, logs: 1, logLines: 80, logChars: 6000 };
+export const FOR_FEEDBACK: BuildDetail = { steps: 3, logs: 1, logLines: 80, logChars: 6000 };
 /** What a session gets when it asks itself (`factory-ci`): more steps, more of each log, and what is still running. */
 export const FOR_SESSION: BuildDetail = { running: true, steps: 10, logs: 5, logLines: 300, logChars: 30_000 };
 
@@ -423,10 +423,14 @@ export const FOR_SESSION: BuildDetail = { running: true, steps: 10, logs: 5, log
  * The builds that ran on a pull request (Azure DevOps builds the pull
  * request's merge ref), newest first, one per pipeline. For a failed one, the
  * steps that failed, their errors and the end of the first one's log.
+ *
+ * `source` is for a repository on GitHub that pipelines in this project
+ * build: pull request numbers are per repository there, so the builds are
+ * asked for that repository alone.
  */
-export async function getPullRequestBuilds(organization: string, repo: RepoConfig, pat: string, id: number, detail: BuildDetail = FOR_FEEDBACK): Promise<PrBuild[]> {
+export async function getPullRequestBuilds(organization: string, repo: RepoConfig, pat: string, id: number, detail: BuildDetail = FOR_FEEDBACK, source?: { repositoryId: string; repositoryType: "GitHub" | "GitHubEnterprise" }): Promise<PrBuild[]> {
   const api = `${organization}/${encodeURIComponent(repo.project)}/_apis/build`;
-  const query = new URLSearchParams({ branchName: `refs/pull/${id}/merge`, queryOrder: "queueTimeDescending", $top: "20", "api-version": "7.1" });
+  const query = new URLSearchParams({ branchName: `refs/pull/${id}/merge`, queryOrder: "queueTimeDescending", $top: "20", "api-version": "7.1", ...(source ?? {}) });
   const body = JSON.parse(await getAdo(`${api}/builds?${query}`, pat, `the builds of pull request ${id}`)) as {
     value?: Array<{ id?: number; status?: string; result?: string; definition?: { id?: number; name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } } }>;
   };
@@ -467,8 +471,8 @@ export async function getPullRequestBuilds(organization: string, repo: RepoConfi
   return builds;
 }
 
-/** Both, each on its own: one that cannot be read does not hide the other. */
-export async function getPullRequestFeedback(organization: string, repo: RepoConfig, pat: string, id: number, want: { builds: boolean; comments: boolean }): Promise<{ feedback: PrFeedback; problems: string[] }> {
+/** A pull request's builds and comments, each read on its own: one that cannot be read does not hide the other. */
+export async function collectFeedback(want: { builds: boolean; comments: boolean }, readBuilds: () => Promise<PrBuild[]>, readComments: () => Promise<PrComment[]>): Promise<{ feedback: PrFeedback; problems: string[] }> {
   const problems: string[] = [];
   const attempt = async <T>(wanted: boolean, read: () => Promise<T[]>): Promise<T[]> => {
     if (!wanted) return [];
@@ -479,9 +483,14 @@ export async function getPullRequestFeedback(organization: string, repo: RepoCon
       return [];
     }
   };
-  const builds = await attempt(want.builds, () => getPullRequestBuilds(organization, repo, pat, id));
-  const comments = await attempt(want.comments, () => getPullRequestComments(organization, repo, pat, id));
+  const builds = await attempt(want.builds, readBuilds);
+  const comments = await attempt(want.comments, readComments);
   return { feedback: { builds, comments }, problems };
+}
+
+/** Both, each on its own: one that cannot be read does not hide the other. */
+export async function getPullRequestFeedback(organization: string, repo: RepoConfig, pat: string, id: number, want: { builds: boolean; comments: boolean }): Promise<{ feedback: PrFeedback; problems: string[] }> {
+  return collectFeedback(want, () => getPullRequestBuilds(organization, repo, pat, id), () => getPullRequestComments(organization, repo, pat, id));
 }
 
 export { basic as basicAuthHeader };

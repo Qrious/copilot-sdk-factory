@@ -10,11 +10,21 @@ const API = process.env.E2E_API ?? "http://localhost:18080";
 const ADO = process.env.E2E_ADO ?? "https://localhost:18443";
 
 async function call<T>(base: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${base}${path}`, {
+  const ask = () => fetch(`${base}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? {} : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  // kubectl port-forward now and then drops a connection. A read is asked again; a write is not, since it may have arrived.
+  let response: Response | undefined;
+  for (let attempt = 1; !response; attempt++) {
+    try {
+      response = await ask();
+    } catch (error) {
+      if (body !== undefined || attempt >= 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    }
+  }
   const text = await response.text();
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${text}`);
   return JSON.parse(text) as T;
@@ -553,5 +563,63 @@ await assert.rejects(call(API, `/api/goals/${live.id}/chat`, { action: "stop" })
 await call(ADO, `/_e2e/prs/${liveDone.prId}/complete`, {});
 await waitForStatus(live.id, "merged", 60);
 console.log(`a conversation of 2 messages in one session -> ${liveDone.prUrl}`);
+
+step("A repository on GitHub: a draft pull request there, its builds from GitHub Actions and from a pipeline in Azure DevOps, and a colleague's comment");
+type GitHubPr = { number: number; head: string; base: string; draft: boolean; state: string; body: string };
+const GITHUB = "https://fake-ado.cf-fake-ado.svc.cluster.local/github";
+const onHosts = await call<{ github?: { url: string }; repos: Array<{ id: string; host: string; project: string }> }>(API, "/api/factory");
+assert.deepEqual([onHosts.github?.url, onHosts.repos.find((r) => r.id === "web")?.host, onHosts.repos.find((r) => r.id === "orders-api")?.host], [GITHUB, "github", "azure-devops"]);
+const web = (await call<{ goal: Goal }>(API, "/api/goals", { title: "E2E on GitHub", description: "End-to-end test task: a repository on GitHub.", repoId: "web" })).goal;
+const builtWeb = await waitForStatus(web.id, "pr_open");
+assert.equal(builtWeb.prUrl, `${GITHUB}/contoso/web/pull/${builtWeb.prId}`);
+const webPr = (await call<GitHubPr[]>(ADO, "/_e2e/github/prs")).find((pr) => pr.number === builtWeb.prId);
+assert.ok(webPr, "the fake GitHub has the pull request");
+assert.deepEqual([webPr.head, webPr.base, webPr.draft, webPr.state], [web.branch, "main", true, "open"]);
+assert.ok(!(await call<FakePr[]>(ADO, "/_e2e/prs")).some((pr) => pr.sourceRefName === `refs/heads/${web.branch}`), "nothing was opened in Azure DevOps");
+const webTree = await call<{ files: string[]; sinceMain: string[] }>(ADO, `/_e2e/tree/contoso/web/${web.branch}`);
+assert.deepEqual(webTree.sinceMain, ["E2E on GitHub"], "the branch was pushed to GitHub with the agent's commit");
+// The fence is the same: the session cloned its repository and the one alongside through the broker, and pushes only to its branch.
+const webEvents = (await goal(web.id)).events;
+const webProbes = webEvents.filter((e) => e.type.startsWith("probe."));
+for (const name of ["alongside-cloned", "alongside-push", "push-other-branch", "dotnet-build"]) assert.ok(webProbes.some((p) => p.type === `probe.${name}`), `the ${name} probe ran`);
+// The skill and the MCP servers of this test are switched on for orders-api only: those probes have nothing to find here.
+const catalogOnly = ["probe.skills-written", "probe.mcp-through-broker"];
+assert.deepEqual(webProbes.filter((p) => !p.data?.pass && !catalogOnly.includes(p.type)).map((p) => `${p.type}: ${p.text}`), [], "every probe of the fence got the expected answer on GitHub too");
+assert.ok(!(await call<string[]>(ADO, "/_e2e/branches/contoso/web")).some((line) => line.includes("should-not-exist")), "no other branch was pushed");
+// A pipeline in Azure DevOps passed; the workflow in GitHub Actions failed. The failed one starts a session by itself.
+const webSent = async () => (await goal(web.id)).events.filter((e) => e.type === "feedback.sent").length;
+await call(ADO, `/_e2e/github/prs/${builtWeb.prId}/builds`, { kind: "pipelines", result: "succeeded" });
+await call(ADO, `/_e2e/github/prs/${builtWeb.prId}/builds`, { kind: "actions", result: "failure", error: "web.test.ts: expected 3 rows, got 2" });
+await waitFor("the session that answers the failed GitHub Actions job", async () => ((await webSent()) === 1 ? true : undefined), 120);
+const fixedWeb = await waitFor("its result", async () => {
+  const current = (await goal(web.id)).goal;
+  if (current.status === "failed") throw new Error(`the goal failed: ${current.summary}`);
+  return current.status === "pr_open" && current.feedback?.running === false ? current : undefined;
+});
+const webFeedback = (await goal(web.id)).events;
+assert.match(webFeedback.find((e) => e.type === "feedback.sent")!.text, /The build "CI \/ test" failed[\s\S]*web\.test\.ts: expected 3 rows, got 2/);
+// The session read both itself, with factory-ci through the broker: the job from GitHub, the pipeline from Azure DevOps.
+const webCi = webFeedback.find((e) => e.type === "probe.ci-builds")?.text ?? "";
+assert.match(webCi, /CI \/ test \(build \d+\): FAILED[\s\S]*Failed step 1: Run npm test/, webCi);
+assert.match(webCi, /pr-validation \(build \d+\): passed/, webCi);
+assert.match(webFeedback.find((e) => e.type === "probe.ci-log")?.text ?? "", /web\.test\.ts: expected 3 rows, got 2\n##\[error\]Process completed with exit code 1/);
+assert.equal(fixedWeb.prId, builtWeb.prId, "the same pull request");
+assert.equal((await call<{ sinceMain: string[] }>(ADO, `/_e2e/tree/contoso/web/${web.branch}`)).sinceMain.length, 2, "the fix is a second commit on the same branch");
+// A colleague's comment on a line waits on the board until a person sends it.
+await call(ADO, `/_e2e/github/prs/${builtWeb.prId}/comments`, { content: "Please name the columns.", author: "robin", path: "README.md", line: 1 });
+const webCommented = await waitFor("the comment to reach the board", async () => {
+  const current = (await goal(web.id)).goal;
+  return current.feedback?.pending.length === 1 ? current : undefined;
+}, 60);
+assert.deepEqual(webCommented.feedback!.pending.map((c) => [c.author, c.file, c.line, c.text]), [["robin", "README.md", 1, "Please name the columns."]]);
+// Each credential went to its own host: the log's signed address got none, and the PAT never reached GitHub.
+const seenByGitHub = await call<{ logs: number; logsWithCredential: number; patOnGitHub: number }>(ADO, "/_e2e/github/seen");
+assert.ok(seenByGitHub.logs > 0, "the failed job's log was read");
+assert.deepEqual([seenByGitHub.logsWithCredential, seenByGitHub.patOnGitHub], [0, 0]);
+// A pull request that is not there is said so, from GitHub's own answer.
+await assert.rejects(call(API, "/api/reviews", { repoId: "web", pullRequest: "https://github.com/contoso/web/pull/99999" }), /Could not read pull request 99999/);
+await call(ADO, `/_e2e/github/prs/${builtWeb.prId}/merge`, {});
+await waitForStatus(web.id, "merged", 60);
+console.log(`on GitHub: ${builtWeb.prUrl}, a failed GitHub Actions job answered in a session of its own, a pipeline in Azure DevOps read beside it`);
 
 console.log("\nAll end-to-end checks passed.");

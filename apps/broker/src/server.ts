@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, hostOf, usesAzureDevOps, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type CiReport, type Goal, type PrBuild, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { FOR_SESSION, branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestBuilds, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -9,7 +9,8 @@ import { scrub } from "./scrub.ts";
 import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets, today } from "./tickets.ts";
-import { gitUpstreamPath, proxyGit } from "./gitProxy.ts";
+import { adoUpstream, gitUpstreamPath, proxyGit } from "./gitProxy.ts";
+import { githubHost, type RepoHostApi } from "./hosts.ts";
 import { localRepoDir, serveLocalGit } from "./localGit.ts";
 import { mcpTarget, proxyMcp, sessionCatalog, type CatalogForRepo } from "./mcpProxy.ts";
 
@@ -20,6 +21,10 @@ export interface BrokerOptions {
   apiUrl: string;
   /** The Azure DevOps credential: a PAT, or a function that gives the current one (an Entra token is replaced about every hour). */
   adoPat: string | (() => string);
+  /** The token for the repositories on GitHub, when factory.yaml lists any. */
+  githubToken?: string;
+  /** Replaceable in tests: what the broker does on GitHub. */
+  github?: Partial<RepoHostApi>;
   copilotToken: string;
   /** Replaceable in tests. */
   openPullRequest?: typeof createDraftPullRequest;
@@ -81,6 +86,23 @@ export function brokerServer(options: BrokerOptions): Server {
   const readFeedback = options.feedback ?? getPullRequestFeedback;
   const tickets = options.tickets ?? ((cfg: FactoryConfig, pat: string) => listTickets(cfg, pat));
   const ticket = options.ticket ?? ((cfg: FactoryConfig, pat: string, id: number) => getTicket(cfg, pat, id));
+  const organization = config.azureDevOps.organization;
+
+  /** Azure DevOps with the credential as it is now, in the shape every host has (hosts.ts). */
+  const adoHost = (adoPat: string): RepoHostApi => ({
+    name: "Azure DevOps",
+    openPullRequest: (repo, input) => openPullRequest(organization, repo, adoPat, input),
+    findPullRequest: (repo, branch) => findPullRequest(organization, repo, adoPat, branch),
+    pullRequestState: (repo, id) => pullRequestState(organization, repo, adoPat, id),
+    pullRequestDetails: (repo, id) => pullRequestDetails(organization, repo, adoPat, id),
+    comment: (repo, id, text, open) => comment(organization, repo, adoPat, id, text, open),
+    feedback: (repo, id, want) => readFeedback(organization, repo, adoPat, id, want),
+    builds: (repo, id, detail) => (options.builds ?? getPullRequestBuilds)(organization, repo, adoPat, id, detail),
+    branchTip: (repo, branch) => (options.tipOf ?? branchTip)(organization, repo, adoPat, branch),
+    createBranch: (repo, branch, from) => (options.newBranch ?? createBranch)(organization, repo, adoPat, branch, from),
+    change: (repo, branch, verdicts, openspecChange) => change(organization, repo, adoPat, branch, verdicts, openspecChange),
+    git: (target) => adoUpstream(organization, target, adoPat),
+  });
 
   async function api(method: string, path: string, body?: unknown): Promise<unknown> {
     const response = await fetch(`${apiUrl}${path}`, {
@@ -122,6 +144,10 @@ export function brokerServer(options: BrokerOptions): Server {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // As it is now. One that is missing or expired is refused where it is used, in words (adoAuth.ts).
     const adoPat = typeof adoCredential === "function" ? adoCredential() : adoCredential;
+    // Each repository's own host: Azure DevOps, or GitHub for those listed under `github`.
+    const hosts = { ado: adoHost(adoPat), github: githubHost(config, options.githubToken ?? "", adoPat, options.github) };
+    const hostFor = (repo: { host?: "azure-devops" | "github" }): RepoHostApi => (hostOf(repo) === "github" ? hosts.github : hosts.ado);
+    const noWorkItems = "This factory has no azureDevOps section in factory.yaml, so it has no work items";
     const url = new URL(req.url ?? "/", "http://broker");
     if (url.pathname === "/healthz") return sendJson(res, 200, { ok: true });
 
@@ -136,7 +162,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!repo) throw new HttpError(404, `No repository "${publish[1]}" in factory.yaml`);
       const body = (await readJson(req)) as { text?: unknown; open?: unknown } | undefined;
       if (typeof body?.text !== "string" || body.text.length < 1 || body.text.length > 4000) throw new HttpError(400, "A comment of 1 to 4000 characters is needed");
-      await comment(config.azureDevOps.organization, repo, adoPat, Number(publish[2]), body.text, body.open === true);
+      await hostFor(repo).comment(repo, Number(publish[2]), body.text, body.open === true);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -148,14 +174,14 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = findRepo(config, pr[1]!);
       if (!repo) throw new HttpError(404, `No repository "${pr[1]}" in factory.yaml`);
       // What a pull request is, for a person who asks for a review of one the factory did not open.
-      if (url.searchParams.get("details") === "1") return sendJson(res, 200, await pullRequestDetails(config.azureDevOps.organization, repo, adoPat, Number(pr[2])));
-      const seen = await pullRequestState(config.azureDevOps.organization, repo, adoPat, Number(pr[2]));
+      if (url.searchParams.get("details") === "1") return sendJson(res, 200, await hostFor(repo).pullRequestDetails(repo, Number(pr[2])));
+      const seen = await hostFor(repo).pullRequestState(repo, Number(pr[2]));
       const answer: Record<string, unknown> = typeof seen === "string" ? { state: seen } : { ...seen };
       // What the open pull request says back: its builds and people's comments, when the factory is set to bring them to the author.
       // A task with auto-fix has its builds read whatever the factory-wide setting says; the API asks for that.
       const want = { builds: config.feedback.builds || url.searchParams.get("builds") === "1", comments: config.feedback.comments !== "off" };
       if (answer.state === "active" && (want.builds || want.comments)) {
-        const { feedback, problems } = await readFeedback(config.azureDevOps.organization, repo, adoPat, Number(pr[2]), want);
+        const { feedback, problems } = await hostFor(repo).feedback(repo, Number(pr[2]), want);
         answer.feedback = feedback;
         for (const problem of problems) log("pull request feedback not read", { repo: repo.id, pullRequest: Number(pr[2]), problem });
         if (problems.length > 0) answer.feedbackProblem = problems[0]!.slice(0, 300);
@@ -168,6 +194,7 @@ export function brokerServer(options: BrokerOptions): Server {
     if (one) {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      if (!usesAzureDevOps(config)) throw new HttpError(404, noWorkItems);
       try {
         return sendJson(res, 200, { ticket: await ticket(config, adoPat, Number(one[1])) });
       } catch (error) {
@@ -187,11 +214,11 @@ export function brokerServer(options: BrokerOptions): Server {
       if (typeof asked.branch !== "string" || !usableBranch(asked.branch)) throw new HttpError(400, "Not a branch name");
       try {
         // Without `from`: where the branch is, if it is there at all.
-        if (asked.from === undefined) return sendJson(res, 200, { commit: (await (options.tipOf ?? branchTip)(config.azureDevOps.organization, repo, adoPat, asked.branch)) ?? null });
+        if (asked.from === undefined) return sendJson(res, 200, { commit: (await hostFor(repo).branchTip(repo, asked.branch)) ?? null });
         if (typeof asked.from !== "string" || !(isCommit(asked.from) || usableBranch(asked.from))) throw new HttpError(400, "A branch is created from a branch or from a commit by its whole name");
         // Checked again here, whoever calls: the branches every task starts from are never made or moved.
         if (asked.branch === repo.defaultBranch || asked.branch === repo.baseBranch) throw new HttpError(400, `${asked.branch} is the repository's own branch and is not created`);
-        return sendJson(res, 200, await (options.newBranch ?? createBranch)(config.azureDevOps.organization, repo, adoPat, asked.branch, asked.from));
+        return sendJson(res, 200, await hostFor(repo).createBranch(repo, asked.branch, asked.from));
       } catch (error) {
         if (error instanceof HttpError) throw error;
         throw new HttpError(502, error instanceof Error ? error.message : String(error));
@@ -203,6 +230,7 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/internal/work-items") {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
       if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+      if (!usesAzureDevOps(config)) throw new HttpError(403, noWorkItems);
       const where = config.azureDevOps.tickets.create;
       if (!where) throw new HttpError(403, "Creating work items is off (azureDevOps.tickets.create in factory.yaml)");
       // Checked again here, so that what is created has the shape a person was shown, whoever calls.
@@ -237,6 +265,8 @@ export function brokerServer(options: BrokerOptions): Server {
     if (url.pathname === "/internal/tickets") {
       if (!sameSecret(bearer(req), internalKey)) throw new HttpError(401, "Unauthorized");
       if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+      // A factory on GitHub alone has no work items: the list is empty, and nothing is asked of Azure DevOps.
+      if (!usesAzureDevOps(config)) return sendJson(res, 200, { tickets: [] });
       try {
         return sendJson(res, 200, { tickets: await tickets(config, adoPat) });
       } catch (error) {
@@ -262,7 +292,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!target) throw new HttpError(404, "No such repository alongside");
       const upstreamPath = gitUpstreamPath(req.method ?? "", along[3]!, url.searchParams, true);
       if (!upstreamPath) throw new HttpError(403, "Repositories alongside are read only: only git fetch is forwarded");
-      if (target.local === undefined) return proxyGit(req, res, config.azureDevOps.organization, target, adoPat, upstreamPath);
+      if (target.local === undefined) return proxyGit(req, res, hostFor(target).git(target), upstreamPath);
       // A clone on this machine: served by git itself, with no credential involved.
       const dir = localRepoDir(options.localReposDir ?? "/var/lib/factory/local-repos", target.local);
       if (!dir) throw new HttpError(404, `No git repository "${target.local}" in the local-repos folder. Put a clone there and run bootstrap/deploy.sh (see local-repos/README.md).`);
@@ -282,7 +312,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = repoFor(claims);
       if (upstreamPath === "/git-receive-pack" && (goal.branch === repo.defaultBranch || goal.branch === repo.baseBranch)) throw new HttpError(403, `A session never pushes to ${goal.branch}`);
       // A push goes to the goal's own branch and nowhere else.
-      return proxyGit(req, res, config.azureDevOps.organization, repoFor(claims), adoPat, upstreamPath, goal.branch);
+      return proxyGit(req, res, hostFor(repo).git(repo), upstreamPath, goal.branch);
     }
 
     // Remote MCP servers: only those switched on for this session's repository.
@@ -348,15 +378,15 @@ export function brokerServer(options: BrokerOptions): Server {
     }
 
     // The builds of the goal's own pull request, for `factory-ci`: which passed, failed or still run, and the failed
-    // steps with the end of their logs. Read only; a session names no pull request, and the broker reads Azure DevOps.
+    // steps with the end of their logs. Read only; a session names no pull request, and the broker reads the repository's host.
     if (url.pathname === "/session/builds" && req.method === "GET") {
       const repo = repoFor(claims);
       const goal = await running(claims);
-      const prId = goal.prId ?? (await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch))?.id;
+      const prId = goal.prId ?? (await hostFor(repo).findPullRequest(repo, goal.branch))?.id;
       if (prId === undefined) throw new HttpError(409, `The branch ${goal.branch} has no open pull request yet. Pipelines run on a pull request once it exists: the factory opens it when this session ends.`);
       let builds: PrBuild[];
       try {
-        builds = await (options.builds ?? getPullRequestBuilds)(config.azureDevOps.organization, repo, adoPat, prId, FOR_SESSION);
+        builds = await hostFor(repo).builds(repo, prId, FOR_SESSION);
       } catch (problem) {
         throw new HttpError(502, problem instanceof Error ? problem.message : String(problem));
       }
@@ -378,7 +408,7 @@ export function brokerServer(options: BrokerOptions): Server {
           return sendJson(res, 200, await (options.sonarRule ?? sonarRule)(config.sonarqube.url, token, key));
         }
         // The pull request is the goal's own: the one the factory opened or continues on, else the open one of its branch.
-        const prId = goal.prId ?? (await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch))?.id;
+        const prId = goal.prId ?? (await hostFor(repo).findPullRequest(repo, goal.branch))?.id;
         if (prId === undefined) throw new HttpError(409, `The branch ${goal.branch} has no open pull request yet. SonarQube analyses a pull request once it exists and its pipeline has run.`);
         return sendJson(res, 200, await (options.sonar ?? sonarReport)(config.sonarqube.url, token, repo.sonarqube.project, prId));
       } catch (problem) {
@@ -434,7 +464,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const goalNow = await running(claims);
       let verified: VerifiedChange;
       try {
-        verified = await change(config.azureDevOps.organization, branchesFor(repoFor(claims), goalNow), adoPat, goalNow.branch, Array.isArray(report?.verdicts) ? report.verdicts.slice(0, 2) : []);
+        verified = await hostFor(repoFor(claims)).change(branchesFor(repoFor(claims), goalNow), goalNow.branch, Array.isArray(report?.verdicts) ? report.verdicts.slice(0, 2) : []);
       } catch (error) {
         verified = { problem: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
       }
@@ -444,7 +474,7 @@ export function brokerServer(options: BrokerOptions): Server {
       // A pull request the factory did not open gets nothing until a person has chosen what to publish.
       if (config.review.publish && config.review.comment && prId !== undefined && review && !answer.goal.reviewOnly) {
         try {
-          await comment(config.azureDevOps.organization, repoFor(claims), adoPat, prId, answer.comment, review.state !== "passed");
+          await hostFor(repoFor(claims)).comment(repoFor(claims), prId, answer.comment, review.state !== "passed");
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           log("review comment failed", { goalId: claims.goalId, reason });
@@ -467,7 +497,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (pushedGoal) {
         try {
           const wanted = pushedGoal.openspec?.changeId;
-          const delivered = await change(config.azureDevOps.organization, branchesFor(repoFor(claims), pushedGoal), adoPat, pushedGoal.branch, [], wanted);
+          const delivered = await hostFor(repoFor(claims)).change(branchesFor(repoFor(claims), pushedGoal), pushedGoal.branch, [], wanted);
           const guarded = (delivered.files ?? []).flatMap((file) => (file.from ? [file.path, file.from] : [file.path])).map((path) => ({ path, why: protectedPath(path) })).find((item) => item.why);
           if (guarded) refused = `The branch ${pushedGoal.branch} changes ${guarded.path}, and ${guarded.why}. ${pushedGoal.prId !== undefined ? "Its pull request now holds that change: look at it before anything else." : "No pull request was opened."}`;
           // A goal that is built from an OpenSpec change gets no pull request without it.
@@ -498,7 +528,7 @@ export function brokerServer(options: BrokerOptions): Server {
         const goal = pushedGoal;
         try {
           // A branch a person named may have its pull request already: the commits show there, and no second one is opened.
-          const created = (goal.sameBranch ? await findPullRequest(config.azureDevOps.organization, repo, adoPat, goal.branch) : undefined) ?? await openPullRequest(config.azureDevOps.organization, repo, adoPat, {
+          const created = (goal.sameBranch ? await hostFor(repo).findPullRequest(repo, goal.branch) : undefined) ?? await hostFor(repo).openPullRequest(repo, {
             // Linked to the work item it came from (and the item a task belongs to).
             workItemIds: [goal.workItemId, goal.parentWorkItemId].filter((id): id is number => id !== undefined),
             sourceBranch: goal.branch,

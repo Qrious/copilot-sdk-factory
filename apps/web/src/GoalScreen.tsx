@@ -209,7 +209,7 @@ export function GoalScreen({ goal, events, maxFollowUps, models, info, onStop, o
           {goal.prUrl && (
             <>
               <dt>Pull request</dt>
-              <dd>{pr ? <a href={pr} target="_blank" rel="noreferrer">Open in Azure DevOps</a> : goal.prUrl}</dd>
+              <dd>{pr ? <a href={pr} target="_blank" rel="noreferrer">Open the pull request</a> : goal.prUrl}</dd>
             </>
           )}
         </dl>

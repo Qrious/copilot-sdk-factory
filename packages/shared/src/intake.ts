@@ -17,7 +17,8 @@ export function intakeTarget(ticket: Pick<Ticket, "tags" | "done" | "matched">, 
   const tag = intake.tag.toLowerCase();
   const found = ticket.tags.map((t) => t.trim().toLowerCase()).filter((t) => t === tag || t.startsWith(`${tag}:`));
   if (found.length === 0) return undefined;
-  const repos = config.azureDevOps.repos;
+  // Every repository, wherever it is (written out here: config.ts reads files, and the board imports this module).
+  const repos = [...config.azureDevOps.repos, ...config.github.repos];
   const named = found.find((t) => t.startsWith(`${tag}:`))?.slice(tag.length + 1);
   if (named !== undefined) {
     const repo = repos.find((r) => r.id.toLowerCase() === named);

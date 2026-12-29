@@ -60,13 +60,13 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
       <h3>Repositories</h3>
       <table className="viz-table">
         <thead>
-          <tr><th>Id</th><th>Azure DevOps</th><th>Sessions start from</th><th>Pull requests to</th><th>OpenSpec</th><th>AI review</th></tr>
+          <tr><th>Id</th><th>Where</th><th>Sessions start from</th><th>Pull requests to</th><th>OpenSpec</th><th>AI review</th></tr>
         </thead>
         <tbody>
           {info.repos.map((repo) => (
             <tr key={repo.id}>
               <td><code>{repo.id}</code></td>
-              <td>{repo.project} / {repo.repository}</td>
+              <td>{repo.host === "github" ? "GitHub" : "Azure DevOps"}: {repo.project} / {repo.repository}</td>
               <td><code>{repo.baseBranch ?? repo.defaultBranch}</code></td>
               <td><code>{repo.defaultBranch}</code></td>
               <td>{repo.openspec ? "on" : "off"}</td>
@@ -83,14 +83,15 @@ export function FactoryView({ info, status, tickets, now, act, setStatus }: {
       </p>
 
       <h3>Tickets</h3>
-      <p>
+      {!info.workItems && <p className="muted hint">None: work items come from Azure DevOps, and factory.yaml has no azureDevOps section. Start work with New task.</p>}
+      {info.workItems && <><p>
         {tickets.error ? <span className="bad-text">Last fetch failed: {tickets.error}</span> : tickets.fetchedAt ? `Fetched ${age(tickets.fetchedAt, now)} ago` : "Not fetched yet"}
         {" · "}{tickets.tickets.filter((t) => t.matched).length} yours, {tickets.tickets.filter((t) => !t.matched).length} shown as context · sprint by the date in {info.tickets.timeZone}
       </p>
       <p className="muted hint">Query (from factory.yaml): <code>{info.tickets.query}</code></p>
       <p className="muted hint">
         Goals start from backlog items{info.tickets.startTasks ? ` and from single tasks (${info.tickets.taskTypes.join(", ")})` : "; starting from a single task is off (tickets.startTasks)"}.
-      </p>
+      </p></>}
 
       <h3>Private feeds</h3>
       {info.feeds.length === 0 ? (

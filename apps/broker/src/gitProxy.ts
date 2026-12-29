@@ -5,6 +5,25 @@ import { HttpError, type RepoConfig } from "@cf/shared";
 /** What the git proxy needs to reach a repository: an alongside repo has no id of its own. */
 export type GitTarget = Pick<RepoConfig, "project" | "repository">;
 import { basicAuthHeader, repoGitUrl } from "./ado.ts";
+import { githubGitAuthHeader, githubGitUrl, type GitHub } from "./github.ts";
+
+/** Where a repository's git requests go and what they are shown with. The credential is the broker's and is added here. */
+export interface GitUpstream {
+  /** The repository's own address, without the request's path. */
+  url: string;
+  authorization: string;
+  /** For what is said when it goes wrong. */
+  host: "Azure DevOps" | "GitHub";
+}
+
+export function adoUpstream(organization: string, repo: GitTarget, pat: string): GitUpstream {
+  return { url: repoGitUrl(organization, repo), authorization: basicAuthHeader(pat), host: "Azure DevOps" };
+}
+
+export function githubUpstream(github: GitHub, repo: GitTarget): GitUpstream {
+  if (!github.token) throw new HttpError(502, "The factory has no GitHub token. Run bootstrap/deploy.sh --credentials to give it one.");
+  return { url: githubGitUrl(github, repo), authorization: githubGitAuthHeader(github.token), host: "GitHub" };
+}
 
 const SERVICES = ["git-upload-pack", "git-receive-pack"];
 
@@ -103,7 +122,7 @@ const RESPONSE_HEADERS = ["content-type", "content-encoding", "cache-control", "
  * token added. With `pushTo`, a push is read first and forwarded only when it
  * updates that branch and nothing else.
  */
-export async function proxyGit(req: IncomingMessage, res: ServerResponse, organization: string, repo: GitTarget, pat: string, upstreamPath: string, pushTo?: string): Promise<void> {
+export async function proxyGit(req: IncomingMessage, res: ServerResponse, to: GitUpstream, upstreamPath: string, pushTo?: string): Promise<void> {
   let first: Buffer | undefined;
   if (upstreamPath === "/git-receive-pack" && pushTo !== undefined) {
     // git sends a push as it is; a packed request is not one the broker can read, so it is not one it forwards.
@@ -113,8 +132,8 @@ export async function proxyGit(req: IncomingMessage, res: ServerResponse, organi
     if (problem) throw new HttpError(403, problem);
     first = push.read;
   }
-  const target = new URL(repoGitUrl(organization, repo) + upstreamPath);
-  const headers: Record<string, string | string[]> = { authorization: basicAuthHeader(pat) };
+  const target = new URL(to.url + upstreamPath);
+  const headers: Record<string, string | string[]> = { authorization: to.authorization };
   for (const name of REQUEST_HEADERS) {
     const value = req.headers[name];
     if (value !== undefined) headers[name] = value;
@@ -122,10 +141,16 @@ export async function proxyGit(req: IncomingMessage, res: ServerResponse, organi
   return new Promise((resolve, reject) => {
     const upstream = request(target, { method: req.method, headers }, (reply) => {
       const status = reply.statusCode ?? 502;
-      if (status === 203 || status === 401 || status === 302) {
+      if (status === 401 || (to.host === "Azure DevOps" && (status === 203 || status === 302))) {
         // Azure DevOps answers a bad token with its sign-in page, not an error.
         reply.resume();
-        reject(new HttpError(502, "Azure DevOps rejected the access token (expired, revoked, or missing the Code scope)"));
+        reject(new HttpError(502, to.host === "GitHub" ? "GitHub rejected the access token (expired, revoked, or without access to this repository)" : "Azure DevOps rejected the access token (expired, revoked, or missing the Code scope)"));
+        return;
+      }
+      if (status >= 300 && status <= 399) {
+        // The request carries the token: it is not sent after a redirect. GitHub redirects a repository that was renamed or moved.
+        reply.resume();
+        reject(new HttpError(502, `${to.host} answered with a redirect: the repository may have been renamed or moved. Give its name as it is now in factory.yaml`));
         return;
       }
       const out: Record<string, string | string[]> = {};
@@ -138,7 +163,7 @@ export async function proxyGit(req: IncomingMessage, res: ServerResponse, organi
       reply.on("end", resolve);
       reply.on("error", reject);
     });
-    upstream.on("error", (error) => reject(new HttpError(502, `Could not reach Azure DevOps: ${error.message}`)));
+    upstream.on("error", (error) => reject(new HttpError(502, `Could not reach ${to.host}: ${error.message}`)));
     if (first) upstream.write(first);
     req.pipe(upstream);
   });

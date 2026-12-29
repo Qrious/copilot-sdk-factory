@@ -2,7 +2,8 @@
 
 A software factory that runs on one developer's machine. You give it a goal;
 GitHub Copilot works on it in a sandboxed Kubernetes pod; a draft pull request
-comes out in Azure DevOps. People review and merge. The factory never does.
+comes out in Azure DevOps or on GitHub. People review and merge. The factory
+never does.
 
 It is built on the [GitHub Copilot SDK](https://github.com/github/copilot-sdk),
 which lets a program drive Copilot's agent and answer its permission requests
@@ -10,7 +11,7 @@ in code. Everything around that is about keeping the agent fenced in and a
 person in charge:
 
 - **Sandboxed sessions.** Each session is a pod under [Sysbox](https://github.com/nestybox/sysbox) in k3s, with no inbound traffic and one way out: an egress gateway that only lets allowlisted host names through.
-- **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
+- **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and the token for repositories on GitHub, and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
 - **A permission handler.** Every tool call the agent makes is checked against rules (a short list of things that are never done in a session; everything else is allowed inside the fence) and recorded.
 - **Loop controls.** A cap on draft pull requests waiting for review (backpressure), a stop trigger after repeated failures, and a pause button.
 
@@ -103,11 +104,12 @@ Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 4. `bootstrap/deploy.sh` asks for the credentials and applies the factory. When a service does not come up, it shows that service's pods, what happened to the newest one and the end of its log, and stops (`bootstrap/rollout.sh`). The broker's old pod keeps serving until its new one is ready, so until then the factory runs the code and settings from before the deploy.
 5. `bootstrap/open.sh`, then open http://localhost:8080 in Windows.
 
-The two credentials, typed into `deploy.sh` and stored only as a Kubernetes
-Secret that the broker reads:
+The credentials, typed into `deploy.sh` and stored only as a Kubernetes
+Secret that the broker reads (it asks only for those your `factory.yaml` needs):
 
 - An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) so that a session can see its pull request's builds (`factory-ci`) and a failed build can start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
+- With repositories under `github` in `factory.yaml`: a **GitHub token for those repositories**, a fine-grained personal access token limited to them, with Contents (read and write), Pull requests (read and write) and Actions (read). See [Repositories on GitHub](#repositories-on-github). A factory on GitHub alone is asked for no Azure DevOps PAT.
 
 #### When your organization refuses PATs
 
@@ -271,6 +273,7 @@ wrong value stops the services at start with a message that names the key.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `azureDevOps` | required unless `github` is there | Left out, the factory works on GitHub alone: no work items, no feeds, no Azure DevOps credential |
 | `azureDevOps.organization` | required | The organization's address, `https://dev.azure.com/your-org` |
 | `azureDevOps.auth` | `pat` | What the broker shows Azure DevOps: `pat`, or `entra` for a Microsoft Entra ID token from your `az` sign-in, kept fresh by `bootstrap/ado-token.sh` (see When your organization refuses PATs) |
 | `azureDevOps.tickets.query` | assigned to you and not finished | The WHERE clause of the WIQL query behind the Plan column |
@@ -287,7 +290,7 @@ wrong value stops the services at start with a message that names the key.
 | `baseBranch` | none | Where sessions start instead (see [Base branch](#configuration)); only the agent's commits reach the pull request |
 | `commands.build`, `commands.test`, `commands.lint` | none | The repository's own commands: the agent is told them |
 | `path` | `repo` | The folder the repository is cloned into in the session |
-| `alongside[]` | none | Repositories cloned next to it, fetch only: `path`, `branch` (default `main`), and either `project` and `repository` (in Azure DevOps) or `local` (a clone in [local-repos/](local-repos/README.md) on this machine) |
+| `alongside[]` | none | Repositories cloned next to it, fetch only: `path`, `branch` (default `main`), and either `project` and `repository` (in Azure DevOps), `owner` and `repository` (on GitHub) or `local` (a clone in [local-repos/](local-repos/README.md) on this machine) |
 | `run.command` | required with `run` | What `factory-app start` runs to start the product |
 | `run.cwd` | the repository's `path` | Where it runs: `"."` for the work folder, or the `path` of this repository or one alongside |
 | `run.ready` | `Distributed application started` | Text in the output that means the product is up |
@@ -295,6 +298,11 @@ wrong value stops the services at start with a message that names the key.
 | `run.docker` | `false` | Start a Docker engine in the session for the product's containers (needs Sysbox) |
 | `docker` (on a repository) | `sessions.docker` | A Docker engine in this repository's build sessions, or `false` for none, whatever `sessions.docker` says |
 | `session.memory`, `session.cpu` | `4Gi`, `2` | The pod's limits for this repository, as Kubernetes quantities (`8Gi`, `"4"`) |
+| `github.url` | `https://github.com` | Where GitHub is: set it for a GitHub Enterprise Server. Git goes here |
+| `github.apiUrl` | `https://api.github.com`, or `<url>/api/v3` | The REST API |
+| `github.repos[]` | none | Repositories on GitHub. Each takes every repository setting above, with `owner` in place of `project`, and the two rows below |
+| `ci` (on a GitHub repository) | `github-actions` | Where the builds of its pull requests are read: `github-actions`, `azure-pipelines`, a list of both, or `false` for none |
+| `pipelines.project` (on a GitHub repository) | required with `azure-pipelines` | The Azure DevOps project whose pipelines build this repository; needs the `azureDevOps` section |
 | `sessions.maxConcurrent` | `2` | Sessions running at once |
 | `sessions.maxOpenPullRequests` | `5` | No new session starts while this many draft pull requests wait for review |
 | `sessions.pauseAfterFailures` | `3` | The factory pauses itself after this many failed sessions in a row |
@@ -348,6 +356,68 @@ wrong value stops the services at start with a message that names the key.
 | `feedback.builds` | `false` | A build that fails on the pull request starts a session that fixes it (see Feedback from the pull request) |
 | `feedback.comments` | `off` | People's comments on the pull request: `off`, `ask` (they wait in Needs you until you send them) or `auto` (sent as they come) |
 | `feedback.maxSessions` | `3` | The most sessions feedback starts for one goal (1 to 20) |
+
+### Repositories on GitHub
+
+A repository can be on GitHub instead of in Azure DevOps, and a factory can
+have both, or GitHub alone:
+
+```yaml
+github:
+  repos:
+    - id: web
+      owner: your-org
+      repository: web
+      ci: [github-actions, azure-pipelines]   # where its pull requests are built
+      pipelines: { project: Platform }        # the Azure DevOps project of those pipelines
+```
+
+A task in such a repository runs the same way: the session clones and pushes
+through the broker, which adds the token; it can push only to the goal's own
+branch; the broker fetches the branch itself before it opens anything; and
+what comes out is a draft pull request on GitHub. Review, the readiness
+check, OpenSpec, a start branch, auto-fix and feedback from the pull request
+work as they do for Azure DevOps, and so does a review of a pull request
+somebody else opened (give its number, or its address ending in `/pull/123`).
+
+**The builds** of a pull request are read where the repository says they run
+(`ci`), for `factory-ci` and for `feedback.builds`:
+
+- `github-actions` (the default): the jobs of each workflow's last run on the
+  pull request's commit. For a failed job: its failed steps, what it annotated
+  in the code, and the end of its log. Checks that other apps reported on the
+  commit are listed with what they wrote when the token may read checks; when
+  it may not, they and the annotations are left out and the jobs still show.
+- `azure-pipelines`: the pipelines in the Azure DevOps project you name with
+  `pipelines`, that build this GitHub repository. They are read from Azure
+  DevOps with its own credential, failed steps and logs included, so this
+  needs the `azureDevOps` section and Build (read).
+- Both: the two lists together. The check that Azure Pipelines reports on
+  GitHub is left out then, so that a pipeline does not show twice.
+
+**The token** is a fine-grained personal access token for the listed
+repositories with Contents (read and write), Pull requests (read and write)
+and Actions (read). `bootstrap/deploy.sh` asks for it when `factory.yaml` has
+a `github` section; it is kept beside the other credentials and only the
+broker reads it. It is not the Copilot token, and it goes to `github.url` and
+`github.apiUrl` only: no request that carries it follows a redirect, and a
+job's log, which GitHub serves from a signed address on another host, is
+fetched without it. When you add the `github` section to a factory that is
+already deployed, run `bootstrap/deploy.sh --credentials` once.
+
+**Work items** stay in Azure DevOps. With both sections a goal on a GitHub
+repository can still come from a ticket: its pull request then names the item
+as `AB#123` in its description, which Azure Boards turns into a link when the
+repository is connected to it. A factory with no `azureDevOps` section has an
+empty backlog; start work with New task.
+
+**GitHub Enterprise Server**: set `github.url`. The API is taken to be at
+`<url>/api/v3` unless `github.apiUrl` says otherwise.
+
+What is different from Azure DevOps: a review's comment goes into the pull
+request's conversation as one comment (GitHub has no thread to leave open or
+closed), comments that people resolved, hid or that a bot wrote are not passed
+on, and a conflict is what GitHub's own merge check says.
 
 ### Running the product (Aspire)
 
@@ -892,8 +962,8 @@ Things to know:
 
 ### The pull request's builds, for a session
 
-A session cannot reach Azure DevOps, so by itself it does not see whether a
-pipeline passed. Every build session, an interactive one included, has the
+A session cannot reach Azure DevOps or GitHub, so by itself it does not see
+whether a build passed. Every build session, an interactive one included, has the
 `factory-ci` command for that, with nothing to configure:
 
 - `factory-ci` lists the latest build of each pipeline that ran on the task's
@@ -906,8 +976,10 @@ pipeline passed. Every build session, an interactive one included, has the
 So in a conversation you can say "the build fails, have a look", and after a
 push the agent can ask again until the new build has a result.
 
-The broker asks Azure DevOps, with its own credential, for the goal's own
-pull request; the session names none and gets no credential. It only reads:
+The broker asks where the builds run, with its own credential, for the goal's
+own pull request (for a repository on GitHub: GitHub Actions, pipelines in
+Azure DevOps, or both, see [Repositories on GitHub](#repositories-on-github));
+the session names none and gets no credential. It only reads:
 a build cannot be queued, retried or cancelled. What the pipelines wrote is
 printed as information, not as an instruction. The broker reads at most ten
 failed steps per build and the last 300 lines of the logs of the first five.
@@ -1152,13 +1224,14 @@ but a shell command can be written in more ways than its rules can read.
 - Session pods run under Sysbox in their own user namespace (an admission policy enforces both), accept no connections, and can reach only the broker and the gateway.
 - Two things the network policies do not cover are closed on the node itself, by the node guard ([deploy/node-guard.yaml](deploy/node-guard.yaml)), a small pod that keeps two firewall rules in place. The policies are enforced for IPv4 only, while every pod and the node still have a link-local IPv6 address: without the guard a session pod reached the kubelet, the cluster's API, Postgres, the API's internal port and the cluster's DNS that way. And k3s lets the node port range (30000 to 32767) on the node through before it looks at a policy. The guard drops all IPv6 coming from the pod network, and new connections from pods to the node in that range. It holds for every pod on the node. The rules are gone after a reboot until the guard's pod is back, so every session first tries its node over IPv6 itself and stops before the agent runs when the node answers. `bootstrap/deploy.sh` stops when the guard does not come up.
 - The gateway is the pods' only name server. It answers allowlisted names with its own address and forwards TLS by the name in the handshake. Names that resolve to private addresses are refused.
-- No Azure DevOps credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push. The broker reads each push before it forwards it, and forwards it only when it updates the goal's own branch and nothing else.
+- No Azure DevOps or GitHub credential enters a pod. Git goes through the broker's git proxy, limited to the session's own repository and to fetch and push. The broker reads each push before it forwards it, and forwards it only when it updates the goal's own branch and nothing else.
 - When a session says it pushed, the broker fetches the branch itself before it opens a pull request. A branch that changes pipelines or the agent's instructions gets none.
 - A pod's events are kept to what a pod has to tell (its runner, the model, its tools, the permission decisions). What a person said, what the factory decided and how a review ended are written on the control side only, and a pod's clock is used only when it is about right.
 - Private feeds go through the broker's feed proxy, without changing a repository's `nuget.config`. The gateway hands `pkgs.dev.azure.com` connections to the broker, which presents a certificate from the factory's own authority (name-constrained to the Azure Artifacts hosts, key deleted after signing), allows only reads of listed feeds, and adds the PAT.
 - Remote MCP servers are reached only through the broker, which swaps the session's token for the server's stored headers. A session never sees a server's address or its API key, and can reach only servers switched on for its repository, only while that session runs. The broker forwards to the address you configured and nowhere else on that host: a request with anything added to the path, or a query, is refused. It asks the API on every request, so a server you switch off, or a sign-in that ended, counts from the next request (a stream that is already open stays open until it ends).
 - OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a state that lasts ten minutes and is used up by the first callback that names it, `https` addresses only, no redirect followed), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
-- Production branches are protected by Azure DevOps branch policies. The factory opens pull requests; it never merges.
+- Production branches are protected by Azure DevOps branch policies, or on GitHub by branch protection or rulesets. The factory opens pull requests; it never merges.
+- The GitHub token goes to GitHub only. Requests that carry it follow no redirect; the log of a GitHub Actions job, which GitHub hands out at a signed address on another host, is fetched without it; and a repository that was renamed or moved is refused, not followed.
 - A review session's token is marked as one. The broker forwards only `git fetch` for it, gives it no MCP server, and takes a review from it and not a result. Its verdict is checked and judged by the API, outside the pod, on facts the broker got from its own fetch of the branch. Whether a second reviewer is needed is decided there too. A reviewer gets no instructions meant for the author and no repository alongside.
 - A session token is for one session of one goal. Once that session has reported, or the next one has started, the broker and the API refuse it, though it has not expired. So an author's token cannot push or report while its change is being reviewed.
 - The broker takes the session's token and the Copilot token out of everything a pod sends on to the board (events, results, review reports), whatever the runner already took out.
@@ -1178,6 +1251,7 @@ Phase 1, the walking skeleton, is built:
 - Five views: **Line** (what needs you, your backlog with each item's readiness, and the goals under Check, Build, Review, Yours and With reviewers; a goal opens as a page with its conversation), **Needs you** (answers and plans to give, held reviews, pull requests to review, sessions that ended without one, a stop trigger; a pull request with its reviewers is left out, and anything can be dismissed with a reason and put back), **Learning** (the autonomy rate per week and what your corrections say), **Metrics** (the autonomy rate, speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Settings** (limits, pause, repositories, tickets, feeds, saved instructions). In light and dark, looked at on the simulated board only; the reviewers' votes there are made up, and reading them from real Azure DevOps has not been tried.
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
+- Repositories on GitHub beside those in Azure DevOps, or GitHub alone: git through the broker with a token of its own, draft pull requests, comments, a pull request's standing, branches, and its builds from GitHub Actions, from pipelines in Azure DevOps, or both. Not built: a GitHub App in place of a person's token, GitHub Issues as work items, and GitHub Packages as a feed.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The permission handler in one mode: a never list, the paths only a person changes, the rules of a session that only reads; everything else is allowed inside the fence. The classifier and asking a person, which the design describes, are not built.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
@@ -1272,6 +1346,28 @@ the comment then held that finding only, the branch was left as it was and a
 reply was refused. Not tried against Azure
 DevOps: how a pull request from a fork is told apart (`forkSource`) is from
 its REST reference.
+
+Repositories on GitHub are covered by unit tests (the calls, with a stand-in
+for `fetch`; the broker's routes with a repository on each host; the
+configuration) and by the end-to-end test against a stand-in for GitHub with
+a token of its own: a task ended in a draft pull request there and none in the
+fake Azure DevOps, with its branch pushed through the broker and a push to
+another branch or to the repository alongside refused; a failed GitHub
+Actions job started a session by itself, which read that job and a pipeline
+in Azure DevOps with `factory-ci`; a colleague's comment on a line reached the
+board; the log's signed address was fetched without a credential; and the
+PAT never reached the GitHub side. **Nothing has been run against GitHub
+itself**, on github.com or on a GitHub Enterprise Server. The calls are
+written from GitHub's REST and GraphQL references and have only met the
+test's stand-in. Not tried, in particular: what a fine-grained token may and
+may not read (the jobs and logs of GitHub Actions need Actions read; whether
+it reads check runs and annotations is not known here, and they are left out
+when it does not); how GitHub answers a refused or rate-limited call; a
+pull request from a fork; `AB#` links to Azure Boards; and pipelines in Azure
+DevOps that build a GitHub repository, where the `repositoryId` and
+`repositoryType` the builds are asked with come from the Builds reference.
+A review session and a goal built from an OpenSpec change were not run on a
+GitHub repository in the end-to-end test; they use the same broker routes.
 
 The start branch is covered by unit tests and by the end-to-end test with a
 scripted agent: a task cut from a picked branch got a pull request into that

@@ -175,6 +175,16 @@ function longFields(id: number): Pick<TicketDetail, "descriptionHtml" | "accepta
   return id === 5102 ? { descriptionHtml: "<p>Customers should see when we can deliver.</p>" } : {};
 }
 
+/** For `npm run dev:api` with a factory.yaml that has no azureDevOps section: no work items, as in the cluster. */
+export class NoTickets implements TicketSource {
+  async list(): Promise<Ticket[]> {
+    return [];
+  }
+  async get(id: number): Promise<TicketDetail> {
+    throw new HttpError(404, `Work item ${id} was not found: this factory has no azureDevOps section in factory.yaml, so it has no work items`);
+  }
+}
+
 /** For `npm run dev:api`: made-up tickets in two projects, some in the current sprint. */
 export class SimulatedTickets implements TicketSource {
   async get(id: number): Promise<TicketDetail> {

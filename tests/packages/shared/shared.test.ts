@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, alongsideName, dockerFor, findRepo, offeredModels, parseConfig, planOn, reviewOn } from "../../../packages/shared/src/config.ts";
+import { ConfigError, allRepos, alongsideName, dockerFor, findRepo, hostOf, offeredModels, parseConfig, planOn, reviewOn, usesAzureDevOps, usesGitHub } from "../../../packages/shared/src/config.ts";
 import { htmlToText } from "../../../packages/shared/src/html.ts";
 import { signSessionToken, verifySessionToken } from "../../../packages/shared/src/token.ts";
 
@@ -304,4 +304,79 @@ test("azureDevOps.auth: a PAT unless factory.yaml asks for an Entra ID token", (
   assert.equal(parseConfig(base("")).azureDevOps.auth, "pat");
   assert.equal(parseConfig(base("  auth: entra\n")).azureDevOps.auth, "entra");
   assert.throws(() => parseConfig(base("  auth: oauth\n")), /azureDevOps\.auth must be pat or entra/);
+});
+
+const ADO = "azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: orders-api, project: Source A, repository: orders-api }]\n";
+
+test("github: repositories on GitHub are listed beside those in Azure DevOps, each with its host", () => {
+  const config = parseConfig(`${ADO}github:\n  repos:\n    - { id: web, owner: contoso, repository: web, defaultBranch: trunk }\n`);
+  assert.deepEqual(allRepos(config).map((repo) => [repo.id, hostOf(repo), repo.project, repo.repository]), [["orders-api", "azure-devops", "Source A", "orders-api"], ["web", "github", "contoso", "web"]]);
+  assert.equal(findRepo(config, "web")?.defaultBranch, "trunk");
+  assert.deepEqual([config.github.url, config.github.apiUrl], ["https://github.com", "https://api.github.com"]);
+  assert.equal(usesAzureDevOps(config), true);
+  assert.equal(usesGitHub(config), true);
+  // Without a github section nothing is on GitHub, and no token is asked for.
+  assert.equal(usesGitHub(parseConfig(ADO)), false);
+  assert.deepEqual(parseConfig(ADO).github.repos, []);
+  assert.equal(hostOf(parseConfig(ADO).azureDevOps.repos[0]), "azure-devops");
+});
+
+test("github: a factory on GitHub alone has no Azure DevOps, so no work items and no feeds", () => {
+  const config = parseConfig("github:\n  repos: [{ id: web, owner: contoso, repository: web }]\n");
+  assert.equal(usesAzureDevOps(config), false);
+  assert.equal(config.azureDevOps.organization, "");
+  assert.deepEqual(config.azureDevOps.repos, []);
+  assert.deepEqual(config.azureDevOps.feeds, []);
+  assert.deepEqual(allRepos(config).map((repo) => repo.id), ["web"]);
+});
+
+test("github: a section is needed, and a repository in one of them", () => {
+  assert.throws(() => parseConfig("sessions: { maxConcurrent: 1 }\n"), /needs an azureDevOps section, a github section, or both/);
+  assert.throws(() => parseConfig("github: { repos: [] }\n"), /must list at least one repository, under github\.repos or azureDevOps\.repos/);
+  assert.throws(() => parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: []\n"), /azureDevOps\.repos must list at least one repository/);
+  // An id names one repository, whichever host it is on.
+  assert.throws(() => parseConfig(`${ADO}github:\n  repos: [{ id: orders-api, owner: contoso, repository: orders-api }]\n`), /orders-api/);
+});
+
+test("github: a server of your own has its API under /api/v3 unless factory.yaml says where, and both are https", () => {
+  const repos = "  repos: [{ id: web, owner: contoso, repository: web }]\n";
+  const own = parseConfig(`github:\n  url: https://github.example.com/\n${repos}`).github;
+  assert.deepEqual([own.url, own.apiUrl], ["https://github.example.com", "https://github.example.com/api/v3"]);
+  assert.equal(parseConfig(`github:\n  url: https://github.example.com\n  apiUrl: https://api.github.example.com/\n${repos}`).github.apiUrl, "https://api.github.example.com");
+  assert.throws(() => parseConfig(`github:\n  url: http://github.example.com\n${repos}`), /github\.url must be an https URL/);
+  assert.throws(() => parseConfig(`github:\n  apiUrl: api.github.com\n${repos}`), /github\.apiUrl must be an https URL/);
+});
+
+test("github: a repository is named by its owner and its name, and nothing else", () => {
+  const one = (repo: string) => () => parseConfig(`${ADO}github:\n  repos: [${repo}]\n`);
+  assert.throws(one("{ id: web, project: contoso, repository: web }"), /github\.repos\[0\]\.project is for a repository in Azure DevOps: on GitHub, name its owner with owner/);
+  assert.throws(one("{ id: web, owner: contoso/web, repository: web }"), /github\.repos\[0\]\.owner must be a GitHub user or organization name/);
+  assert.throws(one("{ id: web, owner: contoso, repository: contoso/web }"), /github\.repos\[0\]\.repository must be the repository's name on GitHub/);
+  assert.throws(one("{ id: web, owner: contoso, repository: '..' }"), /github\.repos\[0\]\.repository/);
+  assert.throws(() => parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: web, owner: contoso, repository: web }]\n"), /azureDevOps\.repos\[0\]\.owner is for a repository on GitHub: list it under github\.repos/);
+});
+
+test("github ci: GitHub Actions unless the repository says its pipelines are in Azure DevOps, both, or none", () => {
+  const ci = (rest: string, ado = ADO) => parseConfig(`${ado}github:\n  repos: [{ id: web, owner: contoso, repository: web${rest} }]\n`).github.repos[0]!;
+  assert.deepEqual(ci("").ci, ["github-actions"]);
+  assert.equal(ci("").pipelines, undefined);
+  assert.deepEqual(ci(", ci: false").ci, []);
+  assert.deepEqual(ci(", ci: azure-pipelines, pipelines: Platform").ci, ["azure-pipelines"]);
+  assert.deepEqual(ci(", ci: azure-pipelines, pipelines: Platform").pipelines, { project: "Platform" });
+  const both = ci(", ci: [github-actions, azure-pipelines], pipelines: { project: Platform }");
+  assert.deepEqual([both.ci, both.pipelines], [["github-actions", "azure-pipelines"], { project: "Platform" }]);
+  assert.throws(() => ci(", ci: jenkins"), /github\.repos\[0\]\.ci must be github-actions, azure-pipelines, a list of both, or false for none/);
+  assert.throws(() => ci(", ci: azure-pipelines"), /github\.repos\[0\]\.pipelines must name the Azure DevOps project whose pipelines build this repository/);
+  assert.throws(() => ci(", pipelines: Platform"), /github\.repos\[0\]\.pipelines goes with azure-pipelines in github\.repos\[0\]\.ci/);
+  // The pipelines run in the organization of the azureDevOps section: without it there is nowhere to read them.
+  assert.throws(() => ci(", ci: azure-pipelines, pipelines: Platform", ""), /github\.repos\[0\]\.ci has azure-pipelines, which needs the azureDevOps section/);
+});
+
+test("github: a repository alongside is on the host its entry names, and that host must be configured", () => {
+  const withAlongside = (alongside: string, sections = ADO) => parseConfig(`${sections}github:\n  repos:\n    - { id: web, owner: contoso, repository: web, alongside: [${alongside}] }\n`).github.repos[0]!.alongside;
+  assert.deepEqual(withAlongside("{ owner: contoso, repository: design-system, path: design }"), [{ project: "contoso", repository: "design-system", host: "github", branch: "main", path: "design" }]);
+  const ado = withAlongside("{ project: Source A, repository: contracts, path: contracts }")[0]!;
+  assert.equal("local" in ado ? "local" : hostOf(ado), "azure-devops");
+  assert.throws(() => withAlongside("{ project: Source A, repository: contracts, path: contracts }", ""), /names a repository in Azure DevOps \(project\), which needs the azureDevOps section/);
+  assert.throws(() => parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: a, project: P, repository: a, alongside: [{ owner: contoso, repository: web, path: web }] }]\n"), /names a repository on GitHub \(owner\), which needs the github section/);
 });

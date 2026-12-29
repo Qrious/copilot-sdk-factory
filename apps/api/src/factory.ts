@@ -989,8 +989,9 @@ export class Factory {
     if (!repo) throw new HttpError(400, `No repository "${repoId}" in factory.yaml`);
     // The number, or the pull request's address, which ends in it.
     const named = String(body.pullRequest ?? "").trim();
-    const number = /^#?(\d{1,9})$/.exec(named)?.[1] ?? /\/pullrequest\/(\d{1,9})(?:[/?#].*)?$/i.exec(named)?.[1];
-    if (!number || Number(number) < 1) throw new HttpError(400, "Give the pull request's number, or its address ending in /pullrequest/<number>");
+    // Azure DevOps ends a pull request's address in /pullrequest/<number>, GitHub in /pull/<number>.
+    const number = /^#?(\d{1,9})$/.exec(named)?.[1] ?? /\/pull(?:request)?\/(\d{1,9})(?:[/?#].*)?$/i.exec(named)?.[1];
+    if (!number || Number(number) < 1) throw new HttpError(400, "Give the pull request's number, or its address ending in /pullrequest/<number> (Azure DevOps) or /pull/<number> (GitHub)");
     const id = Number(number);
     const model = this.model(body.model);
     if (!this.pullRequests?.details) throw new HttpError(409, "This factory cannot read pull requests, so it cannot review one it did not open");

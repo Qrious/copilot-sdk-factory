@@ -1,17 +1,17 @@
-import { loadConfig, log, requireEnv } from "@cf/shared";
+import { loadConfig, log, requireEnv, usesAzureDevOps } from "@cf/shared";
 import { SimulatedLauncher, SimulatedPullRequests, seedHistory } from "./dev.ts";
 import { Factory, type PullRequestWatcher } from "./factory.ts";
 import { KubernetesLauncher, type Launcher } from "./launcher.ts";
 import { BrokerPullRequests } from "./pullRequests.ts";
 import { Catalog, MemoryCatalogStore, PgCatalogStore, type CatalogStore } from "./catalog.ts";
-import { BrokerBranches, BrokerTickets, BrokerWorkItems, SimulatedBranches, SimulatedWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
+import { BrokerBranches, BrokerTickets, BrokerWorkItems, NoTickets, SimulatedBranches, SimulatedWorkItems, SimulatedTickets, TicketBoard } from "./tickets.ts";
 import { internalServer, publicServer } from "./server.ts";
 import { MemoryStore, PgStore, type Store } from "./store.ts";
 
 const dev = process.env.FACTORY_DEV === "1";
 const config = loadConfig();
 // Dev mode writes nowhere, so drafting a work item can be tried on the board without switching it on.
-if (dev && !config.azureDevOps.tickets.create) config.azureDevOps.tickets.create = { project: config.azureDevOps.tickets.project ?? "Tickets", type: "Product Backlog Item", assign: true };
+if (dev && usesAzureDevOps(config) && !config.azureDevOps.tickets.create) config.azureDevOps.tickets.create = { project: config.azureDevOps.tickets.project ?? "Tickets", type: "Product Backlog Item", assign: true };
 
 let store: Store;
 let launcher: Launcher;
@@ -41,7 +41,7 @@ if (dev && process.env.DEV_HISTORY !== "0") await seedHistory(store);
 const signingKey = dev ? "dev-signing-key" : requireEnv("SESSION_SIGNING_KEY");
 const internalKey = dev ? "dev-internal-key" : requireEnv("INTERNAL_KEY");
 const pullRequests: PullRequestWatcher = dev ? new SimulatedPullRequests() : new BrokerPullRequests(requireEnv("BROKER_INTERNAL_URL"), internalKey);
-const tickets = new TicketBoard(dev ? new SimulatedTickets() : new BrokerTickets(requireEnv("BROKER_INTERNAL_URL"), internalKey));
+const tickets = new TicketBoard(dev ? (usesAzureDevOps(config) ? new SimulatedTickets() : new NoTickets()) : new BrokerTickets(requireEnv("BROKER_INTERNAL_URL"), internalKey));
 const factory = new Factory(config, store, launcher, signingKey, {
   pullRequests,
   prCheckMs: process.env.PR_CHECK_SECONDS ? Number(process.env.PR_CHECK_SECONDS) * 1000 : undefined,

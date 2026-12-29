@@ -82,20 +82,37 @@ fi
 entra=false
 grep -Eq '^[[:space:]]+auth:[[:space:]]*"?entra"?[[:space:]]*(#.*)?$' factory.yaml && entra=true
 
+# Which hosts factory.yaml names: each has its own credential, and one that is not named is not asked for.
+ado=false
+grep -Eq '^azureDevOps:' factory.yaml && ado=true
+github=false
+grep -Eq '^github:' factory.yaml && github=true
+
 if $new_credentials || ! exists cf-credentials; then
   echo "The credentials are typed here and stored only as a Kubernetes Secret in cf-control."
-  if $entra; then
+  if ! $ado; then
+    echo "Azure DevOps: factory.yaml has no azureDevOps section, so no PAT is asked for."
+    ado_pat=""
+  elif $entra; then
     echo "Azure DevOps: azureDevOps.auth is entra, so no PAT is asked for. Run bootstrap/ado-token.sh after this."
     ado_pat=""
   else
     echo "Azure DevOps PAT (scopes: Work Items read & write, Code read & write, Packaging read; Build read for feedback.builds):"
     read -rs ado_pat; echo
   fi
+  github_token=""
+  if $github; then
+    echo "GitHub token for the repositories under github in factory.yaml (a fine-grained token for those repositories:"
+    echo "Contents read & write, Pull requests read & write, Actions read; not the Copilot token below):"
+    read -rs github_token; echo
+    [ -n "$github_token" ] || { echo "error: factory.yaml lists repositories on GitHub, so a token for them is needed" >&2; exit 1; }
+  fi
   echo "GitHub token for Copilot:"
   read -rs copilot_token; echo
-  { $entra || [ -n "$ado_pat" ]; } && [ -n "$copilot_token" ] || { echo "error: both are needed" >&2; exit 1; }
+  { ! $ado || $entra || [ -n "$ado_pat" ]; } && [ -n "$copilot_token" ] || { echo "error: both are needed" >&2; exit 1; }
   pat=()
   [ -n "$ado_pat" ] && pat=(--from-literal=ado-pat="$ado_pat")
+  [ -n "$github_token" ] && pat+=(--from-literal=github-token="$github_token")
   echo "SonarQube user token, with Browse permission on the projects (only with sonarqube.url in factory.yaml; Enter to skip):"
   read -rs sonar_token; echo
   sonar=()
@@ -103,7 +120,11 @@ if $new_credentials || ! exists cf-credentials; then
   kubectl -n cf-control create secret generic cf-credentials \
     ${pat[@]+"${pat[@]}"} --from-literal=copilot-github-token="$copilot_token" ${sonar[@]+"${sonar[@]}"} \
     --dry-run=client -o yaml | kubectl apply -f -
-  unset ado_pat copilot_token sonar_token sonar pat
+  unset ado_pat github_token copilot_token sonar_token sonar pat
+elif $github && [ -z "$(kubectl -n cf-control get secret cf-credentials -o jsonpath='{.data.github-token}' 2>/dev/null)" ]; then
+  # The credentials are from before factory.yaml named GitHub: the broker would not start without this one.
+  echo "error: factory.yaml lists repositories on GitHub, and the factory has no token for them yet. Run: bootstrap/deploy.sh --credentials" >&2
+  exit 1
 fi
 
 # Clones on this machine that sessions get alongside their repository
@@ -143,5 +164,5 @@ bootstrap/rollout.sh cf-control cf-api 180s || stalled=1
 bootstrap/rollout.sh cf-control cf-broker 180s || stalled=1
 bootstrap/rollout.sh cf-egress cf-egress 120s || stalled=1
 [ "$stalled" -eq 0 ] || { echo "error: not everything came up, so the factory may run the code and settings from before this deploy. Fix what is named above and run this again." >&2; exit 1; }
-if $entra; then echo "azureDevOps.auth is entra: keep bootstrap/ado-token.sh running, or the factory cannot reach Azure DevOps."; fi
+if $ado && $entra; then echo "azureDevOps.auth is entra: keep bootstrap/ado-token.sh running, or the factory cannot reach Azure DevOps."; fi
 echo "Deployed. Run bootstrap/open.sh and open http://localhost:8080 in Windows."

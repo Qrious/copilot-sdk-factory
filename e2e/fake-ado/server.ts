@@ -16,6 +16,12 @@
 //
 // Test-only endpoints, under /_e2e/: list the pull requests, complete one as
 // if a person had merged it, and show the last WIQL query received.
+//
+// It stands in for GitHub too, for the repositories factory.yaml lists under
+// `github`: git under /github/<owner>/<repository>.git, and under /github-api
+// the REST and GraphQL calls the broker makes (pull requests, branches,
+// comments, the jobs of GitHub Actions with their logs). GitHub has its own
+// token, which is not the PAT: each credential must reach its own host only.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -31,6 +37,9 @@ const REPOS = (process.env.FAKE_REPOS ?? "Source/orders-api").split(",").map((pa
 const FEEDS = (process.env.FAKE_FEEDS ?? "Source/internal").split(",").map((pair) => pair.trim().toLowerCase()).filter(Boolean);
 const PUBLIC_PKGS = (process.env.FAKE_PUBLIC_PKGS ?? `https://pkgs.dev.azure.com/${ORG}`).replace(/\/+$/, "");
 if (!PAT) throw new Error("FAKE_PAT must be set");
+// The stand-in for GitHub: its token, and "owner/repository" pairs to create.
+const GITHUB_TOKEN = process.env.FAKE_GITHUB_TOKEN ?? "";
+const GITHUB_REPOS = (process.env.FAKE_GITHUB_REPOS ?? "").split(",").map((pair) => pair.trim()).filter(Boolean);
 
 const PACKAGE_ID = "Factory.E2E.Internal";
 const PACKAGE_VERSION = "1.0.0";
@@ -161,7 +170,19 @@ interface PullRequest {
 }
 const pullRequests: PullRequest[] = [];
 /** Pipeline runs on pull requests, newest first. */
-const builds: Array<{ id: number; project: string; pullRequestId: number; result: string; sourceSha: string; error: string }> = [];
+const builds: Array<{ id: number; project: string; pullRequestId: number; result: string; sourceSha: string; error: string; github?: string }> = [];
+
+/** A pull request on the stand-in for GitHub. Numbered from 501, so that one is never taken for one in Azure DevOps. */
+interface GitHubPull {
+  number: number; owner: string; repo: string; head: string; base: string; title: string; body: string; draft: boolean;
+  state: "open" | "closed"; merged: boolean;
+  comments: Array<{ id: number; body: string; author: string; path?: string; line?: number }>;
+}
+const githubPulls: GitHubPull[] = [];
+/** Runs of the one workflow ("CI", with the one job "test") on a pull request's commit, newest last. */
+const actionRuns: Array<{ id: number; job: number; pull: number; sha: string; result: string; error: string; at: string }> = [];
+/** What the test asks about afterwards: whether a credential went where it should not. */
+const githubSeen = { logsWithCredential: 0, logs: 0, patOnGitHub: 0 };
 
 // Sprint dates around today, as Azure DevOps stores them (midnight UTC).
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10) + "T00:00:00Z";
@@ -198,7 +219,7 @@ const history: Record<number, string[]> = {};
 const gitDir = (project: string, repository: string) => `${ROOT}/${project}/${repository}.git`;
 const run = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
 
-for (const pair of REPOS) {
+for (const pair of [...REPOS, ...GITHUB_REPOS]) {
   const [project, repository] = pair.split("/") as [string, string];
   const dir = gitDir(project, repository);
   if (existsSync(dir)) continue;
@@ -309,6 +330,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return void res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-mcp", version: "1" } } })}\n\n`);
     }
     if (parts[1] === "mcp-calls" && req.method === "GET") return json(res, 200, mcpCalls);
+    if (parts[1] === "github") return githubTest(req, res, parts.slice(2));
     if (parts[1] === "prs" && req.method === "GET") return json(res, 200, pullRequests);
     // A work item as it stands now, with the comments write-back added; and a way to tag one.
     if (parts[1] === "workitems" && WORK_ITEMS[Number(parts[2])]) {
@@ -397,6 +419,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return json(res, 404, { message: "no such test endpoint" });
   }
 
+  if (parts[0] === "github" || parts[0] === "github-api" || parts[0] === "github-logs") return github(req, res, url, parts);
+
   // Azure DevOps answers a missing or wrong token with a sign-in page (203); the broker must notice.
   if (!authorized(req)) {
     res.writeHead(203, { "content-type": "text/html" });
@@ -481,7 +505,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (kind === "_apis" && rest[0] === "build" && rest[1] === "builds" && req.method === "GET") {
     if (rest.length === 2) {
       const prId = Number(/^refs\/pull\/(\d+)\/merge$/.exec(url.searchParams.get("branchName") ?? "")?.[1]);
-      return json(res, 200, { value: builds.filter((b) => b.project === project && b.pullRequestId === prId).map((b) => ({
+      // Pipelines can build a repository on GitHub: asked for with its name there, and kept apart from the project's own.
+      const source = /^GitHub/.test(url.searchParams.get("repositoryType") ?? "") ? url.searchParams.get("repositoryId") ?? "" : undefined;
+      return json(res, 200, { value: builds.filter((b) => b.project === project && b.pullRequestId === prId && b.github === source).map((b) => ({
         id: b.id, status: "completed", result: b.result, definition: { id: 1, name: "pr-validation" }, triggerInfo: { "pr.sourceSha": b.sourceSha },
       })) });
     }
@@ -572,6 +598,176 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
   json(res, 404, { message: "not found" });
+}
+
+const shaOf = (pull: GitHubPull): string | undefined => {
+  try {
+    return run(gitDir(pull.owner, pull.repo), ["rev-parse", `refs/heads/${pull.head}`]).trim();
+  } catch {
+    return undefined;
+  }
+};
+
+/** Test-only, under /_e2e/github/: the pull requests, a colleague's comment, a build, a merge, and what was seen. */
+async function githubTest(req: IncomingMessage, res: ServerResponse, parts: string[]): Promise<void> {
+  if (parts[0] === "seen" && req.method === "GET") return json(res, 200, githubSeen);
+  if (parts[0] === "prs" && !parts[1] && req.method === "GET") return json(res, 200, githubPulls);
+  const pull = githubPulls.find((p) => p.number === Number(parts[1]));
+  if (parts[0] !== "prs" || !pull || req.method !== "POST") return json(res, 404, { message: "no such test endpoint" });
+  const body = JSON.parse((await readBody(req)) || "{}") as { content?: string; author?: string; path?: string; line?: number; kind?: string; result?: string; error?: string; project?: string };
+  if (parts[2] === "comments") {
+    pull.comments.push({ id: 7000 + pull.comments.length, body: String(body.content ?? ""), author: body.author ?? "a-colleague", ...(body.path ? { path: body.path, line: body.line } : {}) });
+    return json(res, 200, pull);
+  }
+  if (parts[2] === "builds") {
+    const sha = shaOf(pull) ?? "";
+    // A pipeline in Azure DevOps that builds this repository, or a run of the workflow in GitHub Actions.
+    if (body.kind === "pipelines") builds.unshift({ id: 100 + builds.length, project: body.project ?? "Source", pullRequestId: pull.number, result: body.result ?? "failed", sourceSha: sha, error: body.error ?? "a test failed", github: `${pull.owner}/${pull.repo}` });
+    else actionRuns.push({ id: 9000 + actionRuns.length, job: 9500 + actionRuns.length, pull: pull.number, sha, result: body.result ?? "failure", error: body.error ?? "a test failed", at: new Date().toISOString() });
+    return json(res, 200, { ok: true });
+  }
+  if (parts[2] === "merge") {
+    pull.state = "closed";
+    pull.merged = true;
+    return json(res, 200, pull);
+  }
+  return json(res, 404, { message: "no such test endpoint" });
+}
+
+/** The stand-in for GitHub: git, the REST API, GraphQL, and the address a job's log is redirected to. */
+async function github(req: IncomingMessage, res: ServerResponse, url: URL, parts: string[]): Promise<void> {
+  if (!GITHUB_TOKEN) return json(res, 404, { message: "Not Found" });
+  const header = req.headers.authorization ?? "";
+
+  // A job's log, at an address that is signed by itself: no credential belongs on it.
+  if (parts[0] === "github-logs") {
+    githubSeen.logs += 1;
+    if (header) githubSeen.logsWithCredential += 1;
+    const ran = actionRuns.find((r) => r.job === Number(parts[1]));
+    if (!ran || url.searchParams.get("sig") !== `signed-${ran.job}`) return json(res, 403, { message: "the signature does not fit" });
+    res.writeHead(200, { "content-type": "text/plain" });
+    return void res.end(`2026-01-05T10:00:00.0000000Z ##[group]Run npm test\n2026-01-05T10:00:01.0000000Z ${ran.error}\n2026-01-05T10:00:02.0000000Z ##[error]Process completed with exit code 1.\n2026-01-05T10:00:03.0000000Z Post job cleanup.\n`);
+  }
+
+  const basic = header.startsWith("Basic ") ? Buffer.from(header.slice(6), "base64").toString("utf8") : "";
+  if (basic.slice(basic.indexOf(":") + 1) === PAT || header === `Bearer ${PAT}`) githubSeen.patOnGitHub += 1;
+
+  // git: /github/<owner>/<repository>.git/..., with the token as the password.
+  if (parts[0] === "github") {
+    const [, owner, name, ...rest] = parts as [string, string, string, ...string[]];
+    if (basic !== `x-access-token:${GITHUB_TOKEN}`) {
+      res.writeHead(401, { "www-authenticate": 'Basic realm="GitHub"' });
+      return void res.end("Bad credentials");
+    }
+    const repository = (name ?? "").replace(/\.git$/, "");
+    if (!owner || !name?.endsWith(".git") || !GITHUB_REPOS.includes(`${owner}/${repository}`)) return json(res, 404, { message: "Not Found" });
+    return gitBackend(req, res, owner, repository, rest.join("/"), url.search.slice(1));
+  }
+
+  if (header !== `Bearer ${GITHUB_TOKEN}`) return json(res, 401, { message: "Bad credentials" });
+  const self = `https://${req.headers.host}`;
+
+  // GraphQL: the one query the broker sends, for what people wrote on a pull request.
+  if (parts[1] === "graphql" && req.method === "POST") {
+    const asked = JSON.parse(await readBody(req)) as { variables?: { owner?: string; name?: string; number?: number } };
+    const pull = githubPulls.find((p) => p.owner === asked.variables?.owner && p.repo === asked.variables?.name && p.number === asked.variables?.number);
+    if (!pull) return json(res, 200, { data: { repository: { pullRequest: null } }, errors: [{ message: "Could not resolve to a PullRequest" }] });
+    const node = (c: GitHubPull["comments"][number]) => ({ databaseId: c.id, body: c.body, createdAt: day(0), isMinimized: false, author: { __typename: "User", login: c.author } });
+    return json(res, 200, { data: { repository: { pullRequest: {
+      comments: { nodes: pull.comments.filter((c) => !c.path).map(node) },
+      reviews: { nodes: [] },
+      reviewThreads: { nodes: pull.comments.filter((c) => c.path).map((c) => ({ isResolved: false, path: c.path, line: c.line ?? null, comments: { nodes: [node(c)] } })) },
+    } } } });
+  }
+
+  // /github-api/repos/<owner>/<repository>/...
+  const [, repos, owner, repo, ...rest] = parts as [string, string, string, string, ...string[]];
+  if (repos !== "repos" || !GITHUB_REPOS.includes(`${owner}/${repo}`)) return json(res, 404, { message: "Not Found" });
+  const dir = gitDir(owner, repo);
+  const shown = (pull: GitHubPull) => ({
+    number: pull.number, state: pull.state, merged: pull.merged, draft: pull.draft, title: pull.title, body: pull.body, mergeable: true,
+    html_url: `${self}/github/${owner}/${repo}/pull/${pull.number}`,
+    head: { ref: pull.head, sha: shaOf(pull), repo: { full_name: `${owner}/${repo}` } }, base: { ref: pull.base },
+    requested_reviewers: [], requested_teams: [],
+  });
+  const pullOf = (number: string | undefined) => githubPulls.find((p) => p.owner === owner && p.repo === repo && p.number === Number(number));
+
+  if (rest[0] === "pulls" && rest.length === 1 && req.method === "POST") {
+    const body = JSON.parse(await readBody(req)) as { title?: string; head?: string; base?: string; body?: string; draft?: boolean };
+    try {
+      run(dir, ["rev-parse", "--verify", `refs/heads/${body.head}`]);
+      run(dir, ["rev-parse", "--verify", `refs/heads/${body.base}`]);
+    } catch {
+      return json(res, 422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] });
+    }
+    if (githubPulls.some((p) => p.owner === owner && p.repo === repo && p.head === body.head && p.state === "open")) return json(res, 422, { message: "Validation Failed", errors: [{ message: `A pull request already exists for ${owner}:${body.head}.` }] });
+    const pull: GitHubPull = { number: 501 + githubPulls.length, owner, repo, head: String(body.head), base: String(body.base), title: String(body.title ?? ""), body: String(body.body ?? ""), draft: body.draft === true, state: "open", merged: false, comments: [] };
+    githubPulls.push(pull);
+    return json(res, 201, shown(pull));
+  }
+  if (rest[0] === "pulls" && rest.length === 1 && req.method === "GET") {
+    const head = url.searchParams.get("head") ?? "";
+    return json(res, 200, githubPulls.filter((p) => p.owner === owner && p.repo === repo && p.state === "open" && (!head || head === `${owner}:${p.head}`)).map(shown));
+  }
+  if (rest[0] === "pulls" && rest.length === 2 && req.method === "GET") {
+    const pull = pullOf(rest[1]);
+    return pull ? json(res, 200, shown(pull)) : json(res, 404, { message: "Not Found" });
+  }
+  if (rest[0] === "pulls" && rest[2] === "reviews" && req.method === "GET") return pullOf(rest[1]) ? json(res, 200, []) : json(res, 404, { message: "Not Found" });
+  // A comment in the pull request's conversation, as the broker posts a review's outcome.
+  if (rest[0] === "issues" && rest[2] === "comments" && req.method === "POST") {
+    const pull = pullOf(rest[1]);
+    if (!pull) return json(res, 404, { message: "Not Found" });
+    const body = JSON.parse(await readBody(req)) as { body?: string };
+    pull.comments.push({ id: 7000 + pull.comments.length, body: String(body.body ?? ""), author: "the-factory" });
+    return json(res, 201, { id: pull.comments.at(-1)!.id });
+  }
+  // One branch by its whole name, and a new one: never an update of one that is there.
+  if (rest[0] === "git" && rest[1] === "ref" && rest[2] === "heads" && rest.length > 3 && req.method === "GET") {
+    const ref = `refs/heads/${rest.slice(3).join("/")}`;
+    try {
+      return json(res, 200, { ref, object: { type: "commit", sha: run(dir, ["rev-parse", "--verify", ref]).trim() } });
+    } catch {
+      return json(res, 404, { message: "Not Found" });
+    }
+  }
+  if (rest[0] === "git" && rest[1] === "refs" && rest.length === 2 && req.method === "POST") {
+    const body = JSON.parse(await readBody(req)) as { ref?: string; sha?: string };
+    if (!/^refs\/heads\/[A-Za-z0-9._\/-]+$/.test(body.ref ?? "") || !/^[0-9a-f]{40}$/.test(body.sha ?? "")) return json(res, 422, { message: "Validation Failed" });
+    try {
+      run(dir, ["cat-file", "-e", `${body.sha}^{commit}`]);
+      // All zeros: the branch must not be there yet.
+      run(dir, ["update-ref", body.ref!, body.sha!, "0".repeat(40)]);
+    } catch {
+      return json(res, 422, { message: "Reference already exists" });
+    }
+    return json(res, 201, { ref: body.ref, object: { sha: body.sha } });
+  }
+  // GitHub Actions: the runs on a commit, a run's jobs, what a job annotated, and its log by way of a redirect.
+  if (rest[0] === "actions" && rest[1] === "runs" && rest.length === 2 && req.method === "GET") {
+    const sha = url.searchParams.get("head_sha");
+    return json(res, 200, { workflow_runs: actionRuns.filter((r) => r.sha === sha && pullOf(String(r.pull))).map((r) => ({ id: r.id, name: "CI", workflow_id: 1, created_at: r.at })) });
+  }
+  if (rest[0] === "actions" && rest[1] === "runs" && rest[3] === "jobs" && req.method === "GET") {
+    const ran = actionRuns.find((r) => r.id === Number(rest[2]));
+    if (!ran) return json(res, 404, { message: "Not Found" });
+    return json(res, 200, { jobs: [{
+      id: ran.job, name: "test", status: "completed", conclusion: ran.result, html_url: `${self}/github/${owner}/${repo}/actions/runs/${ran.id}/job/${ran.job}`,
+      steps: [{ name: "Set up job", conclusion: "success", number: 1 }, { name: "Run npm test", conclusion: ran.result, number: 2 }],
+    }] });
+  }
+  if (rest[0] === "check-runs" && rest[2] === "annotations" && req.method === "GET") {
+    const ran = actionRuns.find((r) => r.job === Number(rest[1]));
+    return json(res, 200, ran && ran.result === "failure" ? [{ path: "src/App/Program.cs", start_line: 1, annotation_level: "failure", message: ran.error }] : []);
+  }
+  if (rest[0] === "actions" && rest[1] === "jobs" && rest[3] === "logs" && req.method === "GET") {
+    if (!actionRuns.some((r) => r.job === Number(rest[2]))) return json(res, 404, { message: "Not Found" });
+    res.writeHead(302, { location: `${self}/github-logs/${rest[2]}?sig=signed-${rest[2]}` });
+    return void res.end();
+  }
+  // What other apps reported on a commit: nothing here.
+  if (rest[0] === "commits" && rest[2] === "check-runs" && req.method === "GET") return json(res, 200, { total_count: 0, check_runs: [] });
+  json(res, 404, { message: "Not Found" });
 }
 
 function feed(req: IncomingMessage, res: ServerResponse, parts: string[]): void {

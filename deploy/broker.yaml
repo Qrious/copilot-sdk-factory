@@ -1,4 +1,4 @@
-# The broker holds the Azure DevOps and Copilot credentials and is the only
+# The broker holds the Azure DevOps, GitHub and Copilot credentials and is the only
 # service session pods can reach. Sessions find it at this fixed address
 # through a hostAliases entry (their only name server is the egress gateway).
 apiVersion: v1
@@ -69,8 +69,11 @@ spec:
             - name: INTERNAL_KEY
               valueFrom: { secretKeyRef: { name: cf-keys, key: internal-key } }
             - name: ADO_PAT
-              # Not there with azureDevOps.auth: entra; the token below is used then.
+              # Not there with azureDevOps.auth: entra (the token below is used then), nor for a factory on GitHub alone.
               valueFrom: { secretKeyRef: { name: cf-credentials, key: ado-pat, optional: true } }
+            # Only there when factory.yaml lists repositories under github: the token for them, typed in at deploy time.
+            - name: GITHUB_TOKEN
+              valueFrom: { secretKeyRef: { name: cf-credentials, key: github-token, optional: true } }
             - name: COPILOT_GITHUB_TOKEN
               valueFrom: { secretKeyRef: { name: cf-credentials, key: copilot-github-token } }
             # Only there when factory.yaml has sonarqube.url and a token was typed in at deploy time.

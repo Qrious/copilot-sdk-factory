@@ -39,6 +39,10 @@ spec:
               valueFrom: { secretKeyRef: { name: fake-ado, key: pat } }
             - { name: FAKE_ORG, value: e2e }
             - { name: FAKE_REPOS, value: "Source/orders-api,Platform/orders-aspire" }
+            # The stand-in for GitHub, in the same server, with a token of its own.
+            - name: FAKE_GITHUB_TOKEN
+              valueFrom: { secretKeyRef: { name: fake-ado, key: github-token } }
+            - { name: FAKE_GITHUB_REPOS, value: "contoso/web,contoso/web-style" }
             - { name: FAKE_FEEDS, value: "Source/internal,Source/secret" }
           ports:
             - { containerPort: 8443 }

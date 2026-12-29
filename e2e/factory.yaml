@@ -66,6 +66,23 @@ azureDevOps:
         whitespaceOnly: true
         editorconfig: { repo: Orders.Aspire, path: style/.editorconfig }
 
+# A repository on GitHub (the fake stands in for it too, under /github and
+# /github-api, with a token of its own). Its pull requests are built by GitHub
+# Actions and by a pipeline in the Azure DevOps project Source.
+github:
+  url: https://fake-ado.cf-fake-ado.svc.cluster.local/github
+  apiUrl: https://fake-ado.cf-fake-ado.svc.cluster.local/github-api
+  repos:
+    - id: web
+      owner: contoso
+      repository: web
+      defaultBranch: main
+      path: Web
+      ci: [github-actions, azure-pipelines]
+      pipelines: { project: Source }
+      alongside:
+        - { owner: contoso, repository: web-style, branch: main, path: Web.Style }
+
 # Off by default: a review stays on the board. On here, so the comment on the
 # pull request is covered too.
 review:

@@ -71,7 +71,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
         <div className="inbox-actions">
           {pr && (
             <a href={pr} target="_blank" rel="noreferrer noopener">
-              Review in Azure DevOps
+              Review the pull request
             </a>
           )}
           <button onClick={() => onOpen(goal.id)}>{action}</button>

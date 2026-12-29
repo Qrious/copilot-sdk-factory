@@ -25,6 +25,15 @@ test("intake: the repository comes from the tag, else from the setting, else it 
   assert.deepEqual(intakeTarget(ticket(["factory"]), parseConfig(yaml(", intake: { tag: factory }", "[{ id: only, project: P, repository: a }]"))), { repoId: "only" });
 });
 
+test("intake: a tag can name a repository on GitHub, and one repository in each section is not \"the only one\"", () => {
+  const github = "github:\n  repos: [{ id: web, owner: contoso, repository: web }]\n";
+  const config = parseConfig(`${yaml(", intake: { tag: factory }", "[{ id: only, project: P, repository: a }]")}${github}`);
+  assert.deepEqual(intakeTarget(ticket(["factory:web"]), config), { repoId: "web" });
+  assert.match((intakeTarget(ticket(["factory"]), config) as { skip: string }).skip, /does not say which repository/);
+  // The setting may name one too.
+  assert.deepEqual(intakeTarget(ticket(["factory"]), parseConfig(`${yaml(", intake: { tag: factory, repo: web }")}${github}`)), { repoId: "web" });
+});
+
 test("config: intake and write-back are checked, and absent unless given", () => {
   const plain = parseConfig(yaml("")).azureDevOps.tickets;
   assert.equal(plain.intake, undefined);

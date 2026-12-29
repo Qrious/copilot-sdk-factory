@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { BRANCH_PLACEHOLDERS, HttpError, openspecFor, planOn, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
+import { BRANCH_PLACEHOLDERS, HttpError, allRepos, hostOf, usesAzureDevOps, usesGitHub, openspecFor, planOn, bearer, computeMetrics, evalCases, learning, offeredModels, readJson, reviewOn, sameSecret, sendError, sendJson, type FactoryConfig, type NewSessionEvent, type VerifiedChange } from "@cf/shared";
 import type { Factory } from "./factory.ts";
 import type { Store } from "./store.ts";
 import type { TicketBoard } from "./tickets.ts";
@@ -165,8 +165,11 @@ export function publicServer(options: PublicServerOptions): Server {
     if (path === "/api/factory" && req.method === "GET") {
       return sendJson(res, 200, {
         organization: config.azureDevOps.organization,
-        repos: config.azureDevOps.repos.map((repo) => ({
-          id: repo.id, project: repo.project, repository: repo.repository,
+        // Without an azureDevOps section there are no work items: the board says so in place of the backlog.
+        workItems: usesAzureDevOps(config),
+        ...(usesGitHub(config) ? { github: { url: config.github.url } } : {}),
+        repos: allRepos(config).map((repo) => ({
+          id: repo.id, host: hostOf(repo), project: repo.project, repository: repo.repository,
           defaultBranch: repo.defaultBranch, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}), review: reviewOn(config, repo),
           // What a task in it starts with, so the board can say so before it is started.
           plan: planOn(config, repo), openspec: openspecFor(config, repo),

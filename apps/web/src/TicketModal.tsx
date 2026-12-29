@@ -36,10 +36,10 @@ function Html({ html }: { html: string }) {
 const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "");
 const safeLink = (url: string | undefined) => (url && /^https:\/\//.test(url) ? url : undefined);
 
-/** The repository a ticket most likely belongs to: a factory:repo=<id> tag, else one in the ticket's project. */
+/** The repository a ticket most likely belongs to: a factory:repo=<id> tag, else one in the ticket's project (a repository on GitHub has no project). */
 export function guessRepo(ticket: Ticket, repos: FactoryInfo["repos"]): string {
   const tagged = ticket.tags.map((tag) => /^factory:repo=(.+)$/i.exec(tag)?.[1]).find((id) => id && repos.some((r) => r.id === id));
-  return tagged ?? repos.find((r) => r.project.toLowerCase() === ticket.project.toLowerCase())?.id ?? repos[0]?.id ?? "";
+  return tagged ?? repos.find((r) => r.host !== "github" && r.project.toLowerCase() === ticket.project.toLowerCase())?.id ?? repos[0]?.id ?? "";
 }
 
 const LEVEL: Record<ReadinessLevel, { verdict: string; tone: string; tell: string }> = {

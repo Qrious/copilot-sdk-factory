@@ -102,7 +102,7 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   await requireNodeGuard();
   trustSigning();
 
-  // The repository is reached through the broker, which adds the Azure DevOps
+  // The repository is reached through the broker, which adds its own
   // credential. The header below is this session's own token: it works only
   // at the broker, only for this repository, and only until the session ends.
   mkdirSync(workRoot, { recursive: true });

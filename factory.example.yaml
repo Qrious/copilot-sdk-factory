@@ -1,4 +1,6 @@
 # Copy to factory.yaml and fill in. bootstrap/deploy.sh loads it into the cluster.
+# Repositories are in Azure DevOps (azureDevOps.repos), on GitHub (github.repos, further down) or both.
+# A factory on GitHub alone leaves the azureDevOps section out: it then has no work items and no feeds.
 azureDevOps:
   organization: https://dev.azure.com/your-org
   # auth: entra                   # use a Microsoft Entra ID token from your az sign-in in place of the PAT, for an
@@ -82,6 +84,32 @@ azureDevOps:
       commands:
         build: npm run build
         test: npm test
+
+# Repositories on GitHub. A session works in one exactly as in one from Azure
+# DevOps: through the broker, which holds the token, and ending in a draft pull
+# request. bootstrap/deploy.sh asks for the token: a fine-grained personal
+# access token for these repositories with Contents (read and write), Pull
+# requests (read and write) and Actions (read). It is not the Copilot token.
+# github:
+#   # url: https://github.example.com    # a GitHub Enterprise Server; left out: https://github.com
+#   # apiUrl: https://github.example.com/api/v3   # left out: https://api.github.com, or <url>/api/v3
+#   repos:
+#     - id: web                   # the factory's own short name, unique over both sections
+#       owner: your-org           # the organization or person the repository belongs to
+#       repository: web
+#       defaultBranch: main
+#       commands: { build: npm run build, test: npm test }
+#       # Where the builds of its pull requests are read (factory-ci, feedback.builds):
+#       # ci: github-actions      # the default: the jobs of GitHub Actions
+#       # ci: azure-pipelines     # pipelines in Azure DevOps that build this repository
+#       # ci: [github-actions, azure-pipelines]   # both
+#       # ci: false               # none
+#       # pipelines: { project: Platform }   # with azure-pipelines: the Azure DevOps project the pipelines are in
+#       #                                    # (needs the azureDevOps section, for its organization and credential)
+#       # Every other repository setting above works here too. A repository alongside
+#       # is on GitHub with owner and repository, in Azure DevOps with project and repository:
+#       # alongside:
+#       #   - { owner: your-org, repository: design-system, branch: main, path: design-system }
 
 sessions:
   maxConcurrent: 2              # sessions running at once

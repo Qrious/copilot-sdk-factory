@@ -148,7 +148,7 @@ export function LineBoard({ goals, tickets, status, info, now, onRefresh, onStar
         <span className="muted">A work item moves left to right. Each card shows where it is.</span>
       </div>
       <div className="board">
-        <div className="column backlog" title="Your tickets in Azure DevOps">
+        <div className="column backlog" title={info?.workItems === false ? "Work items come from Azure DevOps, which this factory does not use" : "Your tickets in Azure DevOps"}>
           <h3 className="col-head"><span>Backlog</span></h3>
           <Tickets list={tickets} now={now} info={info} goals={goals} onRefresh={onRefresh} onStarted={onStarted} />
         </div>
@@ -220,7 +220,8 @@ function Tickets({ list, now, info, goals, onRefresh, onStarted }: { list: Ticke
   };
   return (
     <div className="tickets">
-      <div className="tickets-head">
+      {/* Without work items there is nothing to filter or fetch. */}
+      {info?.workItems !== false && <div className="tickets-head">
         <label className="switch">
           <input type="checkbox" checked={sprintOnly} onChange={(e) => toggle(e.target.checked)} />
           Current sprint only
@@ -236,10 +237,13 @@ function Tickets({ list, now, info, goals, onRefresh, onStarted }: { list: Ticke
         >
           {busy ? "Refreshing" : "Refresh"}
         </button>
-      </div>
+      </div>}
       {list.error && <p className="ticket-error" role="alert">Could not fetch tickets: {list.error}</p>}
       {!list.fetchedAt && !list.error && <p className="muted hint">Fetching your tickets…</p>}
-      {list.fetchedAt && groups.length === 0 && (
+      {list.fetchedAt && groups.length === 0 && info?.workItems === false && (
+        <p className="muted hint">This factory has no Azure DevOps, so it lists no work items. Start work with New task.</p>
+      )}
+      {list.fetchedAt && groups.length === 0 && info?.workItems !== false && (
         <p className="muted hint">
           {sprintOnly && allGroups > 0 ? `None in the current sprint (${allGroups} outside it).` : "No tickets assigned to you."}
         </p>

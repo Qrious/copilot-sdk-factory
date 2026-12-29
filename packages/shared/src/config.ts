@@ -4,10 +4,24 @@ import { DEFAULT_BRANCH_NAME, branchPatternProblem } from "./branchName.ts";
 import { DEFAULT_PR_FOOTER, prFooterProblem } from "./pullRequest.ts";
 import type { DotnetFormat, RepoCommands } from "./types.ts";
 
+/** Where a repository lives, and so where its pull requests are opened. */
+export type RepoHost = "azure-devops" | "github";
+
+/** What builds a GitHub repository's pull requests: GitHub Actions (and whatever else reports a check there), or pipelines in Azure DevOps. */
+export type CiKind = "github-actions" | "azure-pipelines";
+export const CI_KINDS: readonly CiKind[] = ["github-actions", "azure-pipelines"];
+
 export interface RepoConfig {
   id: string;
+  /** Absent: Azure DevOps. The parser always says which. */
+  host?: RepoHost;
+  /** In Azure DevOps the project; on GitHub the owner (a person or an organization). */
   project: string;
   repository: string;
+  /** On GitHub: where the builds of its pull requests are read from. Empty: none are read. */
+  ci?: CiKind[];
+  /** On GitHub, with `azure-pipelines` in `ci`: the Azure DevOps project whose pipelines build this repository. */
+  pipelines?: { project: string };
   /** Where pull requests go. */
   defaultBranch: string;
   /**
@@ -45,14 +59,20 @@ export interface RepoConfig {
 
 
 /**
- * A repository alongside comes from Azure DevOps (`project` and `repository`)
- * or from a clone on the factory's own machine (`local`, a folder name in the
+ * A repository alongside comes from Azure DevOps (`project` and `repository`),
+ * from GitHub (`owner` and `repository`; the owner is kept as `project`), or
+ * from a clone on the factory's own machine (`local`, a folder name in the
  * broker's local-repos folder), for changes that cannot be pushed anywhere.
  */
 export type AlongsideRepo = { branch: string; path: string } & (
-  | { project: string; repository: string; local?: undefined }
-  | { local: string; project?: undefined; repository?: undefined }
+  | { project: string; repository: string; host?: RepoHost; local?: undefined }
+  | { local: string; project?: undefined; repository?: undefined; host?: undefined }
 );
+
+/** Where a repository lives: GitHub when it says so, Azure DevOps otherwise. */
+export function hostOf(repo: { host?: RepoHost } | undefined): RepoHost {
+  return repo?.host === "github" ? "github" : "azure-devops";
+}
 
 /** What a person calls a repository alongside: `Platform/orders-aspire`, or `local-repos/orders-aspire`. */
 export function alongsideName(repo: AlongsideRepo): string {
@@ -115,7 +135,11 @@ export interface FeedConfig {
 
 export interface FactoryConfig {
   azureDevOps: {
-    /** For example https://dev.azure.com/contoso, without a trailing slash. */
+    /**
+     * For example https://dev.azure.com/contoso, without a trailing slash.
+     * Empty when factory.yaml has no azureDevOps section (a factory on GitHub
+     * alone): then there are no work items, feeds or Azure DevOps credential.
+     */
     organization: string;
     /**
      * What the broker shows Azure DevOps: a personal access token, or a
@@ -133,6 +157,14 @@ export interface FactoryConfig {
     tickets: TicketsConfig;
     repos: RepoConfig[];
     feeds: FeedConfig[];
+  };
+  /** Repositories on GitHub. `repos` is empty when factory.yaml has no github section. */
+  github: {
+    /** https://github.com, or the address of a GitHub Enterprise Server. Git goes here. */
+    url: string;
+    /** The REST API: https://api.github.com, or <url>/api/v3 on a server of your own. */
+    apiUrl: string;
+    repos: RepoConfig[];
   };
   sessions: {
     maxConcurrent: number;
@@ -285,14 +317,23 @@ function optStr(value: unknown, where: string): string | undefined {
 
 export function parseConfig(text: string): FactoryConfig {
   const root = obj(parse(text), "factory.yaml");
-  const ado = obj(root.azureDevOps, "azureDevOps");
-  const organization = str(ado.organization, "azureDevOps.organization").replace(/\/+$/, "");
-  if (!/^https:\/\//.test(organization)) throw new ConfigError("azureDevOps.organization must be an https URL");
-  const organizationName = orgName(organization);
+  // The repositories are in Azure DevOps, on GitHub, or both. Without the azureDevOps section there are no work items or feeds either.
+  const hasAdo = root.azureDevOps !== undefined && root.azureDevOps !== null;
+  const hasGitHub = root.github !== undefined && root.github !== null;
+  if (!hasAdo && !hasGitHub) throw new ConfigError("factory.yaml needs an azureDevOps section, a github section, or both: that is where the repositories are");
+  const ado = hasAdo ? obj(root.azureDevOps, "azureDevOps") : {};
+  const organization = hasAdo ? str(ado.organization, "azureDevOps.organization").replace(/\/+$/, "") : "";
+  if (hasAdo && !/^https:\/\//.test(organization)) throw new ConfigError("azureDevOps.organization must be an https URL");
+  const organizationName = hasAdo ? orgName(organization) : "";
   const auth = ado.auth === undefined || ado.auth === null ? "pat" : ado.auth;
   if (auth !== "pat" && auth !== "entra") throw new ConfigError("azureDevOps.auth must be pat or entra");
-  const packagesUrl = (optStr(ado.packagesUrl, "azureDevOps.packagesUrl") ?? `https://pkgs.dev.azure.com/${organizationName}`).replace(/\/+$/, "");
-  if (!/^https:\/\//.test(packagesUrl)) throw new ConfigError("azureDevOps.packagesUrl must be an https URL");
+  const packagesUrl = hasAdo ? (optStr(ado.packagesUrl, "azureDevOps.packagesUrl") ?? `https://pkgs.dev.azure.com/${organizationName}`).replace(/\/+$/, "") : "";
+  if (hasAdo && !/^https:\/\//.test(packagesUrl)) throw new ConfigError("azureDevOps.packagesUrl must be an https URL");
+  const gh = hasGitHub ? obj(root.github, "github") : {};
+  const githubUrl = (optStr(gh.url, "github.url") ?? "https://github.com").replace(/\/+$/, "");
+  if (!/^https:\/\/[^/?#]+(\/[^?#]*)?$/.test(githubUrl)) throw new ConfigError("github.url must be an https URL, such as https://github.com or the address of your GitHub Enterprise Server");
+  const githubApiUrl = (optStr(gh.apiUrl, "github.apiUrl") ?? (githubUrl === "https://github.com" ? "https://api.github.com" : `${githubUrl}/api/v3`)).replace(/\/+$/, "");
+  if (!/^https:\/\/[^/?#]+(\/[^?#]*)?$/.test(githubApiUrl)) throw new ConfigError("github.apiUrl must be an https URL, such as https://api.github.com");
   const feeds = (ado.feeds === undefined || ado.feeds === null ? [] : ado.feeds) as unknown;
   if (!Array.isArray(feeds)) throw new ConfigError("azureDevOps.feeds must be a list");
   const feedList = feeds.map((entry, i): FeedConfig => {
@@ -315,12 +356,20 @@ export function parseConfig(text: string): FactoryConfig {
   const taskTypes = tickets.taskTypes === undefined ? ["Task"] : tickets.taskTypes;
   if (!Array.isArray(taskTypes) || taskTypes.some((t) => typeof t !== "string" || !t.trim())) throw new ConfigError("azureDevOps.tickets.taskTypes must be a list of work item type names");
   if (tickets.startTasks !== undefined && typeof tickets.startTasks !== "boolean") throw new ConfigError("azureDevOps.tickets.startTasks must be true or false");
-  if (!Array.isArray(ado.repos) || ado.repos.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
+  const listOf = (value: unknown, where: string): unknown[] => {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) throw new ConfigError(`${where} must be a list`);
+    return value;
+  };
+  const adoList = listOf(ado.repos, "azureDevOps.repos");
+  const githubList = listOf(gh.repos, "github.repos");
+  if (!hasGitHub && adoList.length === 0) throw new ConfigError("azureDevOps.repos must list at least one repository");
+  if (hasGitHub && adoList.length + githubList.length === 0) throw new ConfigError("factory.yaml must list at least one repository, under github.repos or azureDevOps.repos");
 
   const seen = new Set<string>();
   const sonarqube = sonarServer(root.sonarqube);
-  const repos = ado.repos.map((entry, i): RepoConfig => {
-    const where = `azureDevOps.repos[${i}]`;
+  const hosts = { ado: hasAdo, github: hasGitHub };
+  const parseRepo = (entry: unknown, where: string, host: RepoHost): RepoConfig => {
     const repo = obj(entry, where);
     const id = str(repo.id, `${where}.id`);
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new ConfigError(`${where}.id must be lowercase letters, digits and dashes`);
@@ -328,11 +377,11 @@ export function parseConfig(text: string): FactoryConfig {
     seen.add(id);
     const commands = repo.commands === undefined ? {} : obj(repo.commands, `${where}.commands`);
     if (repo.tier !== undefined) throw new ConfigError(`${where}.tier is no longer a setting: the factory has one mode, and every goal works under the same rules. Remove it.`);
-    const workspace = workspaceSettings(repo, where);
+    const workspace = workspaceSettings(repo, where, hosts);
     return {
       id,
-      project: str(repo.project, `${where}.project`),
-      repository: str(repo.repository, `${where}.repository`),
+      host,
+      ...(host === "github" ? githubRepo(repo, where, hasAdo) : { project: adoProject(repo, where), repository: str(repo.repository, `${where}.repository`) }),
       defaultBranch: optStr(repo.defaultBranch, `${where}.defaultBranch`) ?? "main",
       ...branchSetting(optStr(repo.baseBranch, `${where}.baseBranch`), optStr(repo.defaultBranch, `${where}.defaultBranch`) ?? "main"),
       commands: {
@@ -347,7 +396,10 @@ export function parseConfig(text: string): FactoryConfig {
       ...dotnetFormat(repo.dotnetFormat, `${where}.dotnetFormat`, workspace),
       ...sonarProject(repo.sonarqube, `${where}.sonarqube`, sonarqube !== undefined),
     };
-  });
+  };
+  const adoRepos = adoList.map((entry, i) => parseRepo(entry, `azureDevOps.repos[${i}]`, "azure-devops"));
+  const githubRepos = githubList.map((entry, i) => parseRepo(entry, `github.repos[${i}]`, "github"));
+  const repos = [...adoRepos, ...githubRepos];
 
   let intake: TicketsConfig["intake"];
   if (tickets.intake !== undefined && tickets.intake !== null) {
@@ -477,8 +529,9 @@ export function parseConfig(text: string): FactoryConfig {
   return {
     azureDevOps: {
       organization, auth, organizationName, packagesUrl,
-      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}), ...(create ? { create } : {}) }, repos, feeds: feedList,
+      tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}), ...(create ? { create } : {}) }, repos: adoRepos, feeds: feedList,
     },
+    github: { url: githubUrl, apiUrl: githubApiUrl, repos: githubRepos },
     sessions: {
       maxConcurrent,
       maxOpenPullRequests,
@@ -587,7 +640,44 @@ function dotnetFormat(value: unknown, where: string, workspace: Pick<RepoConfig,
   return { dotnetFormat: { ...(editorconfig ? { editorconfig } : {}), ...(project ? { project } : {}), whitespaceOnly } };
 }
 
-function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<RepoConfig, "path" | "alongside" | "run" | "session"> {
+/** A GitHub owner (a person or an organization) and a repository name, as they stand in an address. */
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+function adoProject(repo: Record<string, unknown>, where: string): string {
+  if (repo.owner !== undefined) throw new ConfigError(`${where}.owner is for a repository on GitHub: list it under github.repos, or name its Azure DevOps project with project`);
+  return str(repo.project, `${where}.project`);
+}
+
+function githubName(raw: Record<string, unknown>, where: string): { project: string; repository: string } {
+  if (raw.project !== undefined) throw new ConfigError(`${where}.project is for a repository in Azure DevOps: on GitHub, name its owner with owner`);
+  const owner = str(raw.owner, `${where}.owner`);
+  if (!GITHUB_OWNER.test(owner)) throw new ConfigError(`${where}.owner must be a GitHub user or organization name (letters, digits and dashes)`);
+  const repository = str(raw.repository, `${where}.repository`);
+  if (!GITHUB_NAME.test(repository)) throw new ConfigError(`${where}.repository must be the repository's name on GitHub (letters, digits, dot, dash, underscore), without its owner`);
+  return { project: owner, repository };
+}
+
+/** What a repository on GitHub says of itself: owner and name, and where the builds of its pull requests are read. */
+function githubRepo(raw: Record<string, unknown>, where: string, hasAdo: boolean): Pick<RepoConfig, "project" | "repository" | "ci" | "pipelines"> {
+  const asked = raw.ci === undefined || raw.ci === null ? ["github-actions"] : raw.ci === false ? [] : Array.isArray(raw.ci) ? raw.ci : [raw.ci];
+  const ci = [...new Set(asked.map((kind) => {
+    if (!CI_KINDS.includes(kind as CiKind)) throw new ConfigError(`${where}.ci must be github-actions, azure-pipelines, a list of both, or false for none`);
+    return kind as CiKind;
+  }))];
+  let pipelines: { project: string } | undefined;
+  if (ci.includes("azure-pipelines")) {
+    if (!hasAdo) throw new ConfigError(`${where}.ci has azure-pipelines, which needs the azureDevOps section: its organization is where the pipelines run`);
+    const project = typeof raw.pipelines === "string" ? raw.pipelines.trim() : raw.pipelines === undefined || raw.pipelines === null ? "" : (optStr(obj(raw.pipelines, `${where}.pipelines`).project, `${where}.pipelines.project`) ?? "");
+    if (!project) throw new ConfigError(`${where}.ci has azure-pipelines, so ${where}.pipelines must name the Azure DevOps project whose pipelines build this repository`);
+    pipelines = { project };
+  } else if (raw.pipelines !== undefined && raw.pipelines !== null) {
+    throw new ConfigError(`${where}.pipelines goes with azure-pipelines in ${where}.ci. Add it there, or take pipelines out`);
+  }
+  return { ...githubName(raw, where), ci, ...(pipelines ? { pipelines } : {}) };
+}
+
+function workspaceSettings(repo: Record<string, unknown>, where: string, hosts: { ado: boolean; github: boolean }): Pick<RepoConfig, "path" | "alongside" | "run" | "session"> {
   const path = optStr(repo.path, `${where}.path`) ?? "repo";
   if (!FOLDER.test(path)) throw new ConfigError(`${where}.path must be one folder name (letters, digits, dot, dash, underscore)`);
 
@@ -603,8 +693,15 @@ function workspaceSettings(repo: Record<string, unknown>, where: string): Pick<R
     folders.add(folder);
     const branch = optStr(item.branch, `${at}.branch`) ?? "main";
     const local = optStr(item.local, `${at}.local`);
-    if (local === undefined) return { project: str(item.project, `${at}.project`), repository: str(item.repository, `${at}.repository`), branch, path: folder };
-    if (item.project !== undefined || item.repository !== undefined) throw new ConfigError(`${at} has both local and project/repository: use local for a clone in the local-repos folder, or project and repository for one in Azure DevOps`);
+    if (local === undefined && item.owner !== undefined) {
+      if (!hosts.github) throw new ConfigError(`${at} names a repository on GitHub (owner), which needs the github section in factory.yaml`);
+      return { ...githubName(item, at), host: "github", branch, path: folder };
+    }
+    if (local === undefined) {
+      if (!hosts.ado) throw new ConfigError(`${at} names a repository in Azure DevOps (project), which needs the azureDevOps section in factory.yaml. For one on GitHub, use owner and repository`);
+      return { project: str(item.project, `${at}.project`), repository: str(item.repository, `${at}.repository`), branch, path: folder };
+    }
+    if (item.project !== undefined || item.repository !== undefined || item.owner !== undefined) throw new ConfigError(`${at} has both local and project/repository: use local for a clone in the local-repos folder, project and repository for one in Azure DevOps, or owner and repository for one on GitHub`);
     if (!FOLDER.test(local)) throw new ConfigError(`${at}.local must be one folder name in the local-repos folder (letters, digits, dot, dash, underscore)`);
     return { local, branch, path: folder };
   });
@@ -676,6 +773,21 @@ export function planOn(config: FactoryConfig, repo: Pick<RepoConfig, "plan"> | u
   return repo?.plan ?? config.plan.enabled;
 }
 
+/** Every repository the factory works on: those in Azure DevOps, then those on GitHub. */
+export function allRepos(config: Pick<FactoryConfig, "azureDevOps" | "github">): RepoConfig[] {
+  return [...config.azureDevOps.repos, ...config.github.repos];
+}
+
+/** Whether factory.yaml has an azureDevOps section: work items, feeds and the repositories there. */
+export function usesAzureDevOps(config: Pick<FactoryConfig, "azureDevOps">): boolean {
+  return config.azureDevOps.organization !== "";
+}
+
+/** Whether any repository is on GitHub, so that the broker needs a token for it. */
+export function usesGitHub(config: Pick<FactoryConfig, "github">): boolean {
+  return config.github.repos.length > 0;
+}
+
 export function findRepo(config: FactoryConfig, repoId: string): RepoConfig | undefined {
-  return config.azureDevOps.repos.find((repo) => repo.id === repoId);
+  return allRepos(config).find((repo) => repo.id === repoId);
 }

@@ -8,6 +8,7 @@ import {
   type RepoConfig, type Verdict, type VerifiedChange,
 } from "@cf/shared";
 import { basicAuthHeader, repoGitUrl } from "./ado.ts";
+import { githubGitAuthHeader, githubGitUrl, type GitHub } from "./github.ts";
 
 /**
  * What a goal's branch changes, found out by the broker itself: it fetches the
@@ -40,18 +41,29 @@ function trustedCa(): string {
   return caFile;
 }
 
-/** Access to a repository in Azure DevOps with the PAT, for a fetch and nothing else. */
-export function adoAccess(organization: string, repo: Pick<RepoConfig, "project" | "repository">, pat: string): GitAccess {
+/** Access to a repository with the broker's credential for it, for a fetch and nothing else. */
+function access(url: string, authorization: string): GitAccess {
   return {
-    url: repoGitUrl(organization, repo),
+    url,
     env: {
       GIT_CONFIG_COUNT: "2",
-      GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: `Authorization: ${basicAuthHeader(pat)}`,
-      // The request carries the PAT: it goes where it was sent and nowhere a redirect points.
+      GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: `Authorization: ${authorization}`,
+      // The request carries the credential: it goes where it was sent and nowhere a redirect points.
       GIT_CONFIG_KEY_1: "http.followRedirects", GIT_CONFIG_VALUE_1: "false",
       GIT_SSL_CAINFO: trustedCa(),
     },
   };
+}
+
+/** Access to a repository in Azure DevOps with the PAT, for a fetch and nothing else. */
+export function adoAccess(organization: string, repo: Pick<RepoConfig, "project" | "repository">, pat: string): GitAccess {
+  return access(repoGitUrl(organization, repo), basicAuthHeader(pat));
+}
+
+/** Access to a repository on GitHub with the factory's token, for a fetch and nothing else. */
+export function githubAccess(github: GitHub, repo: Pick<RepoConfig, "project" | "repository">): GitAccess {
+  if (!github.token) throw new Error("The factory has no GitHub token. Run bootstrap/deploy.sh --credentials to give it one.");
+  return access(githubGitUrl(github, repo), githubGitAuthHeader(github.token));
 }
 
 function git(dir: string, access: GitAccess, args: string[]): Promise<string> {
@@ -127,4 +139,9 @@ export async function changeFromGit(access: GitAccess, defaultBranch: string, br
 /** The same, for a repository in Azure DevOps. */
 export function getChange(organization: string, repo: RepoConfig, pat: string, branch: string, verdicts: unknown[] = [], openspecChange?: string): Promise<VerifiedChange> {
   return changeFromGit(adoAccess(organization, repo, pat), repo.defaultBranch, branch, verdicts, openspecChange);
+}
+
+/** The same, for a repository on GitHub. */
+export function getGitHubChange(github: GitHub, repo: RepoConfig, branch: string, verdicts: unknown[] = [], openspecChange?: string): Promise<VerifiedChange> {
+  return changeFromGit(githubAccess(github, repo), repo.defaultBranch, branch, verdicts, openspecChange);
 }

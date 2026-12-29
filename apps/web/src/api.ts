@@ -4,8 +4,14 @@ import type { Learning } from "@cf/shared/learning";
 import type { FactoryStatus, Goal, SavedInstruction, SessionEvent, TicketDetail, TicketList } from "@cf/shared/types";
 
 export interface FactoryInfo {
+  /** Empty for a factory on GitHub alone. */
   organization: string;
-  repos: Array<{ id: string; project: string; repository: string; defaultBranch: string; baseBranch?: string; review: boolean; plan: boolean; openspec: boolean }>;
+  /** Whether the factory has work items at all (an azureDevOps section in factory.yaml). */
+  workItems: boolean;
+  /** Where GitHub is, when any repository is there. */
+  github?: { url: string };
+  /** `project` is the Azure DevOps project, or on GitHub the owner. */
+  repos: Array<{ id: string; host: "azure-devops" | "github"; project: string; repository: string; defaultBranch: string; baseBranch?: string; review: boolean; plan: boolean; openspec: boolean }>;
   /** Which goals from a work item get the readiness check first where it is off for the repository (plan.workItems). */
   plan: { workItems: "off" | "unready" | "always" };
   /** The review of a change by a separate session (review in factory.yaml). */
