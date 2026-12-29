@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 # Applies the factory to the cluster. Safe to run again: it keeps the keys and
-# credentials that exist, unless you pass --credentials to enter new ones.
+# credentials that exist, unless you pass --credentials to enter all of them
+# again, or --credential <name> to replace one and keep the others
+# (github, copilot, azure-devops or sonarqube; it can be given more than once).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -f factory.yaml ] || { echo "error: no factory.yaml. Copy factory.example.yaml and fill it in." >&2; exit 1; }
+usage() { echo "usage: $0 [--credentials] [--credential github|copilot|azure-devops|sonarqube]... [--rotate-feed-cert]" >&2; exit 2; }
 new_credentials=false
 rotate_feed_cert=false
-for arg in "$@"; do
-  case "$arg" in
+replace=()
+while [ $# -gt 0 ]; do
+  case "$1" in
     --credentials) new_credentials=true ;;
+    --credential) [ $# -ge 2 ] || usage; replace+=("$2"); shift ;;
+    --credential=*) replace+=("${1#--credential=}") ;;
     --rotate-feed-cert) rotate_feed_cert=true ;;
-    *) echo "usage: $0 [--credentials] [--rotate-feed-cert]" >&2; exit 2 ;;
+    *) usage ;;
   esac
+  shift
 done
+# A name that is not one of the credentials is told now, before anything is applied.
+for name in ${replace[@]+"${replace[@]}"}; do
+  case "$name" in github|copilot|azure-devops|sonarqube) ;; *) echo "error: --credential $name: there is no credential by that name" >&2; usage ;; esac
+done
+[ -f factory.yaml ] || { echo "error: no factory.yaml. Copy factory.example.yaml and fill it in." >&2; exit 1; }
 
 kubectl apply -f deploy/namespaces.yaml
 
@@ -128,10 +139,17 @@ if $new_credentials || ! exists cf-credentials; then
     ${pat[@]+"${pat[@]}"} --from-literal=copilot-github-token="$copilot_token" ${sonar[@]+"${sonar[@]}"} \
     --dry-run=client -o yaml | kubectl apply -f -
   unset ado_pat github_token copilot_token sonar_token sonar pat
-elif $github && [ -z "$(kubectl -n cf-control get secret cf-credentials -o jsonpath='{.data.github-token}' 2>/dev/null)" ]; then
-  # The credentials are from before factory.yaml named GitHub: the broker would not start without this one.
-  echo "error: factory.yaml lists repositories on GitHub, and the factory has no token for them yet. Run: bootstrap/deploy.sh --credentials" >&2
-  exit 1
+else
+  # One credential replaced, the others kept (bootstrap/credential.sh). Without the Secret, or with
+  # --credentials, all of them were asked for above, this one among them.
+  for name in ${replace[@]+"${replace[@]}"}; do
+    bootstrap/credential.sh "$name"
+  done
+  if $github && [ -z "$(kubectl -n cf-control get secret cf-credentials -o jsonpath='{.data.github-token}' 2>/dev/null)" ]; then
+    # The credentials are from before factory.yaml named GitHub: the broker would not start without this one.
+    echo "error: factory.yaml lists repositories on GitHub, and the factory has no token for them yet. Run: bootstrap/deploy.sh --credential github" >&2
+    exit 1
+  fi
 fi
 
 # The SSH key and the pinned host keys for git with GitHub. The key there is stays, also with --credentials

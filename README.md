@@ -105,7 +105,11 @@ Everything below runs inside your WSL2 Ubuntu distribution, with systemd on.
 5. `bootstrap/open.sh`, then open http://localhost:8080 in Windows.
 
 The credentials, typed into `deploy.sh` and stored only as a Kubernetes
-Secret that the broker reads (it asks only for those your `factory.yaml` needs):
+Secret that the broker reads (it asks only for those your `factory.yaml` needs).
+A later run keeps them. `bootstrap/deploy.sh --credentials` asks for all of
+them again, and `bootstrap/deploy.sh --credential github` (or `copilot`,
+`azure-devops`, `sonarqube`; it can be given more than once) replaces that
+one and keeps the others:
 
 - An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) so that a session can see its pull request's builds (`factory-ci`) and a failed build can start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
@@ -405,7 +409,9 @@ broker reads it. It is not the Copilot token, and it goes to `github.url` and
 `github.apiUrl` only: no request that carries it follows a redirect, and a
 job's log, which GitHub serves from a signed address on another host, is
 fetched without it. When you add the `github` section to a factory that is
-already deployed, run `bootstrap/deploy.sh --credentials` once.
+already deployed, or when the token is renewed, run
+`bootstrap/deploy.sh --credential github`: it asks for this token only and
+keeps the other credentials.
 
 **Git over SSH**, for an organization that allows no other way to its
 repositories:
@@ -963,7 +969,8 @@ azureDevOps:
 ```
 
 The token is typed in when `bootstrap/deploy.sh` asks for it (run it with
-`--credentials` to add one to a factory that is already set up). Use a user
+`--credential sonarqube` to add one to a factory that is already set up; the
+other credentials are kept). Use a user
 token of an account with Browse permission on the projects and nothing more.
 
 In a session of a repository with a project, the agent is told about the
@@ -1468,6 +1475,13 @@ and its memory limit was not measured against one), and a start branch made
 over SSH in the end-to-end test (unit tests only). The end-to-end test runs
 GitHub's git over SSH by default; over https it is run with
 `E2E_GITHUB_GIT=https`.
+
+Replacing one credential (`bootstrap/deploy.sh --credential <name>`,
+`bootstrap/credential.sh`) is covered by tests with a stand-in `kubectl`: the
+patch names that one entry, and the credential is on no command line. The
+patch as it is given to `kubectl` was tried with a real `kubectl` on a file,
+and the deploy script was run through with the flag against a stand-in. It
+has not been run against a cluster.
 
 The start branch is covered by unit tests and by the end-to-end test with a
 scripted agent: a task cut from a picked branch got a pull request into that
