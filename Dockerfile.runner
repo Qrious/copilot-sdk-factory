@@ -11,7 +11,8 @@
 # which is what `dotnet new globaljson` writes, accepts only 10.0.1xx SDKs and
 # fails on a newer band with "compatible .NET SDK was not found". Add an older
 # release if a repository still needs it, for example:
-# --build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx". Empty leaves .NET out.
+# --build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx" (bootstrap/build-images.sh
+# passes DOTNET_CHANNELS from its environment). Empty leaves .NET out.
 ARG NODE_IMAGE=node:24-bookworm-slim
 FROM ${NODE_IMAGE}
 ARG DOTNET_CHANNELS="10.0 10.0.1xx"

@@ -8,8 +8,17 @@ cd "$(dirname "$0")/.."
 # looks for them on a public registry. IMAGE_REGISTRY names another one; give
 # bootstrap/deploy.sh the same value.
 registry="${IMAGE_REGISTRY:-localhost}"
+# DOTNET_CHANNELS names the .NET SDKs of the session image, in place of the ones Dockerfile.runner
+# installs by itself (10.0 and 10.0.1xx). A repository whose global.json asks for another release or
+# feature band needs it in the image: DOTNET_CHANNELS="9.0.3xx 10.0 10.0.1xx" bootstrap/build-images.sh
+runner_args=()
+if [ -n "${DOTNET_CHANNELS+set}" ]; then
+  case "$DOTNET_CHANNELS" in *[!0-9x.\ ]*) echo "error: DOTNET_CHANNELS is a list of SDK channels with spaces between them, such as \"9.0.3xx 10.0 10.0.1xx\", not \"$DOTNET_CHANNELS\"" >&2; exit 1 ;; esac
+  runner_args+=(--build-arg "DOTNET_CHANNELS=$DOTNET_CHANNELS")
+  echo "The session image gets the .NET SDKs: ${DOTNET_CHANNELS:-none}"
+fi
 docker build -f Dockerfile.control -t "$registry/copilot-factory/control:dev" .
-docker build -f Dockerfile.runner -t "$registry/copilot-factory/runner:dev" .
+docker build -f Dockerfile.runner ${runner_args[@]+"${runner_args[@]}"} -t "$registry/copilot-factory/runner:dev" .
 # One image at a time. Both in one archive has been seen to leave the runner's
 # name on the control image after the import, and a session then starts the wrong program.
 for image in control runner; do

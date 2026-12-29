@@ -79,6 +79,22 @@ const dotnet: RunDotnet = (args, cwd) => new Promise((resolve) => {
 });
 
 /**
+ * What to do when dotnet says that the repository's global.json asks for an
+ * SDK the session image does not have, from what dotnet wrote; undefined for
+ * any other failure. The SDKs of the image are chosen when it is built.
+ */
+export function sdkMissing(output: string): string | undefined {
+  if (!/compatible \.NET SDK was not found|aka\.ms\/dotnet\/sdk-not-found/i.test(output)) return undefined;
+  const version = /Requested SDK version:\s*(\d+\.\d+\.\d+[\w.-]*)/.exec(output)?.[1] ?? /Install the \[(\d+\.\d+\.\d+[\w.-]*)\] \.NET SDK/.exec(output)?.[1];
+  const band = version && /^(\d+\.\d+\.\d)\d\d/.exec(version)?.[1];
+  const asked = version ? `the .NET SDK ${version}` : "a .NET SDK";
+  const how = band
+    ? `Build the session image with it and start the task again, for example: DOTNET_CHANNELS="${band}xx 10.0 10.0.1xx" bootstrap/build-images.sh`
+    : "Build the session image with it (DOTNET_CHANNELS, see bootstrap/build-images.sh) and start the task again";
+  return `this repository's global.json asks for ${asked}, and the session image has none that it accepts. That holds for a build or a test run in the session too. ${how}`;
+}
+
+/**
  * Formats the goal's changed files and commits what that changed. `since` is
  * what the goal's commits are counted from (the branch the session started
  * on). A configured .editorconfig is put in the repository's root for the
@@ -107,7 +123,7 @@ export async function runDotnetFormat(format: DotnetFormat, workRoot: string, wo
   if (result.code !== 0) {
     // Half a formatting run is not kept.
     await git(workspace, ["checkout", "--", ...files]).catch(() => {});
-    return { files: files.length, changed: [], problem: `dotnet format ended with code ${result.code}: ${result.output.split("\n").slice(-6).join("\n").slice(0, 800)}` };
+    return { files: files.length, changed: [], problem: sdkMissing(result.output) ?? `dotnet format ended with code ${result.code}: ${result.output.split("\n").slice(-6).join("\n").slice(0, 800)}` };
   }
   const changed = (await git(workspace, ["diff", "--name-only", "--", ...files])).stdout.split("\n").filter(Boolean);
   if (changed.length === 0) return { files: files.length, changed };

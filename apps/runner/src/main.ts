@@ -11,6 +11,7 @@ import { Broker } from "./broker.ts";
 import { nodeGuard } from "./fence.ts";
 import { runReview, type Reviewer } from "./review.ts";
 import { runScripted, scriptedPlanner, scriptedReviewer } from "./scripted.ts";
+import { explain } from "./problem.ts";
 import { trustFactoryAuthority } from "./trust.ts";
 import { trustPackageSigning } from "./signingTrust.ts";
 import { dockerState, setUpApp, stopApp } from "./app.ts";
@@ -321,7 +322,7 @@ async function run(assignment: Assignment): Promise<SessionResult> {
 }
 
 // The session token must not travel into the UI inside an error message.
-const scrub = (error: unknown) => (error instanceof Error ? error.message : String(error)).split(sessionToken).join("[session token]");
+const scrub = (error: unknown) => explain((error instanceof Error ? error.message : String(error)).split(sessionToken).join("[session token]"));
 
 let result: SessionResult | undefined;
 let report: ReviewReport | undefined;

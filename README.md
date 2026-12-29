@@ -1633,7 +1633,7 @@ notes under `docs/spikes/` yet):
 - The permission handler never asks a person: a command is refused by a rule or it runs.
 - Goals start from tickets by hand on the board; there is no automatic intake (`factory:ready` tags, claiming) and no write-back of state or comments to Azure DevOps yet.
 - A `nuget.config` that names a feed by its ID instead of its name is refused. npm feeds on Azure Artifacts should work the same way but have not been tried.
-- The session image has the newest .NET 10 SDK and the newest 10.0.1xx one, for repositories whose `global.json` pins `10.0.100` with `latestPatch`. For another release or feature band, build the runner with, for example, `--build-arg DOTNET_CHANNELS="8.0 10.0 10.0.1xx"`. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
+- The session image has the newest .NET 10 SDK and the newest 10.0.1xx one, for repositories whose `global.json` pins `10.0.100` with `latestPatch`. For another release or feature band, name all the SDKs the image should have when you build it, for example `DOTNET_CHANNELS="9.0.3xx 10.0 10.0.1xx" bootstrap/build-images.sh` (a `global.json` that pins `9.0.306` accepts the 9.0.3xx band). When a repository asks for an SDK the image lacks, the board says which one and repeats this command; the image script's handling of `DOTNET_CHANNELS` is tested with a stand-in `docker`, and no image with an SDK other than .NET 10 has been built from here. For other toolchains, build an image `FROM copilot-factory/runner:dev` and set it as `RUNNER_IMAGE` in `deploy/api.yaml`.
 
 ## Repository layout
 

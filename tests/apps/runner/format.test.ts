@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { editorconfigSection, editorconfigSource, formatArgs, formattable, runDotnetFormat, shareEditorconfig, type RunDotnet } from "../../../apps/runner/src/format.ts";
+import { editorconfigSection, editorconfigSource, formatArgs, formattable, runDotnetFormat, sdkMissing, shareEditorconfig, type RunDotnet } from "../../../apps/runner/src/format.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -115,4 +115,44 @@ test("a session is told where the shared code style is, and only when there is o
   assert.match(told, /# Code style/);
   assert.match(told, /the \.editorconfig at \/work\/\.editorconfig, in the folder above the repository/);
   assert.match(told, /Do not copy it into the repository/);
+});
+
+/** What dotnet writes when global.json asks for an SDK that is not installed (the list of installed ones comes last, as dotnet prints it). */
+const NO_SDK = [
+  "The command could not be loaded, possibly because:",
+  "  * You intended to execute a .NET application:",
+  "      The application 'format' does not exist or is not a managed .dll or .exe.",
+  "  * You intended to execute a .NET SDK command:",
+  "      A compatible .NET SDK was not found.",
+  "",
+  "Requested SDK version: 9.0.306",
+  "global.json file: /work/orders/global.json",
+  "",
+  "Installed SDKs:",
+  "",
+  "Install the [9.0.306] .NET SDK or update [/work/orders/global.json] to match an installed SDK.",
+  "",
+  "Learn about SDK resolution:",
+  "https://aka.ms/dotnet/sdk-not-found",
+  "10.0.101 [/usr/share/dotnet/sdk]",
+].join("\n");
+
+test("an SDK that global.json asks for and the image lacks is said with the version and how to get it into the image", () => {
+  const said = sdkMissing(NO_SDK)!;
+  assert.match(said, /global\.json asks for the \.NET SDK 9\.0\.306, and the session image has none that it accepts/);
+  // Its feature band, beside the ones the image has by itself.
+  assert.match(said, /DOTNET_CHANNELS="9\.0\.3xx 10\.0 10\.0\.1xx" bootstrap\/build-images\.sh/);
+  // From the last lines alone, which is all an older runner kept.
+  assert.match(sdkMissing("Installed SDKs:\nInstall the [8.0.404] .NET SDK or update [/work/orders/global.json] to match an installed SDK.\nLearn about SDK resolution: https://aka.ms/dotnet/sdk-not-found")!, /the \.NET SDK 8\.0\.404.*DOTNET_CHANNELS="8\.0\.4xx /);
+  // Without a version it still says where the SDKs are chosen.
+  assert.match(sdkMissing("A compatible .NET SDK was not found.")!, /asks for a \.NET SDK.*DOTNET_CHANNELS, see bootstrap\/build-images\.sh/);
+  // Any other failure is not this one.
+  assert.equal(sdkMissing("error MSB1011: more than one project file"), undefined);
+});
+
+test("dotnet format: a missing SDK is reported as that, in place of the end of dotnet's output", async () => {
+  const { root, workspace } = workFolder();
+  const formatted = await runDotnetFormat({ whitespaceOnly: false }, root, workspace, "main", async () => ({ code: 155, output: NO_SDK }));
+  assert.match(formatted.problem!, /asks for the \.NET SDK 9\.0\.306/);
+  assert.ok(!formatted.problem!.includes("ended with code"));
 });
