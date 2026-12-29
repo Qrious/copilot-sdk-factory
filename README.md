@@ -11,7 +11,7 @@ in code. Everything around that is about keeping the agent fenced in and a
 person in charge:
 
 - **Sandboxed sessions.** Each session is a pod under [Sysbox](https://github.com/nestybox/sysbox) in k3s, with no inbound traffic and one way out: an egress gateway that only lets allowlisted host names through.
-- **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and the token for repositories on GitHub, and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
+- **No credentials in the sandbox.** A broker holds the Azure DevOps PAT and the token for repositories on GitHub (and the SSH key, where git with GitHub goes over SSH), and proxies git, pull requests and private package feeds. A session gets a token that works only at the broker, for one repository, for the length of the session.
 - **A permission handler.** Every tool call the agent makes is checked against rules (a short list of things that are never done in a session; everything else is allowed inside the fence) and recorded.
 - **Loop controls.** A cap on draft pull requests waiting for review (backpressure), a stop trigger after repeated failures, and a pause button.
 
@@ -109,7 +109,7 @@ Secret that the broker reads (it asks only for those your `factory.yaml` needs):
 
 - An **Azure DevOps PAT** with Work Items (read & write), Code (read & write) and Packaging (read), and Build (read) so that a session can see its pull request's builds (`factory-ci`) and a failed build can start a fix session (`feedback.builds`).
 - A **GitHub token for Copilot**, from the account whose Copilot licence the sessions use.
-- With repositories under `github` in `factory.yaml`: a **GitHub token for those repositories**, a fine-grained personal access token limited to them, with Contents (read and write), Pull requests (read and write) and Actions (read). See [Repositories on GitHub](#repositories-on-github). A factory on GitHub alone is asked for no Azure DevOps PAT.
+- With repositories under `github` in `factory.yaml`: a **GitHub token for those repositories**, a fine-grained personal access token limited to them, with Contents (read and write), Pull requests (read and write) and Actions (read). See [Repositories on GitHub](#repositories-on-github). A factory on GitHub alone is asked for no Azure DevOps PAT. With `github.git: ssh`, an **SSH key for GitHub** as well, which `bootstrap/deploy.sh` makes: you add its public key to your GitHub account.
 
 #### When your organization refuses PATs
 
@@ -300,6 +300,8 @@ wrong value stops the services at start with a message that names the key.
 | `session.memory`, `session.cpu` | `4Gi`, `2` | The pod's limits for this repository, as Kubernetes quantities (`8Gi`, `"4"`) |
 | `github.url` | `https://github.com` | Where GitHub is: set it for a GitHub Enterprise Server. Git goes here |
 | `github.apiUrl` | `https://api.github.com`, or `<url>/api/v3` | The REST API |
+| `github.git` | `https` | How the broker reaches GitHub for git: `https` with the token, or `ssh` with a key of the factory's own (`bootstrap/github-ssh.sh`). Sessions see no difference |
+| `github.ssh` | the host of `github.url`, port 22 | With `git: ssh`: `{ host, port }` of the SSH host, such as `{ host: ssh.github.com, port: 443 }` |
 | `github.repos[]` | none | Repositories on GitHub. Each takes every repository setting above, with `owner` in place of `project`, and the two rows below |
 | `ci` (on a GitHub repository) | `github-actions` | Where the builds of its pull requests are read: `github-actions`, `azure-pipelines`, a list of both, or `false` for none |
 | `pipelines.project` (on a GitHub repository) | required with `azure-pipelines` | The Azure DevOps project whose pipelines build this repository; needs the `azureDevOps` section |
@@ -404,6 +406,54 @@ broker reads it. It is not the Copilot token, and it goes to `github.url` and
 job's log, which GitHub serves from a signed address on another host, is
 fetched without it. When you add the `github` section to a factory that is
 already deployed, run `bootstrap/deploy.sh --credentials` once.
+
+**Git over SSH**, for an organization that allows no other way to its
+repositories:
+
+```yaml
+github:
+  git: ssh
+  # ssh: { host: ssh.github.com, port: 443 }   # when port 22 is closed where the factory runs
+```
+
+The broker then reaches GitHub for everything git with an SSH key of the
+factory's own: fetch, push, a branch's tip and a new branch. Sessions notice
+nothing: they still clone from the broker over HTTP with their session token,
+hold no key, and can push only to their goal's branch. Behind that, the
+broker keeps a copy of each repository, brings it up to date from GitHub
+before it lists the branches to a session, and answers the fetch from the
+copy. A push is read as every push is, taken into the copy, and sent on to
+GitHub before it counts; when GitHub refuses it (a protected branch, say),
+the session's push fails with what GitHub said. A push is one update of the
+goal's branch, of at most 512 MB, and when it had to wait its turn the broker
+asks again whether its session still runs before it sends anything on. Each
+git request has a longest time (a fetch thirty minutes, a push ten), after
+which git and what it started are stopped.
+
+`bootstrap/deploy.sh` sets it up through `bootstrap/github-ssh.sh`: it makes
+a key pair, stores it as the Secret `cf-github-ssh`, and prints the public
+key. Add that to the GitHub account the factory works as (Settings, SSH and
+GPG keys, as an authentication key), and where the organization uses single
+sign-on, authorize the key for it (Configure SSO, beside the key). The host
+keys of the SSH host are pinned at the same moment: taken from your own
+`~/.ssh/known_hosts` when it has them, else read from the host and shown to
+you with their fingerprints, to compare with the ones GitHub publishes before
+you say yes. The broker connects to no host whose key is not among them, and
+reads nothing of anyone's SSH configuration. `bootstrap/github-ssh.sh
+--new-key` makes another key, and `--key <file>` takes one you made (without
+a passphrase: the broker cannot type one).
+
+The token is still needed, because pull requests, comments and builds are
+GitHub's API, which has no SSH. With `git: ssh` it needs Pull requests (read
+and write) and Actions (read), and no longer Contents.
+
+What it costs: the first fetch of a repository takes as long as a full clone
+of it, since the broker's copy has the whole history, and the copies take
+that much disk on the node (an `emptyDir` of the broker's pod, made again
+from GitHub when the pod is replaced). For a very large repository, raise the
+broker's memory limit in `deploy/broker.yaml`. A repository that names its
+submodules by SSH address is not helped by this: sessions fetch no
+submodules.
 
 **Work items** stay in Azure DevOps. With both sections a goal on a GitHub
 repository can still come from a ticket: its pull request then names the item
@@ -1232,6 +1282,7 @@ but a shell command can be written in more ways than its rules can read.
 - OAuth tokens for MCP servers stay in the API. It does the sign-in (PKCE, a state that lasts ten minutes and is used up by the first callback that names it, `https` addresses only, no redirect followed), stores the tokens with the server's record, and gives the broker only a current access token as a header. Refresh tokens and client secrets go nowhere else, and none of it is returned to the board.
 - Production branches are protected by Azure DevOps branch policies, or on GitHub by branch protection or rulesets. The factory opens pull requests; it never merges.
 - The GitHub token goes to GitHub only. Requests that carry it follow no redirect; the log of a GitHub Actions job, which GitHub hands out at a signed address on another host, is fetched without it; and a repository that was renamed or moved is refused, not followed.
+- With `github.git: ssh`, the SSH key for GitHub is in the broker only, as a Secret of its own. It is shown to one host, whose host keys were pinned when the factory was set up; the broker's `ssh` reads no configuration file, uses no agent and no other key, and never asks. A session holds no key and speaks no SSH: it fetches from the broker's copy of the repository, and its push is read by the broker and sent on to GitHub only for the goal's own branch.
 - A review session's token is marked as one. The broker forwards only `git fetch` for it, gives it no MCP server, and takes a review from it and not a result. Its verdict is checked and judged by the API, outside the pod, on facts the broker got from its own fetch of the branch. Whether a second reviewer is needed is decided there too. A reviewer gets no instructions meant for the author and no repository alongside.
 - A session token is for one session of one goal. Once that session has reported, or the next one has started, the broker and the API refuse it, though it has not expired. So an author's token cannot push or report while its change is being reviewed.
 - The broker takes the session's token and the Copilot token out of everything a pod sends on to the board (events, results, review reports), whatever the runner already took out.
@@ -1251,7 +1302,7 @@ Phase 1, the walking skeleton, is built:
 - Five views: **Line** (what needs you, your backlog with each item's readiness, and the goals under Check, Build, Review, Yours and With reviewers; a goal opens as a page with its conversation), **Needs you** (answers and plans to give, held reviews, pull requests to review, sessions that ended without one, a stop trigger; a pull request with its reviewers is left out, and anything can be dismissed with a reason and put back), **Learning** (the autonomy rate per week and what your corrections say), **Metrics** (the autonomy rate, speed, where goal time goes, follow-ups per merged pull request, failures by cause, tokens; weekly and per repository) and **Settings** (limits, pause, repositories, tickets, feeds, saved instructions). In light and dark, looked at on the simulated board only; the reviewers' votes there are made up, and reading them from real Azure DevOps has not been tried.
 - Private, git-ignored instructions for every session or per repository, and a base branch per repository for code that needs changes to run here.
 - Repositories alongside from Azure DevOps or from a local clone on this machine, both fetch only.
-- Repositories on GitHub beside those in Azure DevOps, or GitHub alone: git through the broker with a token of its own, draft pull requests, comments, a pull request's standing, branches, and its builds from GitHub Actions, from pipelines in Azure DevOps, or both. Not built: a GitHub App in place of a person's token, GitHub Issues as work items, and GitHub Packages as a feed.
+- Repositories on GitHub beside those in Azure DevOps, or GitHub alone: git through the broker with a token of its own, draft pull requests, comments, a pull request's standing, branches, and its builds from GitHub Actions, from pipelines in Azure DevOps, or both. Git with GitHub over SSH, with a key only the broker holds, for an organization that allows no other way (`github.git: ssh`). Not built: a GitHub App in place of a person's token, a deploy key per repository in place of a key on a person's account, submodules, GitHub Issues as work items, and GitHub Packages as a feed.
 - The fence: namespaces, network policies, quota, the admission policy, the egress gateway, the broker with git and feed proxies.
 - The permission handler in one mode: a never list, the paths only a person changes, the rules of a session that only reads; everything else is allowed inside the fence. The classifier and asking a person, which the design describes, are not built.
 - Loop controls: backpressure, stop trigger, pause and resume, stop per goal.
@@ -1368,6 +1419,55 @@ DevOps that build a GitHub repository, where the `repositoryId` and
 `repositoryType` the builds are asked with come from the Builds reference.
 A review session and a goal built from an OpenSpec change were not run on a
 GitHub repository in the end-to-end test; they use the same broker routes.
+
+Git with GitHub over SSH (`github.git: ssh`) is covered by unit tests with
+real git on both ends and a stand-in for the `ssh` program (a session's
+shallow clone and fetch through the broker, a push to the goal's branch
+arriving on the other side, a push elsewhere refused before anything is
+sent, a push the other side refuses failing with its words and leaving the
+branch alone, a forced push after a rebase, the repository alongside fetched
+only, a branch's tip and a new branch, the broker's own look at a branch),
+by tests of `bootstrap/github-ssh.sh` with a stand-in `kubectl` and
+`ssh-keyscan`, and by the end-to-end test, where the GitHub step now runs
+over SSH: the broker's OpenSSH client, with its key from a mounted Secret and
+a pinned host key, against an OpenSSH server beside the fake GitHub. There a
+task was cloned, pushed and ended in a draft pull request, a second session
+pushed again, the repository alongside was fetched and never pushed to, and
+no git request reached the fake GitHub over https. In Docker, the same client
+was also seen to refuse a host key other than the pinned one and to be
+refused with a key the server does not know, each said in plain words.
+The change was reviewed for security twice by a second model (OpenAI's,
+through the Codex CLI), the second time on the fixes for the first. It found
+no way past the branch rule, no code run in the broker and no way to the key.
+What it did find is fixed, with a test each unless said otherwise:
+
+- No bound on what a session could make the broker's git do. Now: a largest
+  push, a longest time per request after which git and what it started are
+  stopped, one fetch from GitHub running and one waiting however often it is
+  asked for, a limit on what waits for one copy and on the git processes
+  answering at once (these two limits have no test of their own), and a size
+  limit on the volume of the copies. The limits on time and on processes now
+  hold for repositories alongside from a local clone as well.
+- A push that waited its turn was sent on after its session had ended.
+- A new branch could be made at an object that only the broker's copy held.
+- Two updates of one branch in one push could leave GitHub at the first while
+  the push was refused.
+- A token that outlived its session could still fetch a repository alongside
+  (on either host, and from before this change).
+- What git wrote when it failed could show a session the address the broker
+  pushes to, or a folder of the broker. It goes to the broker's log now.
+
+A review by a model is not an audit by a person, and its second pass did not
+run the tests or try the cases against a cluster.
+**It has not met GitHub's own SSH**: not github.com, not `ssh.github.com` on
+port 443, not a GitHub Enterprise Server, and not an organization with single
+sign-on, where a key must be authorized before it works. Not tried either:
+`bootstrap/deploy.sh` and `bootstrap/github-ssh.sh` against a real cluster
+and a real host, a large repository (the broker's copy has the whole history,
+and its memory limit was not measured against one), and a start branch made
+over SSH in the end-to-end test (unit tests only). The end-to-end test runs
+GitHub's git over SSH by default; over https it is run with
+`E2E_GITHUB_GIT=https`.
 
 The start branch is covered by unit tests and by the end-to-end test with a
 scripted agent: a task cut from a picked branch got a pull request into that

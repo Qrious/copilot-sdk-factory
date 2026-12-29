@@ -9,8 +9,9 @@ import { scrub } from "./scrub.ts";
 import { SonarError, sonarReport, sonarRule } from "./sonarqube.ts";
 import { loadInstructions, withSaved } from "./instructions.ts";
 import { getTicket, listTickets, today } from "./tickets.ts";
-import { adoUpstream, gitUpstreamPath, proxyGit } from "./gitProxy.ts";
-import { githubHost, type RepoHostApi } from "./hosts.ts";
+import { adoUpstream, gitUpstreamPath } from "./gitProxy.ts";
+import { githubHost, serveGit, type RepoHostApi } from "./hosts.ts";
+import type { SshGit } from "./sshGit.ts";
 import { localRepoDir, serveLocalGit } from "./localGit.ts";
 import { mcpTarget, proxyMcp, sessionCatalog, type CatalogForRepo } from "./mcpProxy.ts";
 
@@ -23,6 +24,8 @@ export interface BrokerOptions {
   adoPat: string | (() => string);
   /** The token for the repositories on GitHub, when factory.yaml lists any. */
   githubToken?: string;
+  /** With github.git: ssh: the key and the folder for the broker's copies. Git with GitHub then goes over SSH. */
+  githubSsh?: SshGit;
   /** Replaceable in tests: what the broker does on GitHub. */
   github?: Partial<RepoHostApi>;
   copilotToken: string;
@@ -145,7 +148,7 @@ export function brokerServer(options: BrokerOptions): Server {
     // As it is now. One that is missing or expired is refused where it is used, in words (adoAuth.ts).
     const adoPat = typeof adoCredential === "function" ? adoCredential() : adoCredential;
     // Each repository's own host: Azure DevOps, or GitHub for those listed under `github`.
-    const hosts = { ado: adoHost(adoPat), github: githubHost(config, options.githubToken ?? "", adoPat, options.github) };
+    const hosts = { ado: adoHost(adoPat), github: githubHost(config, options.githubToken ?? "", adoPat, options.github, options.githubSsh) };
     const hostFor = (repo: { host?: "azure-devops" | "github" }): RepoHostApi => (hostOf(repo) === "github" ? hosts.github : hosts.ado);
     const noWorkItems = "This factory has no azureDevOps section in factory.yaml, so it has no work items";
     const url = new URL(req.url ?? "/", "http://broker");
@@ -292,7 +295,9 @@ export function brokerServer(options: BrokerOptions): Server {
       if (!target) throw new HttpError(404, "No such repository alongside");
       const upstreamPath = gitUpstreamPath(req.method ?? "", along[3]!, url.searchParams, true);
       if (!upstreamPath) throw new HttpError(403, "Repositories alongside are read only: only git fetch is forwarded");
-      if (target.local === undefined) return proxyGit(req, res, hostFor(target).git(target), upstreamPath);
+      // Only while its session runs, as for its own repository.
+      await running(claims);
+      if (target.local === undefined) return serveGit(req, res, hostFor(target).git(target), upstreamPath);
       // A clone on this machine: served by git itself, with no credential involved.
       const dir = localRepoDir(options.localReposDir ?? "/var/lib/factory/local-repos", target.local);
       if (!dir) throw new HttpError(404, `No git repository "${target.local}" in the local-repos folder. Put a clone there and run bootstrap/deploy.sh (see local-repos/README.md).`);
@@ -312,7 +317,7 @@ export function brokerServer(options: BrokerOptions): Server {
       const repo = repoFor(claims);
       if (upstreamPath === "/git-receive-pack" && (goal.branch === repo.defaultBranch || goal.branch === repo.baseBranch)) throw new HttpError(403, `A session never pushes to ${goal.branch}`);
       // A push goes to the goal's own branch and nowhere else.
-      return proxyGit(req, res, hostFor(repo).git(repo), upstreamPath, goal.branch);
+      return serveGit(req, res, hostFor(repo).git(repo), upstreamPath, goal.branch, () => running(claims));
     }
 
     // Remote MCP servers: only those switched on for this session's repository.

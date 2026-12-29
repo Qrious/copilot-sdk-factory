@@ -13,7 +13,9 @@ metadata:
 spec:
   selector: { app.kubernetes.io/name: fake-ado }
   ports:
-    - { port: 443, targetPort: 8443 }
+    - { name: https, port: 443, targetPort: 8443 }
+    # The fake GitHub's SSH side (e2e/fake-ssh), for github.git: ssh.
+    - { name: ssh, port: 22, targetPort: 2222 }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -44,6 +46,8 @@ spec:
               valueFrom: { secretKeyRef: { name: fake-ado, key: github-token } }
             - { name: FAKE_GITHUB_REPOS, value: "contoso/web,contoso/web-style" }
             - { name: FAKE_FEEDS, value: "Source/internal,Source/secret" }
+            # Shared with the SSH server below, which answers git on the same repositories.
+            - { name: REPO_ROOT, value: /repos }
           ports:
             - { containerPort: 8443 }
           readinessProbe:
@@ -52,7 +56,25 @@ spec:
           volumeMounts:
             - { name: server, mountPath: /fake, readOnly: true }
             - { name: tls, mountPath: /tls, readOnly: true }
+            - { name: repos, mountPath: /repos }
+        # GitHub's SSH side: an OpenSSH server that runs git's two services on the fake GitHub's
+        # repositories, for the one key the test gave the broker.
+        - name: ssh
+          image: localhost/copilot-factory/e2e-ssh:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { containerPort: 2222 }
+          readinessProbe:
+            tcpSocket: { port: 2222 }
+            periodSeconds: 2
+          volumeMounts:
+            - { name: ssh, mountPath: /ssh, readOnly: true }
+            - { name: repos, mountPath: /repos }
       volumes:
+        - name: repos
+          emptyDir: {}
+        - name: ssh
+          secret: { secretName: fake-ssh }
         - name: server
           configMap: { name: fake-ado-server }
         - name: tls

@@ -85,6 +85,9 @@ spec:
             - { name: INSTRUCTIONS_DIR, value: /etc/factory-instructions }
             - { name: EXTRA_CA_DIR, value: /etc/extra-ca }
             - { name: LOCAL_REPOS_DIR, value: /var/lib/factory/local-repos }
+            # With github.git: ssh: the key and pinned host keys, and where the broker keeps its copies of the repositories.
+            - { name: GITHUB_SSH_DIR, value: /etc/github-ssh }
+            - { name: GIT_MIRROR_DIR, value: /var/lib/factory/git-mirrors }
           ports:
             - { containerPort: 8080 }
             - { containerPort: 8443 }
@@ -102,6 +105,8 @@ spec:
             - { name: extra-ca, mountPath: /etc/extra-ca, readOnly: true }
             - { name: ado-token, mountPath: /etc/ado-token, readOnly: true }
             - { name: local-repos, mountPath: /var/lib/factory/local-repos, readOnly: true }
+            - { name: github-ssh, mountPath: /etc/github-ssh, readOnly: true }
+            - { name: git-mirrors, mountPath: /var/lib/factory/git-mirrors }
       volumes:
         - name: config
           configMap: { name: factory-config }
@@ -118,6 +123,16 @@ spec:
         # Extra certificate authorities, such as a company's TLS-inspecting proxy (certificates/, git-ignored).
         - name: extra-ca
           configMap: { name: cf-extra-ca, optional: true }
+        # With github.git: ssh: the factory's SSH key for GitHub and the host keys it accepts, made by
+        # bootstrap/github-ssh.sh. Read by ssh at each connection, so a new key needs no restart.
+        - name: github-ssh
+          secret: { secretName: cf-github-ssh, optional: true }
+        # The broker's copies of the repositories it reaches over SSH. Sessions fetch from these and push into
+        # them; a copy is made again from GitHub when the pod is replaced. Empty without github.git: ssh.
+        # The limit keeps a copy that grew out of hand from filling the node's disk: over it the pod is
+        # replaced and the copies are made again. Raise it for repositories that are larger together.
+        - name: git-mirrors
+          emptyDir: { sizeLimit: 20Gi }
         # Clones on this machine for repositories alongside (local-repos/, git-ignored).
         - name: local-repos
           persistentVolumeClaim: { claimName: cf-local-repos, readOnly: true }

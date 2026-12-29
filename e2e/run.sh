@@ -55,9 +55,11 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   docker build -q -f Dockerfile.control -t "localhost/copilot-factory/control:$TAG" .
   docker build -q -f Dockerfile.runner -t "localhost/copilot-factory/runner:$TAG" .
 fi
+# The fake GitHub's SSH server, on the control image (seconds, and from the cache after the first time).
+docker build -q -f e2e/fake-ssh/Dockerfile --build-arg "BASE=localhost/copilot-factory/control:$TAG" -t localhost/copilot-factory/e2e-ssh:dev e2e/fake-ssh >/dev/null
 # Only when it is not here yet: a pull that cannot reach the registry would hold up a run that does not need it.
 docker image inspect postgres:17 >/dev/null 2>&1 || docker pull -q postgres:17 >/dev/null
-docker save "localhost/copilot-factory/control:$TAG" "localhost/copilot-factory/runner:$TAG" postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
+docker save "localhost/copilot-factory/control:$TAG" "localhost/copilot-factory/runner:$TAG" localhost/copilot-factory/e2e-ssh:dev postgres:17 | docker exec -i "$NAME" ctr -n k8s.io images import - >/dev/null
 if [ "$TAG" != "dev" ]; then
   for image in control runner; do
     docker exec "$NAME" ctr -n k8s.io images tag --force "localhost/copilot-factory/$image:$TAG" "localhost/copilot-factory/$image:dev" >/dev/null
@@ -93,13 +95,24 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=copilot-factory e2e
 bootstrap/signing-certs.sh "$WORK/signing" "$WORK/signing-ca"
 kubectl -n cf-sessions create configmap cf-nuget-signing-ca --from-file="$WORK/signing-ca" >/dev/null
 kubectl -n cf-fake-ado create secret generic fake-ado --from-literal=pat="$pat" --from-literal=github-token="$github_token" >/dev/null
+# Git with the fake GitHub over SSH: a key for the broker, which the fake's SSH server takes, and that
+# server's host key, pinned for the broker. What bootstrap/github-ssh.sh makes in a real setup.
+ssh-keygen -q -t ed25519 -N "" -C "copilot-factory e2e" -f "$WORK/ssh-key"
+ssh-keygen -q -t ed25519 -N "" -C "fake GitHub" -f "$WORK/ssh-host-key"
+echo "fake-ado.cf-fake-ado.svc.cluster.local $(cut -d' ' -f1,2 "$WORK/ssh-host-key.pub")" > "$WORK/known_hosts"
+kubectl -n cf-control create secret generic cf-github-ssh --from-file=key="$WORK/ssh-key" --from-file=key.pub="$WORK/ssh-key.pub" --from-file=known_hosts="$WORK/known_hosts" >/dev/null
+kubectl -n cf-fake-ado create secret generic fake-ssh --from-file=host_key="$WORK/ssh-host-key" --from-file=authorized_keys="$WORK/ssh-key.pub" >/dev/null
 kubectl -n cf-fake-ado create secret tls fake-ado-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
 kubectl -n cf-fake-ado create configmap fake-ado-server --from-file=server.ts=e2e/fake-ado/server.ts >/dev/null
 bootstrap/feed-proxy-cert.sh "$WORK/feed-proxy"
 kubectl -n cf-control create secret tls cf-feed-proxy-tls --cert="$WORK/feed-proxy/tls.crt" --key="$WORK/feed-proxy/tls.key" >/dev/null
 kubectl -n cf-sessions create configmap cf-session-trust --from-file=ca.crt="$WORK/feed-proxy/ca.crt" >/dev/null
 kubectl -n cf-control create configmap factory-instructions --from-file=e2e/instructions/ >/dev/null
-kubectl -n cf-control create configmap factory-config --from-file=factory.yaml=e2e/factory.yaml >/dev/null
+# GitHub's git over SSH unless E2E_GITHUB_GIT=https, which is git over https with the token.
+GITHUB_GIT="${E2E_GITHUB_GIT:-ssh}"
+case "$GITHUB_GIT" in ssh|https) ;; *) echo "E2E_GITHUB_GIT is ssh or https, not $GITHUB_GIT" >&2; exit 2 ;; esac
+if [ "$GITHUB_GIT" = ssh ]; then cp e2e/factory.yaml "$WORK/factory.yaml"; else grep -v '# only with E2E_GITHUB_GIT=ssh$' e2e/factory.yaml > "$WORK/factory.yaml"; fi
+kubectl -n cf-control create configmap factory-config --from-file=factory.yaml="$WORK/factory.yaml" >/dev/null
 kubectl -n cf-egress create configmap egress-allowlist --from-file=allowlist.txt=apps/egress/allowlist.txt >/dev/null
 
 say "A local repository for sessions to clone alongside"
@@ -132,7 +145,7 @@ until curl -fsS "http://localhost:${API_PORT}/api/factory" >/dev/null 2>&1; do s
 
 say "Checks"
 status=0
-E2E_API="http://localhost:${API_PORT}" E2E_ADO="https://localhost:${ADO_PORT}" NODE_EXTRA_CA_CERTS="$WORK/ca.crt" \
+E2E_API="http://localhost:${API_PORT}" E2E_ADO="https://localhost:${ADO_PORT}" E2E_GITHUB_GIT="$GITHUB_GIT" NODE_EXTRA_CA_CERTS="$WORK/ca.crt" \
   node e2e/check.ts || status=$?
 
 if [ "$status" != "0" ]; then

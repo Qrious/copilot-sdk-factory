@@ -164,6 +164,10 @@ export interface FactoryConfig {
     url: string;
     /** The REST API: https://api.github.com, or <url>/api/v3 on a server of your own. */
     apiUrl: string;
+    /** How the broker reaches GitHub for git: with the token over https, or with an SSH key. Sessions see no difference. */
+    git: "https" | "ssh";
+    /** Where git goes with `git: ssh`: the host of `url` and port 22 unless given. */
+    ssh: { host: string; port: number };
     repos: RepoConfig[];
   };
   sessions: {
@@ -334,6 +338,15 @@ export function parseConfig(text: string): FactoryConfig {
   if (!/^https:\/\/[^/?#]+(\/[^?#]*)?$/.test(githubUrl)) throw new ConfigError("github.url must be an https URL, such as https://github.com or the address of your GitHub Enterprise Server");
   const githubApiUrl = (optStr(gh.apiUrl, "github.apiUrl") ?? (githubUrl === "https://github.com" ? "https://api.github.com" : `${githubUrl}/api/v3`)).replace(/\/+$/, "");
   if (!/^https:\/\/[^/?#]+(\/[^?#]*)?$/.test(githubApiUrl)) throw new ConfigError("github.apiUrl must be an https URL, such as https://api.github.com");
+  const githubGit = optStr(gh.git, "github.git") ?? "https";
+  if (githubGit !== "https" && githubGit !== "ssh") throw new ConfigError(`github.git must be https or ssh, not "${githubGit}"`);
+  const ghSsh = gh.ssh === undefined || gh.ssh === null ? {} : obj(gh.ssh, "github.ssh");
+  if (gh.ssh !== undefined && gh.ssh !== null && githubGit !== "ssh") throw new ConfigError("github.ssh is only read with github.git: ssh. Add that line, or take github.ssh out");
+  const sshHost = optStr(ghSsh.host, "github.ssh.host") ?? new URL(githubUrl).hostname;
+  // A name or an address and nothing else: it becomes part of a command line for ssh.
+  if (!/^(?!-)[A-Za-z0-9.-]{1,253}$/.test(sshHost)) throw new ConfigError(`github.ssh.host must be a host name, such as github.com or ssh.github.com, not "${sshHost.slice(0, 80)}"`);
+  const sshPort = ghSsh.port === undefined || ghSsh.port === null ? 22 : ghSsh.port;
+  if (typeof sshPort !== "number" || !Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw new ConfigError("github.ssh.port must be a port number, such as 22 or 443");
   const feeds = (ado.feeds === undefined || ado.feeds === null ? [] : ado.feeds) as unknown;
   if (!Array.isArray(feeds)) throw new ConfigError("azureDevOps.feeds must be a list");
   const feedList = feeds.map((entry, i): FeedConfig => {
@@ -531,7 +544,7 @@ export function parseConfig(text: string): FactoryConfig {
       organization, auth, organizationName, packagesUrl,
       tickets: { ...(ticketProject ? { project: ticketProject } : {}), query, timeZone, startTasks: tickets.startTasks === true, taskTypes: (taskTypes as string[]).map((t) => t.trim()), ...(intake ? { intake } : {}), ...(writeBack ? { writeBack } : {}), ...(create ? { create } : {}) }, repos: adoRepos, feeds: feedList,
     },
-    github: { url: githubUrl, apiUrl: githubApiUrl, repos: githubRepos },
+    github: { url: githubUrl, apiUrl: githubApiUrl, git: githubGit, ssh: { host: sshHost, port: sshPort }, repos: githubRepos },
     sessions: {
       maxConcurrent,
       maxOpenPullRequests,

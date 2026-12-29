@@ -72,6 +72,10 @@ azureDevOps:
 github:
   url: https://fake-ado.cf-fake-ado.svc.cluster.local/github
   apiUrl: https://fake-ado.cf-fake-ado.svc.cluster.local/github-api
+  # Git goes over SSH, to the OpenSSH server beside the fake (e2e/fake-ssh). E2E_GITHUB_GIT=https
+  # takes these two lines out, and git goes over https with the token as it does without them.
+  git: ssh # only with E2E_GITHUB_GIT=ssh
+  ssh: { host: fake-ado.cf-fake-ado.svc.cluster.local } # only with E2E_GITHUB_GIT=ssh
   repos:
     - id: web
       owner: contoso

@@ -88,7 +88,7 @@ export function pushProblem(commands: PushCommand[], branch: string): string | u
 const MOST_COMMANDS = 64 * 1024;
 
 /** Reads a push's list of branches off the request and leaves the request paused, with what was read to send first. */
-function readPush(req: IncomingMessage): Promise<{ read: Buffer; commands: PushCommand[] }> {
+export function readPush(req: IncomingMessage): Promise<{ read: Buffer; commands: PushCommand[] }> {
   return new Promise((resolve, reject) => {
     let read = Buffer.alloc(0);
     const stop = () => {

@@ -182,7 +182,9 @@ const githubPulls: GitHubPull[] = [];
 /** Runs of the one workflow ("CI", with the one job "test") on a pull request's commit, newest last. */
 const actionRuns: Array<{ id: number; job: number; pull: number; sha: string; result: string; error: string; at: string }> = [];
 /** What the test asks about afterwards: whether a credential went where it should not. */
-const githubSeen = { logsWithCredential: 0, logs: 0, patOnGitHub: 0 };
+const githubSeen = { logsWithCredential: 0, logs: 0, patOnGitHub: 0, gitOverHttps: 0 };
+/** What the SSH server beside this one was asked (e2e/fake-ssh/serve.sh notes each call), one line a call. */
+const gitOverSsh = () => (existsSync(`${ROOT}/ssh.log`) ? readFileSync(`${ROOT}/ssh.log`, "utf8").split("\n").filter(Boolean) : []);
 
 // Sprint dates around today, as Azure DevOps stores them (midnight UTC).
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10) + "T00:00:00Z";
@@ -219,6 +221,9 @@ const history: Record<number, string[]> = {};
 const gitDir = (project: string, repository: string) => `${ROOT}/${project}/${repository}.git`;
 const run = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
 
+// The repositories the SSH server beside this one may answer for (e2e/fake-ssh/serve.sh).
+mkdirSync(ROOT, { recursive: true });
+writeFileSync(`${ROOT}/github-repos.txt`, GITHUB_REPOS.map((pair) => `${pair}\n`).join(""));
 for (const pair of [...REPOS, ...GITHUB_REPOS]) {
   const [project, repository] = pair.split("/") as [string, string];
   const dir = gitDir(project, repository);
@@ -610,7 +615,7 @@ const shaOf = (pull: GitHubPull): string | undefined => {
 
 /** Test-only, under /_e2e/github/: the pull requests, a colleague's comment, a build, a merge, and what was seen. */
 async function githubTest(req: IncomingMessage, res: ServerResponse, parts: string[]): Promise<void> {
-  if (parts[0] === "seen" && req.method === "GET") return json(res, 200, githubSeen);
+  if (parts[0] === "seen" && req.method === "GET") return json(res, 200, { ...githubSeen, gitOverSsh: gitOverSsh() });
   if (parts[0] === "prs" && !parts[1] && req.method === "GET") return json(res, 200, githubPulls);
   const pull = githubPulls.find((p) => p.number === Number(parts[1]));
   if (parts[0] !== "prs" || !pull || req.method !== "POST") return json(res, 404, { message: "no such test endpoint" });
@@ -655,6 +660,7 @@ async function github(req: IncomingMessage, res: ServerResponse, url: URL, parts
   // git: /github/<owner>/<repository>.git/..., with the token as the password.
   if (parts[0] === "github") {
     const [, owner, name, ...rest] = parts as [string, string, string, ...string[]];
+    githubSeen.gitOverHttps += 1;
     if (basic !== `x-access-token:${GITHUB_TOKEN}`) {
       res.writeHead(401, { "www-authenticate": 'Basic realm="GitHub"' });
       return void res.end("Bad credentials");

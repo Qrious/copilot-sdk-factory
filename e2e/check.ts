@@ -613,13 +613,24 @@ const webCommented = await waitFor("the comment to reach the board", async () =>
 }, 60);
 assert.deepEqual(webCommented.feedback!.pending.map((c) => [c.author, c.file, c.line, c.text]), [["robin", "README.md", 1, "Please name the columns."]]);
 // Each credential went to its own host: the log's signed address got none, and the PAT never reached GitHub.
-const seenByGitHub = await call<{ logs: number; logsWithCredential: number; patOnGitHub: number }>(ADO, "/_e2e/github/seen");
+const seenByGitHub = await call<{ logs: number; logsWithCredential: number; patOnGitHub: number; gitOverHttps: number; gitOverSsh: string[] }>(ADO, "/_e2e/github/seen");
 assert.ok(seenByGitHub.logs > 0, "the failed job's log was read");
 assert.deepEqual([seenByGitHub.logsWithCredential, seenByGitHub.patOnGitHub], [0, 0]);
+// Git went the way factory.yaml says, and only that way: over SSH with the broker's key (fetch, push, and the
+// repository alongside fetched only), or over https with the token.
+const githubGit = process.env.E2E_GITHUB_GIT ?? "ssh";
+if (githubGit === "ssh") {
+  assert.equal(seenByGitHub.gitOverHttps, 0, "no git request reached GitHub over https");
+  assert.ok(seenByGitHub.gitOverSsh.includes("upload-pack contoso/web") && seenByGitHub.gitOverSsh.includes("receive-pack contoso/web"), "the repository was fetched and pushed to over SSH");
+  assert.ok(seenByGitHub.gitOverSsh.includes("upload-pack contoso/web-style") && !seenByGitHub.gitOverSsh.includes("receive-pack contoso/web-style"), "the repository alongside was fetched over SSH and never pushed to");
+} else {
+  assert.ok(seenByGitHub.gitOverHttps > 0, "git went over https");
+  assert.deepEqual(seenByGitHub.gitOverSsh, [], "and nothing over SSH");
+}
 // A pull request that is not there is said so, from GitHub's own answer.
 await assert.rejects(call(API, "/api/reviews", { repoId: "web", pullRequest: "https://github.com/contoso/web/pull/99999" }), /Could not read pull request 99999/);
 await call(ADO, `/_e2e/github/prs/${builtWeb.prId}/merge`, {});
 await waitForStatus(web.id, "merged", 60);
-console.log(`on GitHub: ${builtWeb.prUrl}, a failed GitHub Actions job answered in a session of its own, a pipeline in Azure DevOps read beside it`);
+console.log(`on GitHub: ${builtWeb.prUrl}, git over ${githubGit}, a failed GitHub Actions job answered in a session of its own, a pipeline in Azure DevOps read beside it`);
 
 console.log("\nAll end-to-end checks passed.");

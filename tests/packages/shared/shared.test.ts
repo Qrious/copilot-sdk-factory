@@ -380,3 +380,26 @@ test("github: a repository alongside is on the host its entry names, and that ho
   assert.throws(() => withAlongside("{ project: Source A, repository: contracts, path: contracts }", ""), /names a repository in Azure DevOps \(project\), which needs the azureDevOps section/);
   assert.throws(() => parseConfig("azureDevOps:\n  organization: https://dev.azure.com/contoso\n  repos: [{ id: a, project: P, repository: a, alongside: [{ owner: contoso, repository: web, path: web }] }]\n"), /names a repository on GitHub \(owner\), which needs the github section/);
 });
+
+test("config: git with GitHub goes over https unless github.git says ssh, and SSH goes to the host of github.url on port 22 unless told otherwise", () => {
+  const repos = "  repos: [{ id: web, owner: contoso, repository: web }]\n";
+  const plain = parseConfig(`github:\n${repos}`).github;
+  assert.equal(plain.git, "https");
+  assert.deepEqual(plain.ssh, { host: "github.com", port: 22 });
+  const ssh = parseConfig(`github:\n  git: ssh\n${repos}`).github;
+  assert.equal(ssh.git, "ssh");
+  assert.deepEqual(ssh.ssh, { host: "github.com", port: 22 });
+  // A server of your own, and GitHub's SSH on the https port.
+  assert.deepEqual(parseConfig(`github:\n  url: https://github.example.invalid\n  git: ssh\n${repos}`).github.ssh, { host: "github.example.invalid", port: 22 });
+  assert.deepEqual(parseConfig(`github:\n  git: ssh\n  ssh: { host: ssh.github.com, port: 443 }\n${repos}`).github.ssh, { host: "ssh.github.com", port: 443 });
+});
+
+test("config: github.git and github.ssh are checked, and name the key that is wrong", () => {
+  const repos = "  repos: [{ id: web, owner: contoso, repository: web }]\n";
+  assert.throws(() => parseConfig(`github:\n  git: scp\n${repos}`), /github\.git must be https or ssh, not "scp"/);
+  assert.throws(() => parseConfig(`github:\n  ssh: { port: 443 }\n${repos}`), /github\.ssh is only read with github\.git: ssh/);
+  assert.throws(() => parseConfig(`github:\n  git: ssh\n  ssh: { host: "-oProxyCommand=x" }\n${repos}`), /github\.ssh\.host must be a host name/);
+  assert.throws(() => parseConfig(`github:\n  git: ssh\n  ssh: { host: "git@github.com" }\n${repos}`), /github\.ssh\.host must be a host name/);
+  assert.throws(() => parseConfig(`github:\n  git: ssh\n  ssh: { port: 0 }\n${repos}`), /github\.ssh\.port must be a port number/);
+  assert.throws(() => parseConfig(`github:\n  git: ssh\n  ssh: { port: "22" }\n${repos}`), /github\.ssh\.port must be a port number/);
+});

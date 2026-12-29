@@ -87,6 +87,9 @@ ado=false
 grep -Eq '^azureDevOps:' factory.yaml && ado=true
 github=false
 grep -Eq '^github:' factory.yaml && github=true
+# With github.git: ssh the broker reaches GitHub for git with an SSH key of its own (bootstrap/github-ssh.sh).
+github_ssh=false
+$github && grep -Eq '^[[:space:]]+git:[[:space:]]*"?ssh"?[[:space:]]*(#.*)?$' factory.yaml && github_ssh=true
 
 if $new_credentials || ! exists cf-credentials; then
   echo "The credentials are typed here and stored only as a Kubernetes Secret in cf-control."
@@ -103,7 +106,11 @@ if $new_credentials || ! exists cf-credentials; then
   github_token=""
   if $github; then
     echo "GitHub token for the repositories under github in factory.yaml (a fine-grained token for those repositories:"
-    echo "Contents read & write, Pull requests read & write, Actions read; not the Copilot token below):"
+    if $github_ssh; then
+      echo "Pull requests read & write, Actions read. Git itself goes over SSH, with a key that is set up next; not the Copilot token below):"
+    else
+      echo "Contents read & write, Pull requests read & write, Actions read; not the Copilot token below):"
+    fi
     read -rs github_token; echo
     [ -n "$github_token" ] || { echo "error: factory.yaml lists repositories on GitHub, so a token for them is needed" >&2; exit 1; }
   fi
@@ -125,6 +132,12 @@ elif $github && [ -z "$(kubectl -n cf-control get secret cf-credentials -o jsonp
   # The credentials are from before factory.yaml named GitHub: the broker would not start without this one.
   echo "error: factory.yaml lists repositories on GitHub, and the factory has no token for them yet. Run: bootstrap/deploy.sh --credentials" >&2
   exit 1
+fi
+
+# The SSH key and the pinned host keys for git with GitHub. The key there is stays, also with --credentials
+# (that reads the host keys again); bootstrap/github-ssh.sh --new-key makes another.
+if $github_ssh && { $new_credentials || ! exists cf-github-ssh; }; then
+  bootstrap/github-ssh.sh
 fi
 
 # Clones on this machine that sessions get alongside their repository

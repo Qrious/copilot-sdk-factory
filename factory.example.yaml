@@ -93,6 +93,11 @@ azureDevOps:
 # github:
 #   # url: https://github.example.com    # a GitHub Enterprise Server; left out: https://github.com
 #   # apiUrl: https://github.example.com/api/v3   # left out: https://api.github.com, or <url>/api/v3
+#   # git: ssh                           # git with GitHub over SSH, with a key of the factory's own that
+#   #                                    # bootstrap/deploy.sh makes (you add its public key to your GitHub
+#   #                                    # account). Left out: https, with the token. The token is needed either
+#   #                                    # way, for pull requests and builds; with ssh it needs no Contents.
+#   # ssh: { host: ssh.github.com, port: 443 }   # with git: ssh, when it is not the host of url on port 22
 #   repos:
 #     - id: web                   # the factory's own short name, unique over both sections
 #       owner: your-org           # the organization or person the repository belongs to

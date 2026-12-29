@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { parseConfig, signSessionToken } from "@cf/shared";
-import { localRepoDir } from "../../../apps/broker/src/localGit.ts";
+import { localRepoDir, serveRepository } from "../../../apps/broker/src/localGit.ts";
 import { brokerServer } from "../../../apps/broker/src/server.ts";
 
 const run = promisify(execFile);
@@ -31,6 +31,8 @@ azureDevOps:
 `);
 
 let broker: Server;
+let api: Server;
+let currentSession = 1;
 let base = "";
 const token = (repoId = "orders-api") => signSessionToken({ goalId: "g1", repoId, session: 1, exp: Math.floor(Date.now() / 1000) + 60 }, "key");
 const asSession = (t = token()) => ["-c", `http.extraHeader=Authorization: Bearer ${t}`];
@@ -48,9 +50,15 @@ before(async () => {
   // Not committed: this must not reach a session.
   writeFileSync(join(repo, "scratch.txt"), "work in progress\n");
 
+  // The API, for the one thing the broker asks it here: which session of the goal runs now.
+  api = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "g1", repoId: req.url?.includes("g2") ? "portal-web" : "orders-api", branch: "factory/g1", session: currentSession }));
+  });
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
   broker = brokerServer({
     config, signingKey: "key", internalKey: "internal", adoPat: "not-a-real-pat", copilotToken: "not-a-real-token",
-    apiUrl: "http://127.0.0.1:1", localReposDir: root,
+    apiUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}`, localReposDir: root,
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
@@ -58,6 +66,7 @@ before(async () => {
 
 after(() => {
   broker.close();
+  api.close();
   rmSync(root, { recursive: true, force: true });
   rmSync(work, { recursive: true, force: true });
 });
@@ -101,4 +110,39 @@ test("a local repository that is not in the folder says what to do", async () =>
   const response = await fetch(`${base}/git/orders-api/alongside/1/info/refs?service=git-upload-pack`, { headers: { authorization: `Bearer ${token()}` } });
   assert.equal(response.status, 404);
   assert.match(((await response.json()) as { error: string }).error, /not-there.*local-repos folder.*deploy\.sh/);
+});
+
+test("a repository alongside is fetched only while the session runs: a token that outlived its session gets nothing", async () => {
+  currentSession = 2;
+  try {
+    const answer = await fetch(`${base}/git/orders-api/alongside/0/info/refs?service=git-upload-pack`, { headers: { authorization: `Bearer ${token()}` } });
+    assert.equal(answer.status, 403);
+    assert.match(await answer.text(), /This session has ended/);
+    await assert.rejects(git(work, ...asSession(), "clone", "-q", "--branch", "my-fixes", `${base}/git/orders-api/alongside/0`, join(work, "after-the-session")));
+  } finally {
+    currentSession = 1;
+  }
+});
+
+test("git that takes longer than the broker waits is stopped, with what it started, and the request ends with an error in words", async () => {
+  // A stand-in for git that starts a helper and never finishes, as a push would whose hook hangs.
+  const bin = mkdtempSync(join(tmpdir(), "cf-slow-git-"));
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nsleep 60 &\necho $! > "${bin}/helper"\nwait\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const slow = createServer((req, res) => {
+    serveRepository(req, res, "/nonexistent", { service: "upload-pack", advertise: true, env: { PATH: `${bin}:/usr/bin:/bin` }, what: "a slow repository", deadline: 400 })
+      .catch((error: Error & { status?: number }) => { res.writeHead(error.status ?? 500); res.end(error.message); });
+  });
+  await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+  try {
+    const answer = await fetch(`http://127.0.0.1:${(slow.address() as AddressInfo).port}/`);
+    assert.equal(answer.status, 502);
+    assert.match(await answer.text(), /git took longer on a slow repository than the broker waits/);
+    const helper = Number(readFileSync(join(bin, "helper"), "utf8"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.throws(() => process.kill(helper, 0), "the helper it started is gone too");
+  } finally {
+    slow.close();
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
