@@ -1043,7 +1043,7 @@ plan: { workItems: unready }
   await assert.rejects(off.askOnWorkItem(adhoc.id, { text: "Which time zone?" }), /did not start from a work item/);
 });
 
-test("plan gate: set to ask, a clear plan waits to be accepted; the checks are bounded; no usable plan means building as asked", async () => {
+test("plan gate: set to ask, a clear plan waits to be accepted; the checks are bounded; no usable plan from the first check waits too", async () => {
   const store = new MemoryStore();
   const launcher = new FakeLauncher();
   const factory = new Factory(withPlan("ask", 1), store, launcher, "key");
@@ -1066,14 +1066,17 @@ test("plan gate: set to ask, a clear plan waits to be accepted; the checks are b
   assert.equal(built.stage, "build");
   assert.equal(built.plan?.state, "accepted");
 
-  // A planner that answers nothing usable, or whose pod is lost, does not hold the task up.
+  // A planner that answers nothing usable, or whose pod is lost, leaves the kind of task unknown: a person decides.
   const third = await factory.createAdhocGoal(task);
   await factory.tick();
-  const skipped = await factory.finishPlan(third.id, { answer: "I think it is fine." }, 1);
-  assert.equal(skipped.plan?.state, "skipped");
-  assert.equal(skipped.status, "queued");
-  assert.equal(skipped.stage, "build");
-  assert.ok((await store.listEvents(third.id)).some((e) => e.type === "plan.skipped"));
+  const held = await factory.finishPlan(third.id, { answer: "I think it is fine." }, 1);
+  assert.deepEqual([held.status, held.waitingFor, held.plan?.state], ["waiting", "plan", "unclear"]);
+  assert.match((await store.listEvents(third.id)).at(-1)!.text, /^No plan: .* What kind of task it is is not known, so it waits for you: .* build it as it was asked\.$/);
+  const unplanned = await factory.acceptPlan(third.id);
+  assert.deepEqual([unplanned.status, unplanned.stage], ["queued", "build"]);
+  assert.match((await store.listEvents(third.id)).at(-1)!.text, /without a usable plan/);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(third.id)).planned?.text, "The planner gave no plan. Build the task as it was asked.");
 
   // A waiting goal can be stopped.
   const fourth = await factory.createAdhocGoal(task);

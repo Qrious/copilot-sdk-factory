@@ -835,9 +835,8 @@ change, a bump with breaking changes and a contract change always wait in Needs
 you until you accept the plan, also with `plan.gate: auto`, and so does a plan
 that does not say its kind. Replying to such a plan has it looked at again and
 never counts as accepting it. While a plan waits you can correct its kind there;
-what you set stays. Only a task that gets a readiness check has a kind, and a
-first check that gives nothing usable still means the task is built as it was
-asked, so switch `plan.enabled` on to have every task looked at.
+what you set stays. Only a task that gets a readiness check has a kind, so
+switch `plan.enabled` on to have every task looked at.
 
 **Tests first.** With `sessions.testsFirst: true`, the session that builds
 writes a failing test for each acceptance criterion, commits those tests as
@@ -856,8 +855,10 @@ the check looks at it again.
 
 The planner is told to ask only what changes what gets built and what the code
 cannot answer. After `plan.maxRounds` checks the task is built with what is
-known. A planner that gives no usable answer, or whose pod is lost, does not
-hold the task up: it is built as it was asked, and the conversation says so.
+known. When the first check gives no usable answer, or its pod is lost, the
+task waits in Needs you: reply to have it looked at again, or build it as it
+was asked. When a later check fails, the task is built as it was asked only if
+an earlier one came to a kind that does not wait for you.
 
 The plan session has a token of its own kind. The broker forwards only fetch
 for it and takes a plan from it, never a result or a review; it gets no skills

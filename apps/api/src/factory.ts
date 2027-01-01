@@ -668,7 +668,7 @@ export class Factory {
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
     const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
-      ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)), ...(goal.plan.criteria && goal.plan.criteria.length > 0 ? { criteria: goal.plan.criteria } : {}) } } : {};
+      ? { planned: { text: planText(goal.plan) || "The planner gave no plan. Build the task as it was asked.", history: goal.followUp ? [] : beforePlan(conversation(events, true)), ...(goal.plan.criteria && goal.plan.criteria.length > 0 ? { criteria: goal.plan.criteria } : {}) } } : {};
     // The change's files go with the first build session, which writes them; later ones find them on the branch.
     const pushed = events.some((e) => e.type === "runner.push");
     const openspec = goal.openspec && goal.plan?.proposal ? { openspec: {
@@ -1448,11 +1448,12 @@ export class Factory {
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable proposal", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
       event = { at, type: "plan.unclear", text: `No OpenSpec proposal: ${plan.problem}. This goal is built from a change, so it waits for you: reply to have the task looked at again.`, data: { round, steps: 0, questions: 0 } };
-    } else if (!read.plan && goal.plan.round > 0 && kindWaits(goal.plan.kind)) {
-      // An earlier check came to a kind that waits for a person, and a later one that failed does not undo that.
+    } else if (!read.plan && kindWaits(goal.plan.kind)) {
+      // Nobody knows yet what kind of task it is, or an earlier check came to one that waits: a check that failed
+      // is no reason to build it unseen.
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable plan", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
-      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. This task waits for you because ${kindWaits(goal.plan.kind)}: reply to have it looked at again, or build it with the earlier plan.`, data: { round, steps: 0, questions: 0 } };
+      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. ${goal.plan.kind ? `This task waits for you because ${kindWaits(goal.plan.kind)}` : "What kind of task it is is not known, so it waits for you"}: reply to have it looked at again, or build it ${goal.plan.steps.length > 0 ? "with the earlier plan" : "as it was asked"}.`, data: { round, steps: 0, questions: 0 } };
     } else if (!read.plan) {
       plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
       patch = { status: "queued", stage: "build" };
@@ -1609,7 +1610,7 @@ export class Factory {
     const needs = this.needsChange(goal);
     if (needs && !goal.plan.proposal) throw new HttpError(409, "This goal is built from an OpenSpec change, and there is no proposal yet. Answer the questions, so that the task is looked at again.");
     const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" }, ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? "You said to build it with the questions left open" : "You accepted the plan" }]);
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? (goal.plan.questions.length > 0 ? "You said to build it with the questions left open" : "You said to build it without a usable plan") : "You accepted the plan" }]);
     void this.tick();
     return updated;
   }

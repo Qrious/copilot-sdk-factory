@@ -12,8 +12,8 @@ export interface Plan {
   /**
    * queued and running: the check has not answered yet. ready: clear, and
    * waiting for a person to accept the plan. unclear: something is missing and
-   * a person is asked. accepted: building follows the plan. skipped: the check
-   * gave nothing usable and the goal is built as it was asked.
+   * a person is asked. accepted: building follows the plan. skipped: a later
+   * check gave nothing usable and the goal, of a kind that does not wait, is built as it was asked.
    */
   state: "queued" | "running" | "ready" | "unclear" | "accepted" | "skipped";
   /** How many checks have answered. */
