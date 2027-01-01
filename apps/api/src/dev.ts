@@ -1,4 +1,4 @@
-import { chatReasonLabel } from "@cf/shared";
+import { acceptanceCriteria, chatReasonLabel } from "@cf/shared";
 import type { Goal, PullRequestState } from "@cf/shared";
 import type { Factory, PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
@@ -36,6 +36,11 @@ export class SimulatedLauncher implements Launcher {
       ],
       functional_impact: { present: false, uncertain: false, description: "", evidence: "simulated" },
       test_gaps: round === 1 ? ["The export with a filter set is not tested"] : [], concerns: [], obsolete_tests: [],
+      ...(round > 1 ? { minor_gaps: ["An export of an empty list is not tested (simulated)"] } : {}),
+      criteria: acceptanceCriteria(goal).map((_, i) => i === 1
+        ? { number: 2, status: round === 1 ? "not_met" : "met", evidence: round === 1 ? "With the option on, the export still holds every row (simulated)." : "tests/example.test.ts exports with the option on (simulated)." }
+        : i === 2 ? { number: 3, status: "unsure", evidence: "The tests do not run here. Run them once yourself (simulated)." }
+        : { number: i + 1, status: "met", evidence: "tests/example.test.ts covers it (simulated)." }),
       prior_findings: open.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "simulated" })),
     };
     timers.push(setTimeout(() => {

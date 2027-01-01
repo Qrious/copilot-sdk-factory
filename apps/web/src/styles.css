@@ -626,6 +626,9 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .design-notes { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--line-strong); }
 .review-panel .design-notes strong { color: var(--text); }
 .design-notes .findings { max-height: none; }
+.minor-gaps { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--line-strong); }
+.minor-gaps summary { cursor: pointer; font-weight: 550; }
+.minor-gaps ul { margin: 0.4rem 0 0; padding-left: 1.1rem; overflow-wrap: anywhere; }
 .design-where { display: block; margin-top: 0.15rem; font-size: 0.78rem; color: var(--muted); overflow-wrap: anywhere; }
 .finding-text, .finding-answer { display: block; margin-top: 0.15rem; overflow-wrap: anywhere; }
 .outcome.review-passed { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: color-mix(in srgb, var(--ok) 6%, var(--surface)); }
@@ -742,7 +745,15 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .side-head .muted { font-size: 0.8rem; }
 .criteria { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .criteria li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.6rem; padding: 0.5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.criteria li::before { content: ""; width: 9px; height: 9px; margin-top: 0.4rem; border-radius: 50%; border: 1.5px solid var(--muted); }
+.criteria li > i { width: 9px; height: 9px; margin-top: 0.4rem; border-radius: 50%; border: 1.5px solid var(--muted); }
+.criteria svg { width: 1.15rem; height: 1.15rem; margin-top: 0.1rem; border-radius: 50%; fill: none; stroke: var(--solid); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.criteria .met svg { background: var(--ok); }
+.criteria .unsure svg { background: var(--warn); }
+.criteria .not_met svg { background: var(--bad); }
+.criteria .unsure strong { color: var(--warn); }
+.criteria .not_met strong { color: var(--bad); }
+.criterion-note { display: block; margin-top: 0.15rem; font-size: 0.82rem; color: var(--muted); }
+.criteria-sum { margin: 0; font-size: 0.9rem; }
 .plan-steps { border-top: 1px solid var(--line); padding-top: 0.6rem; font-size: 0.9rem; }
 .plan-steps summary { cursor: pointer; color: var(--muted); }
 .plan-steps p { margin: 0.5rem 0 0; }

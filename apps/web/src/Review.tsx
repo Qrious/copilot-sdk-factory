@@ -232,6 +232,13 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
           ))}
         </ul>
       )}
+      {review.minorGaps && review.minorGaps.length > 0 && (
+        <details className="minor-gaps">
+          <summary>{review.minorGaps.length} missing test{review.minorGaps.length === 1 ? "" : "s"}, for you to judge</summary>
+          <p className="muted">Nothing was sent back for {review.minorGaps.length === 1 ? "it" : "these"}. Reply with the ones you want.</p>
+          <ul>{review.minorGaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+        </details>
+      )}
       {review.design && <Design design={review.design} />}
       {review.state === "held" && !goal.reviewOnly && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
       {review.state === "held" && goal.reviewOnly && <p className="muted hint">The factory did not open this pull request and changes nothing on it.</p>}

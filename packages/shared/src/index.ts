@@ -27,3 +27,4 @@ export * from "./prStanding.ts";
 export * from "./taskKind.ts";
 export * from "./diagram.ts";
 export * from "./design.ts";
+export * from "./criteria.ts";

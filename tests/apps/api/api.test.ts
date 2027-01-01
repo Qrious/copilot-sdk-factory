@@ -931,6 +931,39 @@ test("plan kind: a small architecture change or breaking bump still needs two re
   assert.deepEqual((await outcome({ dependency: "bump" })).slice(0, 2), [undefined, "passed"]);
 });
 
+test("review: the criteria of the work item are judged, kept on the goal and told to a later session; minor gaps are carried on", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory({ ...reviewed, review: { ...reviewed.review, maxRounds: 3 } }, store, new FakeLauncher(), "key");
+  const item = detail(20, "Product Backlog Item", { descriptionHtml: "<p>Export</p>", acceptanceCriteriaHtml: "<ol><li>One row per order</li><li>Opens in Excel</li></ol>" });
+  const goal = await factory.createTicketGoal(item, undefined, { repoId: "orders-api" });
+  const say = (first: string, over = {}) => verdict({ criteria: [{ number: 1, status: first, evidence: "Looked." }, { number: 2, status: "unsure", evidence: "No Excel here." }], ...over });
+  const next = async () => { await factory.tick(); return factory.goalForSession(goal.id); };
+  await next();
+  await factory.finish(goal.id, pushed);
+  assert.deepEqual((await next()).review?.criteria, ["One row per order", "Opens in Excel"]);
+  const back = (await factory.finishReview(goal.id, reviewReport([say("not_met")]))).goal;
+  assert.deepEqual([back.review!.state, back.review!.findings.map((f) => f.class), back.review!.criteria?.map((c) => c.status)], ["changes_requested", ["criterion"], ["not_met", "unsure"]]);
+  await next();
+  await factory.finish(goal.id, { ...pushed, answers: [{ id: "r1-1", kind: "fixed", reason: "" }] });
+  assert.equal((await next()).review?.since, "0123456789abcdef");
+  const gap = { minor_gaps: ["An empty list is not tested."], prior_findings: [{ id: "r1-1", status: "resolved", reason: "" }] };
+  await factory.finishReview(goal.id, reviewReport([say("met", { ...gap, concerns: ["It hangs."] })]));
+  await next();
+  await factory.finish(goal.id, { ...pushed, answers: [] });
+  assert.deepEqual((await next()).review?.minorGaps, gap.minor_gaps);
+  const done = (await factory.finishReview(goal.id, reviewReport([say("met", { prior_findings: [{ id: "r2-1", status: "resolved", reason: "" }] })]))).goal;
+  assert.deepEqual([done.review!.state, done.review!.criteria?.map((c) => c.status), done.review!.minorGaps], ["passed", ["met", "unsure"], gap.minor_gaps]);
+  // A reply may refer to either, so the session it starts is told of them.
+  await factory.reply(goal.id, { text: "Add that test." });
+  const told = JSON.stringify((await next()).followUp);
+  assert.match(told, /1 of 2 met, 1 to check yourself/);
+  assert.match(told, /An empty list is not tested/);
+  // A verdict that leaves a criterion out cannot be used.
+  await factory.finish(goal.id, pushed);
+  await next();
+  assert.equal((await factory.finishReview(goal.id, reviewReport([verdict()]))).goal.review!.state, "held");
+});
+
 test("design: it is kept and shown beside the review and never decides it; the plan goes to the design reviewer's assignment", async () => {
   const note = { about: "existing_flow", where: "src/export.ts", text: "The import does this another way." };
   const planning = withPlan("auto");

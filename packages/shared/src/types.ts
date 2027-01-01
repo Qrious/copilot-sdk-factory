@@ -72,6 +72,8 @@ export interface Goal {
   asked?: { at: string; text: string };
   /** What the work item's own fields said when the goal started: whether it states what done is (readiness.ts). */
   readiness?: { level: ReadinessLevel; notes: string[] };
+  /** The acceptance criteria the work item states itself. A plan's own take their place (`acceptanceCriteria`). */
+  criteria?: string[];
   repoId: string;
   stage: Stage;
   status: GoalStatus;
@@ -266,6 +268,12 @@ export interface ReviewAssignment {
   second?: string;
   /** Set when the design of the change is looked at too: the plan a person accepted. For the design reviewer only, never for the others. */
   design?: DesignAssignment;
+  /** What done means for this task, one statement each: the reviewer says of each whether the change meets it. */
+  criteria?: string[];
+  /** The commit the round before looked at. */
+  since?: string;
+  /** Missing tests that are already listed for a person, so that a later round does not list them again. */
+  minorGaps?: string[];
 }
 
 /** One turn of the conversation on a goal, as the next session reads it. */
@@ -351,7 +359,7 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   /** The goal's OpenSpec change, for a session that builds it. */
   openspec?: SessionOpenSpec;
   /** This session is the reviewer: the round, the open findings and the author's summary. */
-  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second" | "design">;
+  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second" | "design" | "criteria" | "since" | "minorGaps">;
 };
 
 /**

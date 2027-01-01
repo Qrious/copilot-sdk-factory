@@ -165,12 +165,12 @@ test("a review session looks at the design last, and only once the change goes t
   writeFileSync(`${origin}/tests/export.test.ts`, "// a test\n");
   run("add", "-A");
   run("commit", "-q", "-m", "the change");
-  const session = async (name: string, answer: object, round = 1) => {
+  const session = async (name: string, answer: object, round = 1, since?: string) => {
     const root = `${dir}/${name}`;
     mkdirSync(root);
     const asked: string[] = [];
     const events: string[] = [];
-    const given = { ...assignment, review: { ...assignment.review!, round, second: "it changes the architecture", design: { why: "it changes the architecture", plan: "Mail them from a service." } } };
+    const given = { ...assignment, review: { ...assignment.review!, round, ...(since ? { since } : {}), second: "it changes the architecture", design: { why: "it changes the architecture", plan: "Mail them from a service." } } };
     const report = await runReview(given, { event: (type: string) => events.push(type) } as never, origin, root, `${root}/repo`, [], async (prompt) => {
       const design = prompt.startsWith("You look at the design");
       asked.push(`${design ? "design" : prompt.startsWith("You are the second") ? "second" : "first"}, plan ${existsSync(`${root}/review/accepted-plan.md`) ? "there" : "not there"}`);
@@ -186,6 +186,33 @@ test("a review session looks at the design last, and only once the change goes t
   const back = await session("back", { verdict: "changes_requested", concerns: ["Untested."] });
   assert.deepEqual([back.asked.length, back.report.design], [2, undefined]);
   // After the last round it is held for a person, who gets the notes on the design as well.
+  // Its packet has what changed since the round before, when that commit is in the branch's history.
+  const before = run("rev-parse", "HEAD~1").toString().trim();
+  await session("since", {}, 2, before);
+  assert.ok(existsSync(`${dir}/since/review/since-last-round.diff`));
+  await session("rewritten", {}, 2, "f".repeat(40));
+  assert.ok(!existsSync(`${dir}/rewritten/review/since-last-round.diff`));
   const last = await session("last", { verdict: "changes_requested", concerns: ["Untested."] }, 3);
   assert.deepEqual([last.asked.at(-1), last.report.design?.summary], ["design, plan there", "Fits."]);
+});
+
+test("review prompt: the criteria are asked about by number; only a later round has minor gaps and what changed since", () => {
+  const given = (round: number) => ({ ...assignment, review: { ...assignment.review!, round, criteria: ["A file", "A header"], minorGaps: ["An empty list is not tested."] } });
+  const first = reviewPrompt(given(1), facts, "/work/review", NONCE);
+  assert.match(first, /# The acceptance criteria[\s\S]*1\. A file\n2\. A header/);
+  assert.match(first, /"status": "met \| unsure \| not_met"/);
+  assert.doesNotMatch(first, /minor_gaps|since-last-round|An empty list/);
+  const later = reviewPrompt(given(2), facts, "/work/review", NONCE, false, false, true);
+  assert.match(later, /"minor_gaps": \[/);
+  assert.match(later, /since-last-round\.diff/);
+  assert.match(later, /Do not list these again\.\n\n- An empty list is not tested\./);
+  assert.doesNotMatch(reviewPrompt(assignment, facts, "/work/review", NONCE), /# The acceptance criteria|"criteria"/);
+  for (const text of [first, later]) assert.equal(text.split(NONCE).length, 2);
+});
+
+test("a verdict that leaves out a criterion is asked for again", async () => {
+  const asked: string[] = [];
+  const out = await askForVerdict(async () => { asked.push("x"); return good; }, () => "prompt", 5, ["src/export.ts", "tests/export.test.ts"], [], fixed, 1);
+  assert.equal(asked.length, 2);
+  assert.match(out.problem!, /criteria/);
 });

@@ -91,7 +91,21 @@ exist and still pass are its proof, and their absence is not a finding. When a
 new version of a dependency does change behaviour here, test that behaviour,
 never the version.
 
-## 4. Disagreeing
+The first round asks for every missing test. From the second round on, a
+missing test sends the change back only when it is for something the task or its
+acceptance criteria ask for, or for something the author changed since the
+round before. Any other missing test is listed for the person who decides, and
+the author does nothing about it. A fault in the code always sends the change
+back, whatever the round.
+
+## 4. Acceptance criteria
+
+Where the task has acceptance criteria, the reviewer says of each one whether
+the change meets it, and what shows it. One that is not met, or met in part
+only, is a finding. One the reviewer cannot settle from here is left for a
+person to check.
+
+## 5. Disagreeing
 
 The author may disagree with a finding, with a reason. The reviewer then
 either accepts the reason or leaves the finding open. A finding that is
