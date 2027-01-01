@@ -264,6 +264,8 @@ export interface ReviewAssignment {
   maxRounds: number;
   significantLines: number;
   significantFiles: number;
+  /** The longest one reviewer may take. */
+  minutes: number;
   /** Why this change gets a second reviewer whatever its size and effect. */
   second?: string;
   /** Set when the design of the change is looked at too: the plan a person accepted. For the design reviewer only, never for the others. */

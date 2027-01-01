@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
+  HttpError, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, reviewMinutes, reviewSessionMinutes, signSessionToken, verdictProblems,
   type DesignReview, type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewPolicy, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
@@ -1282,7 +1282,10 @@ export class Factory {
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       // A session that waits for a person lasts as long as the chat may, on top of a turn.
       const live = !auto && goal.interactive === true;
-      const minutes = this.config.sessions.timeoutMinutes + (live ? this.config.chat.maxMinutes : 0);
+      // A review has its own time: two reviewers, each with room for a second try.
+      const minutes = reviewing
+        ? reviewSessionMinutes(reviewMinutes(this.config, findRepo(this.config, goal.repoId)), designWanted(goal.plan?.kind) !== undefined)
+        : this.config.sessions.timeoutMinutes + (live ? this.config.chat.maxMinutes : 0);
       const exp = Math.floor(Date.now() / 1000) + minutes * 60 + 600;
       // The token is for this one session: the number is checked on what it sends.
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}), ...(planning ? { plan: true } : {}) }, this.signingKey);
@@ -1291,7 +1294,7 @@ export class Factory {
       try {
         const repo = findRepo(this.config, goal.repoId);
         // A reviewer only reads: it starts no product and needs no Docker engine.
-        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && dockerFor(this.config, repo), ...(live ? { minutes } : {}) });
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && dockerFor(this.config, repo), ...(live || reviewing ? { minutes } : {}) });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;

@@ -325,6 +325,8 @@ wrong value stops the services at start with a message that names the key.
 | `review.maxRounds` | `3` | Rounds of review with the author before a person decides (1 to 10) |
 | `review.significantLines` | `400` | A change of more lines than this gets a second reviewer |
 | `review.significantFiles` | `15` | And so does a change of more files than this |
+| `review.minutes` | `20` | The longest one reviewer may take (3 to 120). A review session has its own time, apart from `sessions.timeoutMinutes`: room for two reviewers, each with a second try |
+| `repos[].reviewMinutes` | `review.minutes` | The same, for one repository: more for one that is slow to build |
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `false` | Also post each round's outcome on the pull request as a comment. Left off, a review stays on the board, where it is kept with the goal |
 | `review.publish` | `true` | Set to `false` and nothing of a review ever goes on a pull request: no comment per round (`review.comment` together with it is refused), and no publishing of the findings you pick on somebody else's pull request. The broker refuses to post, whoever asks |
@@ -748,8 +750,11 @@ is talked into writing a verdict by the material it reads; the checks the code
 makes itself, the facts from outside the pod and your own review are what
 stand against that.
 
-A reviewer that gives no usable verdict is asked once more, in a new session.
-If that fails too, or the review pod is lost, the review is held for you; it
+A reviewer whose answer cannot be used, for instance because a part of the
+verdict is missing, is told what is wrong and corrects it once in the same
+session. The correction is about the form: one that turns a request for
+changes into an approval is not taken. If that does not help, or the reviewer
+ran out of time (`review.minutes`), a new reviewer is asked. If that fails too, or the review pod is lost, the review is held for you; it
 never counts against the change. A reply of yours to a held review starts a
 follow-up session as usual, and the rounds begin again after it.
 

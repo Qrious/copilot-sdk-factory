@@ -47,6 +47,8 @@ export interface RepoConfig {
   docker?: boolean;
   /** Whether this repository's changes are reviewed by a separate session; absent: review.enabled. */
   review?: boolean;
+  /** The longest one reviewer may take on this repository's changes; absent: review.minutes. */
+  reviewMinutes?: number;
   /** Whether a readiness check runs before this repository's tasks are built; absent: plan.enabled. */
   plan?: boolean;
   /** Whether this repository's goals are built from an OpenSpec change; absent: openspec.enabled. */
@@ -216,6 +218,8 @@ export interface FactoryConfig {
     /** A change of more lines or files than these gets a second reviewer, who does not see the first one's answer. */
     significantLines: number;
     significantFiles: number;
+    /** The longest one reviewer may take, for repositories that do not say themselves (repos[].reviewMinutes). */
+    minutes: number;
     /** The model the reviewer runs with; absent: the goal's own. */
     model?: string;
     /** Whether each round's outcome is posted as a comment on the pull request. */
@@ -319,6 +323,13 @@ function optStr(value: unknown, where: string): string | undefined {
   return value === undefined || value === null ? undefined : str(value, where);
 }
 
+/** A reviewer's time in minutes. */
+function minutesOfReview(value: unknown, where: string): number {
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < 3 || minutes > 120) throw new ConfigError(`${where} must be a whole number from 3 to 120`);
+  return minutes;
+}
+
 export function parseConfig(text: string): FactoryConfig {
   const root = obj(parse(text), "factory.yaml");
   // The repositories are in Azure DevOps, on GitHub, or both. Without the azureDevOps section there are no work items or feeds either.
@@ -404,6 +415,7 @@ export function parseConfig(text: string): FactoryConfig {
       },
       ...workspace,
       ...(repo.review === undefined || repo.review === null ? {} : { review: flag(repo.review, `${where}.review`) }),
+      ...(repo.reviewMinutes === undefined || repo.reviewMinutes === null ? {} : { reviewMinutes: minutesOfReview(repo.reviewMinutes, `${where}.reviewMinutes`) }),
       ...(repo.plan === undefined || repo.plan === null ? {} : { plan: flag(repo.plan, `${where}.plan`) }),
       ...(repo.openspec === undefined || repo.openspec === null ? {} : { openspec: flag(repo.openspec, `${where}.openspec`) }),
       ...dotnetFormat(repo.dotnetFormat, `${where}.dotnetFormat`, workspace),
@@ -526,6 +538,7 @@ export function parseConfig(text: string): FactoryConfig {
   const significantFiles = Number(review.significantFiles ?? 15);
   if (!Number.isInteger(significantLines) || significantLines < 1) throw new ConfigError("review.significantLines must be a whole number of at least 1");
   if (!Number.isInteger(significantFiles) || significantFiles < 1) throw new ConfigError("review.significantFiles must be a whole number of at least 1");
+  const reviewerMinutes = minutesOfReview(review.minutes ?? 20, "review.minutes");
   const reviewModel = optStr(review.model, "review.model");
   if (reviewModel !== undefined && !MODEL.test(reviewModel)) throw new ConfigError("review.model must be a model id such as gpt-5, or auto");
 
@@ -561,7 +574,7 @@ export function parseConfig(text: string): FactoryConfig {
     },
     review: {
       enabled: review.enabled === undefined ? false : flag(review.enabled, "review.enabled"),
-      maxRounds, significantLines, significantFiles,
+      maxRounds, significantLines, significantFiles, minutes: reviewerMinutes,
       ...(reviewModel ? { model: reviewModel } : {}),
       // A review stays on the board unless asked for: what goes on a pull request is read by everyone who follows it.
       comment: reviewComment,
@@ -770,6 +783,23 @@ export function loadConfig(path = process.env.FACTORY_CONFIG ?? "/etc/factory/fa
  */
 export function dockerFor(config: FactoryConfig, repo: Pick<RepoConfig, "docker" | "run"> | undefined): boolean {
   return repo?.docker ?? (repo?.run?.docker === true || config.sessions.docker);
+}
+
+/** How long a reviewer may take to correct an answer that could not be used, in the session that gave it. */
+export const REVIEW_REPAIR_MINUTES = 5;
+
+/** The longest one reviewer may take on a change to a repository: its own setting, otherwise review.minutes. */
+export function reviewMinutes(config: FactoryConfig, repo: Pick<RepoConfig, "reviewMinutes"> | undefined): number {
+  return repo?.reviewMinutes ?? config.review.minutes;
+}
+
+/**
+ * How long a whole review session may last: two reviewers, each asked twice
+ * at most and each time with room to correct its answer, the design reviewer
+ * when there is one, and the clone before them.
+ */
+export function reviewSessionMinutes(minutes: number, design: boolean): number {
+  return 4 * (minutes + REVIEW_REPAIR_MINUTES) + (design ? minutes : 0) + 10;
 }
 
 /** Whether a repository's changes are reviewed by a separate session: its own setting, otherwise review.enabled. */

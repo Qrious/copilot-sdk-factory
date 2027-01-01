@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { parseAnswers, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
+import { parseAnswers, REVIEW_REPAIR_MINUTES, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
 import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
 import { chat } from "./chat.ts";
@@ -57,8 +57,15 @@ async function review(assignment: Assignment): Promise<ReviewReport> {
     const { runCopilot } = await import("./session.ts");
     const copilotToken = await broker.copilotToken();
     // Every run is a new session: a second reviewer, or a second try, knows nothing of the one before.
-    reviewer = async (prompt, minutes) => {
-      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, undefined, { prompt, packet: `${workRoot}/review`, minutes });
+    // Only the correction of an answer that could not be used is a turn in the same one.
+    reviewer = async (prompt, minutes, correct) => {
+      const next = async (said: string) => {
+        const text = correct?.(said);
+        if (text === undefined) return undefined;
+        broker.event("runner.review", "The reviewer's answer could not be used as it is; it is asked to correct it");
+        return { text, minutes: REVIEW_REPAIR_MINUTES, replaces: true };
+      };
+      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, next, { prompt, packet: `${workRoot}/review`, minutes });
       if (outcome.timedOut) throw new Error(`the reviewer did not finish in ${minutes} minutes`);
       if (!outcome.summary && outcome.error) throw new Error(outcome.error);
       return outcome.summary;

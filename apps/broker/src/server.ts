@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, hostOf, usesAzureDevOps, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, hostOf, usesAzureDevOps, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewMinutes, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type CiReport, type Goal, type PrBuild, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { FOR_SESSION, branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestBuilds, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -376,7 +376,7 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(config.sessions.testsFirst && !goal.review && !goal.plan ? { testsFirst: true } : {}),
         // After a conversation, a session that only reads says what the factory was missing (chat.retro).
         ...(goal.interactive && !goal.review && !goal.plan && config.chat.retro ? { retro: config.chat.retroModel ? { model: config.chat.retroModel } : {} } : {}),
-        ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
+        ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, minutes: reviewMinutes(config, repo) } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
       return sendJson(res, 200, assignment);

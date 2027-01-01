@@ -65,6 +65,13 @@ test("review: a verdict must be whole, use the rule's classes, cover every chang
   assert.deepEqual(verdictProblems(approve({ prior_findings: [{ id: "r1-1", status: "resolved", reason: "a test was added" }] }), ["src/export.ts"], ["r1-1"]), []);
   const { test_gaps: _gaps, ...partial } = approve();
   assert.match(verdictProblems(partial, ["src/export.ts"], []).join(), /test_gaps must be a list/);
+
+  // A list with nothing to put in it may be left out, but not when a finding is open.
+  const { prior_findings: _p, obsolete_tests: _o, ...short } = approve();
+  assert.deepEqual(verdictProblems(short, ["src/export.ts"], []), []);
+  assert.match(verdictProblems(short, ["src/export.ts"], ["r1-1"]).join(), /prior_findings must be a list/);
+  const deleted = parseNameStatus("D\ttests/old.test.ts");
+  assert.equal(unjustifiedDeletions(deleted, [short as never], () => false).length, 1, "a deleted test still needs an account");
 });
 
 test("review: an author's answers are read from the last JSON block of its summary", () => {
@@ -289,4 +296,21 @@ test("review: a criterion that is not met sends the change back even when the re
   // Criteria nobody gave the reviewer cannot explain away a request for changes.
   assert.equal(judge(report({ verdicts: [{ ...say("not_met"), verdict: "changes_requested" }] }), [], 1, policy).state, "changes_requested");
   assert.match(verdictProblems(approve(), ["src/export.ts"], [], 2)[0]!, /criteria/);
+});
+
+test("a long finding reaches the author whole, and one that is far too long says that it was cut", () => {
+  const long = `${"The check is kept and adds a full age. ".repeat(22)}Schedule it at now plus the age instead.`;
+  assert.ok(long.length > 800);
+  const back = judge(report({ verdicts: [approve({ verdict: "changes_requested", concerns: [long], criteria: [{ number: 1, status: "not_met", evidence: long }] })] }), [], 1, { ...policy, criteria: ["Shortening never prolongs."] });
+  assert.equal(back.findings.length, 2);
+  for (const finding of back.findings) assert.match(finding.text, /now plus the age instead\.$/);
+  const huge = judge(report({ verdicts: [approve({ verdict: "changes_requested", concerns: ["word ".repeat(1000)] })] }), [], 1, policy).findings[0]!.text;
+  assert.ok(huge.length <= 1500);
+  assert.match(huge, /… \(cut\)$/);
+
+  // On a pull request many long findings share the room, and the closing line stays.
+  const findings = Array.from({ length: 5 }, (_, i) => ({ id: `r1-${i + 1}`, class: "concern", text: long, round: 1, answers: [] }));
+  const comment = reviewComment({ state: "changes_requested", round: 1, findings } as never);
+  assert.ok(comment.length <= 3900);
+  assert.match(comment, /a person reviews and completes the pull request\.$/);
 });

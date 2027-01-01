@@ -85,7 +85,7 @@ test("a review session's assignment has the rule and the review's own model, and
   const assignment = (await (await fetch(`${base}/session`, { headers: auth() })).json()) as Assignment;
   assert.equal(assignment.review?.round, 1);
   assert.match(assignment.review!.rule, /# The review rule/);
-  assert.deepEqual([assignment.review?.maxRounds, assignment.review?.significantLines, assignment.review?.significantFiles], [3, 400, 15]);
+  assert.deepEqual([assignment.review?.maxRounds, assignment.review?.significantLines, assignment.review?.significantFiles, assignment.review?.minutes], [3, 400, 15, 20]);
   assert.equal(assignment.review?.authorSummary, "Added it.");
   assert.equal(assignment.model, "gpt-5");
   assert.equal(assignment.catalog, undefined);

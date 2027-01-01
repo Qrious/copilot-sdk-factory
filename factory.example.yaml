@@ -65,6 +65,7 @@ azureDevOps:
       #   editorconfig: { repo: Shared.Style, path: dotnet/.editorconfig }
       # docker: true                      # a Docker engine in this repository's build sessions, whatever sessions.docker says (false: none)
       # review: false                     # this repository's changes are not reviewed by a separate session, whatever review.enabled says
+      # reviewMinutes: 40                 # the longest one reviewer may take here: more for a repository that is slow to build; left out, review.minutes
       # Optional, for a product that runs through an Aspire AppHost in another repository:
       # baseBranch: linux-support         # where sessions start; PRs still go to defaultBranch
       # path: Orders                      # this repo's folder in the session (default: repo)
@@ -198,6 +199,7 @@ review:
   maxRounds: 3                  # rounds of review with the author before a person decides
   significantLines: 400         # a change of more lines than this gets a second reviewer, who does not see the first one's answer
   significantFiles: 15          # and so does a change of more files than this, or one that changes behaviour
+  minutes: 20                   # the longest one reviewer may take (3 to 120); a large repository can say more with reviewMinutes
   # model: gpt-5                # the reviewer's model; left out, the goal's own
   # comment: true               # also post each round's outcome on the pull request as a comment; left out, a review stays on the board
   # publish: false              # nothing of a review ever goes on a pull request: no comment per round, and no publishing of findings you pick on somebody else's pull request

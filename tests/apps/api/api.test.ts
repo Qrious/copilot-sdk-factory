@@ -536,6 +536,27 @@ test("review: a pushed change goes to a review session with a read-only token be
   assert.equal((await store.getGoal(goal.id))?.status, "running", "and the review goes on");
 });
 
+test("review: a review session's pod and token last as long as its reviewers may take, not as an author's session", async () => {
+  const needs: Array<{ minutes?: number }> = [];
+  class Noting extends FakeLauncher {
+    override async launch(goal: Goal, token: string, need?: { minutes?: number }): Promise<void> {
+      needs.push(need ?? {});
+      await super.launch(goal, token);
+    }
+  }
+  const launcher = new Noting();
+  const config = { ...reviewed, review: { ...reviewed.review, minutes: 40 } };
+  const factory = new Factory(config, new MemoryStore(), launcher, "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finish(goal.id, pushed);
+  await factory.tick();
+  // Two reviewers, each asked twice at most for 40 minutes with 5 to correct its answer, and 10 for the clone.
+  assert.deepEqual(needs.map((need) => need.minutes), [undefined, 190]);
+  const left = verifySessionToken(launcher.launched[1]!.token, "key")!.exp - Date.now() / 1000;
+  assert.ok(left > 190 * 60 && left < 201 * 60);
+});
+
 test("review: a token is for one session, so the author's cannot report while the reviewer runs", async () => {
   const store = new MemoryStore();
   const launcher = new FakeLauncher();
