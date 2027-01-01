@@ -227,7 +227,7 @@ test("review: a report that disagrees with what the control side found about the
 });
 
 test("review: the rule names every class a verdict may use, and has no em dash", () => {
-  for (const name of ["test_added", "test_adapted", "removed_with_code", "expectation_changed", "commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened", "task", "required_by_task", "refactor", "unrelated_fix", "style_churn", "dependency", "new_abstraction", "speculative", "feature_removed", "suppression"]) {
+  for (const name of ["test_added", "test_adapted", "removed_with_code", "expectation_changed", "commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened", "not_behaviour", "task", "required_by_task", "refactor", "unrelated_fix", "style_churn", "dependency", "new_abstraction", "speculative", "feature_removed", "suppression"]) {
     assert.ok(REVIEW_RULE.includes(`\`${name}\``), name);
   }
   assert.ok(!REVIEW_RULE.includes("\u2014"));
@@ -245,4 +245,15 @@ test("the comment a person chose to publish holds the ticked findings only, and 
   const passed = chosenComment({ state: "passed", round: 1, reason: "checked by one reviewer", findings: [] }, [])!;
   assert.equal(passed.open, false);
   assert.match(passed.text, /round 1: passed\*\*\n\nChecked by one reviewer\./);
+});
+
+test("review: a new test that checks a version and not behaviour is a finding", () => {
+  const verdict: Verdict = {
+    verdict: "approve", summary: "", functional_impact: { present: false, uncertain: false, description: "", evidence: "" },
+    hunks: [{ file: "tests/versions.test.ts", hunk: "*", class: "not_behaviour", evidence: "asserts that the package is at 9.0.0", covered_by: [] }],
+    test_gaps: [], concerns: [], obsolete_tests: [], prior_findings: [],
+  };
+  assert.deepEqual(verdictProblems(verdict, ["tests/versions.test.ts"], []), []);
+  assert.deepEqual(verdictFindings(verdict).map((f) => f.class), ["not_behaviour"]);
+  assert.deepEqual(coverageFindings([verdict], () => true), [], "a change without a change in behaviour owes no test");
 });

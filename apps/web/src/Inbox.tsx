@@ -9,6 +9,7 @@ import { ReviewChip } from "./Review.tsx";
 import { dismissKey, setAside, waitingLine, withReviewers } from "./needs.ts";
 import { standingText } from "@cf/shared/prStanding";
 import { Dismiss } from "./Line.tsx";
+import { PlanKind } from "./Kind.tsx";
 
 /**
  * Everything waiting on you. In a dark factory this is the main screen, and
@@ -107,8 +108,9 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                   {goal.waitingFor === "draft" && goal.draft && <DraftCard goal={goal} info={info} onChanged={onChanged} onReply={() => onOpen(goal.id)} />}
                   {goal.waitingFor === "plan" && goal.plan && (
                     <div className="feedback-comments">
+                      <PlanKind goal={goal} onChanged={onChanged} />
                       {goal.plan.summary && <span>{goal.plan.summary}</span>}
-                      {goal.plan.problem && goal.plan.state === "unclear" && <span>No usable proposal yet: {goal.plan.problem}.</span>}
+                      {goal.plan.problem && goal.plan.state === "unclear" && <span>No usable answer yet: {goal.plan.problem}.</span>}
                       {goal.plan.proposal && (
                         <>
                           <span><strong>Why.</strong> {goal.plan.proposal.why}</span>

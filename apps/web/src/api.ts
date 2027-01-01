@@ -100,6 +100,8 @@ export const createDraft = async (body: { repoId: string; request: string; model
 export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean }) =>
   (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
+/** Corrects what kind of task a waiting plan is for. */
+export const setPlanKind = async (id: string, kind: { scope: string; dependency: string; contract: boolean; data: boolean }) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/kind`, kind)).goal;
 /** Sends your text to the goal's work item as a comment, and has the item read again once somebody answered there. */
 export const askOnWorkItem = async (id: string, text: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/work-item/ask`, { text })).goal;
 export const rereadWorkItem = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/work-item/reread`, {})).goal;

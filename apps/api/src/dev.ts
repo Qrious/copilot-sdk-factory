@@ -70,9 +70,16 @@ export class SimulatedLauncher implements Launcher {
       }, (steps.length + 1) * 1000));
       return;
     }
+    const words = `${goal.title} ${goal.description}`;
+    // The made-up kind follows the task's words, so that each way a plan waits can be looked at.
+    const kind = {
+      scope: /architect/i.test(words) ? "architecture" : "single",
+      dependency: /breaking/i.test(words) ? "breaking" : /bump|upgrade/i.test(words) ? "bump" : "none",
+      contract: false, data: false, reason: "Only the export module changes (simulated).",
+    };
     const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
-      ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"] }
-      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [] };
+      ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"], kind }
+      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [], kind };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       // Harmless where no change is wanted: the factory reads the proposal only for a goal that is built from one.

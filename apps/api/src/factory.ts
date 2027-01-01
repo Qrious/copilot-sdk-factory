@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
+  HttpError, kindText, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
   type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
@@ -739,8 +739,9 @@ export class Factory {
     } else if (goal.status === "waiting" && goal.waitingFor === "plan" && goal.plan) {
       // An answer to the planner's questions, or a remark on its plan: the task is looked at again with it,
       // until the checks are used up; then it is built with what is known.
-      // A goal built from an OpenSpec change cannot be built without a proposal, so it is always looked at again.
-      next = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal)
+      // A goal built from an OpenSpec change cannot be built without a proposal, so it is always looked at again. Nor is a kind that
+      // only a person lets through (kindWaits): a remark on its plan is not an acceptance.
+      next = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined
         ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
         : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
     }
@@ -1447,17 +1448,26 @@ export class Factory {
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable proposal", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
       event = { at, type: "plan.unclear", text: `No OpenSpec proposal: ${plan.problem}. This goal is built from a change, so it waits for you: reply to have the task looked at again.`, data: { round, steps: 0, questions: 0 } };
+    } else if (!read.plan && goal.plan.round > 0 && kindWaits(goal.plan.kind)) {
+      // An earlier check came to a kind that waits for a person, and a later one that failed does not undo that.
+      plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable plan", questions: [] };
+      patch = { status: "waiting", waitingFor: "plan", stage: "design" };
+      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. This task waits for you because ${kindWaits(goal.plan.kind)}: reply to have it looked at again, or build it with the earlier plan.`, data: { round, steps: 0, questions: 0 } };
     } else if (!read.plan) {
       plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
       patch = { status: "queued", stage: "build" };
       event = { at, type: "plan.skipped", text: `No plan: ${plan.problem}. The task is built as it was asked.` };
     } else {
       const { ready, ...answer } = read.plan;
-      // With openspec.approve a proposal waits for a person, whatever plan.gate says.
-      const waits = !ready || this.config.plan.gate === "ask" || (needs && this.config.openspec.approve);
-      plan = { ...answer, state: !ready ? "unclear" : waits ? "ready" : "accepted", round };
+      // What a person said about the kind stands, whatever this check made of it.
+      const kind = goal.plan.kind?.by === "person" ? goal.plan.kind : answer.kind ?? goal.plan.kind;
+      // Some kinds always wait for a person, and so does a plan that does not say its kind. With openspec.approve
+      // a proposal waits as well. None of it depends on plan.gate.
+      const because = kindWaits(kind);
+      const waits = !ready || because !== undefined || this.config.plan.gate === "ask" || (needs && this.config.openspec.approve);
+      plan = { ...answer, ...(kind ? { kind } : {}), state: !ready ? "unclear" : waits ? "ready" : "accepted", round };
       patch = waits ? { status: "waiting", waitingFor: "plan", stage: "design" } : { status: "queued", stage: "build", ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) };
-      event = { at, type: ready ? "plan.ready" : "plan.unclear", text: planText(plan), data: { round, steps: plan.steps.length, questions: plan.questions.length } };
+      event = { at, type: ready ? "plan.ready" : "plan.unclear", text: `${planText(plan)}${ready && because ? `\n\nThis plan waits for you: ${because}.` : ""}`, data: { round, steps: plan.steps.length, questions: plan.questions.length } };
     }
     const updated = (await this.update(goalId, { ...patch, plan })) ?? goal;
     await this.record(goalId, [event]);
@@ -1564,7 +1574,7 @@ export class Factory {
     if (description === goal.description) throw new HttpError(409, `Nothing changed on work item ${ticket.id} since it was read: its text is as it was and there is no new comment. Answer here instead, or say to build it`);
     const ready = readiness(ticket, under);
     // As with an answer given here: looked at again until the checks are used up, then built with what is known.
-    const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal)
+    const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined
       ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
       : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
     const updated = (await this.update(goalId, { ...next, description, title: ticket.title.slice(0, 120), readiness: { level: ready.level, notes: ready.notes } })) ?? goal;
@@ -1574,6 +1584,18 @@ export class Factory {
       data: { comments: comments.length, level: ready.level },
     }]);
     void this.tick();
+    return updated;
+  }
+
+  /** A person's correction of what kind of task a waiting plan is for. It stays through later checks, and builds nothing by itself. */
+  async setPlanKind(goalId: string, input: unknown): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "The kind of task can be corrected only while its plan waits for you");
+    const kind = readKind(input, "person");
+    if (!kind) throw new HttpError(400, 'Say what kind of task it is: "scope" (single, multiple or architecture), "dependency" (none, bump or breaking), and "contract" and "data" as true or false');
+    const updated = (await this.update(goalId, { plan: { ...goal.plan, kind } })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.kind", text: `You set the kind of task: ${kindText(kind)}` }]);
     return updated;
   }
 

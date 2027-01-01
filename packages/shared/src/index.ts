@@ -24,3 +24,4 @@ export * from "./retro.ts";
 export * from "./readiness.ts";
 export * from "./workItemQuestion.ts";
 export * from "./prStanding.ts";
+export * from "./taskKind.ts";

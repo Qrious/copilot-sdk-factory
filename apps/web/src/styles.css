@@ -404,6 +404,13 @@ table.reasons tr.none th, table.reasons tr.none td { color: var(--muted); font-w
 .draft-here .draft-card { max-width: none; }
 .draft-here .draft-actions .muted { margin-left: 0; flex-basis: 100%; }
 .plan-list { margin: 0.2rem 0 0; padding-left: 1.2rem; font-size: 0.88rem; display: flex; flex-direction: column; gap: 0.15rem; }
+.plan-kind { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+.plan-kind-form { display: flex; flex-direction: column; gap: 0.4rem; max-width: 100%; }
+@media (max-width: 600px) {
+  .inbox-row.feedback { flex-direction: column; align-items: stretch; }
+  .inbox-row.feedback .inbox-actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
+}
+.plan-kind-form select { max-width: 100%; padding: 0.35rem 0.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--field); }
 .inbox-card { padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
 .inbox-card.bad { border-color: var(--bad); }
 .inbox-later { margin-top: 1rem; }

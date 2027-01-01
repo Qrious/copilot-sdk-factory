@@ -181,6 +181,7 @@ This is the useful core of the Plan and Design stages without the whole OpenSpec
 
 - **Decided outside the pod.** The session reports the planner's answer as text; the API reads it (`readPlan`), and an answer that says "ready" without steps or "unclear" without a question is no answer.
 - **A gate that only stops what is unclear.** A clear plan is built at once (`plan.gate: auto`) or waits to be accepted (`ask`). An unclear task always waits, with status `waiting`, and a person's reply sends it back for another look. The checks are bounded.
+- **The kind of task decides who looks.** The planner names the kind (`taskKind.ts`: reach, dependency, contract, database) and the API decides what follows from it (`kindWaits`): an architecture change, a breaking bump, a contract change and a plan without a kind wait for a person whatever `plan.gate` says. A person's correction outlives later checks. The planner's word is a prediction; holding it against the real diff is not built.
 - **It never fails a goal.** No usable answer, or a lost pod, means the task is built as it was asked.
 - **Read only at the broker.** The token is marked as a plan: fetch only, no result, no review, no MCP servers.
 

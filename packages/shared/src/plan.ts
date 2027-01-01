@@ -5,6 +5,7 @@
  * All pure.
  */
 import { PROPOSAL_SHAPE, proposalText, readProposal, type Proposal } from "./openspec.ts";
+import { KIND_SHAPE, kindText, readKind, type TaskKind } from "./taskKind.ts";
 
 /** Where a goal stands with its readiness check. */
 export interface Plan {
@@ -27,6 +28,8 @@ export interface Plan {
   questions: string[];
   /** What done means, one checkable statement each: the task's own acceptance criteria, or the planner's proposal where it states none. */
   criteria?: string[];
+  /** What kind of task it is: the planner's answer, or what a person made of it. Absent when the planner did not say. */
+  kind?: TaskKind;
   /** Why there is no usable plan, when skipped. */
   problem?: string;
   /** The OpenSpec proposal, when the goal is built from a change. */
@@ -48,6 +51,7 @@ export interface PlanAnswer {
   files: string[];
   questions: string[];
   criteria: string[];
+  kind?: TaskKind;
   proposal?: Proposal;
 }
 
@@ -86,17 +90,20 @@ export function readPlan(text: string | undefined, want: { proposal?: boolean } 
   const questions = strings(parsed.questions ?? [], LIMITS.questions);
   // Acceptance criteria are asked for but not demanded: a plan without them is still a plan.
   const criteria = strings(parsed.criteria ?? [], LIMITS.criteria) ?? [];
+  // Nor does a missing kind make it no plan: the factory then has a person look at it.
+  const read = readKind(parsed.kind, "planner");
+  const kind = read ? { kind: read } : {};
   if (!steps || !files || !questions) return { problem: "the planner's steps, files and questions must be lists of text" };
   const summary = typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, LIMITS.summary) : "";
   if (parsed.ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
   if (!parsed.ready && questions.length === 0) return { problem: "the planner called the task unclear but asked nothing" };
   // A goal built from an OpenSpec change is ready only with a proposal OpenSpec will take.
   if (want.proposal && parsed.ready) {
-    const read = readProposal(parsed.proposal);
-    if (!read.proposal) return { problem: read.problem ?? "the planner gave no proposal" };
-    return { plan: { ready: true, summary, steps, files, questions, criteria, proposal: read.proposal } };
+    const change = readProposal(parsed.proposal);
+    if (!change.proposal) return { problem: change.problem ?? "the planner gave no proposal" };
+    return { plan: { ready: true, summary, steps, files, questions, criteria, ...kind, proposal: change.proposal } };
   }
-  return { plan: { ready: parsed.ready, summary, steps, files, questions, criteria } };
+  return { plan: { ready: parsed.ready, summary, steps, files, questions, criteria, ...kind } };
 }
 
 /** The shape a planner is asked to answer in. */
@@ -106,6 +113,7 @@ export const PLAN_SHAPE = {
   steps: ["each step, in order, naming the file or type it touches"],
   files: ["path/of/a/file/you/expect/to/change"],
   criteria: ["each acceptance criterion as one statement a test can check: the task's own where it states them, your proposal where it does not"],
+  kind: KIND_SHAPE,
   questions: [],
 };
 
@@ -113,13 +121,14 @@ export const PLAN_SHAPE = {
 export const PLAN_SHAPE_OPENSPEC = { ...PLAN_SHAPE, steps: ["each task, in order, small enough to do and check by itself, naming the file or type it touches"], proposal: PROPOSAL_SHAPE };
 
 /** A plan as text: for the board, and for the session that builds it. */
-export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal" | "criteria">): string {
+export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal" | "criteria" | "kind">): string {
   const lines: string[] = [];
   if (plan.proposal) lines.push(proposalText(plan.proposal), "", "Tasks:");
   if (plan.summary) lines.push(plan.summary, "");
   plan.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
   if (plan.files.length > 0) lines.push("", `Files: ${plan.files.join(", ")}`);
   if (plan.criteria && plan.criteria.length > 0) lines.push("", "Acceptance criteria:", ...plan.criteria.map((c) => `- ${c}`));
+  if (plan.kind) lines.push("", `Kind of task: ${kindText(plan.kind)}${plan.kind.reason ? `. ${plan.kind.reason}` : ""}`);
   if (plan.questions.length > 0) lines.push("", "Open questions:", ...plan.questions.map((q) => `- ${q}`));
   return lines.join("\n").trim();
 }

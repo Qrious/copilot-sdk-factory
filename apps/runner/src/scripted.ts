@@ -304,7 +304,7 @@ export function scriptedPlanner(assignment: Assignment, workspace: string, broke
     if (assignment.plan!.openspec && !prompt.includes("# The OpenSpec change")) throw new Error("the planner was not told to draft an OpenSpec change");
     const answer = /vague/i.test(assignment.description) && !answered
       ? { ready: false, summary: "The task does not say which page size to use.", steps: [], files: [], questions: ["Which page size should the list use?"] }
-      : { ready: true, summary: `Add the note the task asks for${answered ? ", with the page size the person gave" : ""}.`, steps: ["Write FACTORY_E2E.md with what the task says", "Commit it"], files: ["FACTORY_E2E.md"], questions: [], ...proposal };
+      : { ready: true, summary: `Add the note the task asks for${answered ? ", with the page size the person gave" : ""}.`, steps: ["Write FACTORY_E2E.md with what the task says", "Commit it"], files: ["FACTORY_E2E.md"], questions: [], kind: { scope: "single", dependency: "none", contract: false, data: false, reason: "One file is added." }, ...proposal };
     return `Here is my answer.\n\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``;
   };
 }
