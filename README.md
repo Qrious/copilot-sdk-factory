@@ -731,7 +731,7 @@ the review stands.
 - **Tied to one commit, and judged on facts from outside the pod.** When a review session reports, the broker fetches the branch itself with git and works out the commit, the changed files, the line count, the skipped tests and whether the tests a verdict names exist. The API judges the review on those, not on what the pod said about the change, and holds it for you when the session looked at another commit or the broker could not fetch the branch. A pass is for that commit: when the pull request moves on afterwards, the pass becomes a hold.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
-- **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, or one the first reviewer says changes behaviour a user can observe. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
+- **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, one the first reviewer says changes behaviour a user can observe, or an architecture change or a bump with breaking changes, as the plan has it. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
 - **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of Needs you.
 - **On the board, never an approval.** Each round's outcome and its findings are kept with the goal and shown on the board. Nothing is posted on the pull request unless you set `review.comment: true`; then each round's outcome is also a comment there, open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
 
@@ -837,6 +837,18 @@ that does not say its kind. Replying to such a plan has it looked at again and
 never counts as accepting it. While a plan waits you can correct its kind there;
 what you set stays. Only a task that gets a readiness check has a kind, so
 switch `plan.enabled` on to have every task looked at.
+
+An architecture change and a bump with breaking changes also get a second
+reviewer when `review.enabled` is on, however small the change is.
+
+**The component diagram.** With a clear plan for an architecture change the
+planner draws the components after the change: what is new, changed or removed,
+and what goes between them. It stands with the plan in Needs you, for you to
+check before you accept. The factory checks that the drawing does not
+contradict itself and says where it and the files in the plan disagree; whether
+it is right about your code is yours to judge. The session that builds gets the
+diagram as text. A plan whose diagram cannot be used still waits for you and
+says why. Nothing holds the diagram against the finished change yet.
 
 **Tests first.** With `sessions.testsFirst: true`, the session that builds
 writes a failing test for each acceptance criterion, commits those tests as

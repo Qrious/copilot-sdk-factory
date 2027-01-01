@@ -79,7 +79,11 @@ export class SimulatedLauncher implements Launcher {
     };
     const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
       ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"], kind }
-      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [], kind };
+      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [], kind,
+        ...(kind.scope === "architecture" ? { diagram: {
+          parts: [{ name: "Export", type: "component", change: "changed", path: "src", what: "Builds the file (simulated)" }, { name: "Queue", type: "outside", change: "new", path: "", what: "Holds the exports that wait" }, { name: "Storage", type: "outside", change: "same", path: "", what: "Keeps the files" }],
+          links: [{ from: "Export", to: "Queue", what: "asks for an export", change: "new" }, { from: "Export", to: "Storage", what: "writes the file", change: "same" }],
+        } } : {}) };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       // Harmless where no change is wanted: the factory reads the proposal only for a goal that is built from one.

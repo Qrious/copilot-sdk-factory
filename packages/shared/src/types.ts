@@ -261,6 +261,8 @@ export interface ReviewAssignment {
   maxRounds: number;
   significantLines: number;
   significantFiles: number;
+  /** Why this change gets a second reviewer whatever its size and effect. */
+  second?: string;
 }
 
 /** One turn of the conversation on a goal, as the next session reads it. */
@@ -346,7 +348,7 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   /** The goal's OpenSpec change, for a session that builds it. */
   openspec?: SessionOpenSpec;
   /** This session is the reviewer: the round, the open findings and the author's summary. */
-  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary">;
+  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second">;
 };
 
 /**

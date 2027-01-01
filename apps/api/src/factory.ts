@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, kindText, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
-  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, kindText, kindSecond, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
+  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewPolicy, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -139,7 +139,7 @@ function cleanReport(input: unknown): ReviewReport {
 }
 
 /** Why a report with one verdict needs a second, when it does. The pod's verdict has been through no check yet, so it is read with care. */
-function secondNeeded(report: ReviewReport, policy: FactoryConfig["review"]): string | undefined {
+function secondNeeded(report: ReviewReport, policy: ReviewPolicy): string | undefined {
   const first = report.verdicts[0] as Partial<Verdict> | undefined;
   return needsSecond(report.facts, policy, { functional_impact: { present: first?.functional_impact?.present === true } } as Verdict);
 }
@@ -663,7 +663,8 @@ export class Factory {
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
     if (isPlan(goal) && this.drafting(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), draft: true } };
     if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), ...(this.needsChange(goal) ? { openspec: true } : {}) } };
-    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
+    const second = kindSecond(goal.plan?.kind);
+    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "", ...(second ? { second } : {}) } };
     if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
@@ -1137,7 +1138,7 @@ export class Factory {
       }
     }
     // Whether one reviewer is enough is decided here too, not only in the pod.
-    const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, this.config.review) : undefined;
+    const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, { ...this.config.review, second: kindSecond(goal.plan?.kind) }) : undefined;
     if (second) report.facts.hold = `the change needs a second reviewer (${second}) and one answered`;
     const prior = goal.review?.findings ?? [];
     const round = (goal.review?.round ?? 0) + 1;

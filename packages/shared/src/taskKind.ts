@@ -45,6 +45,13 @@ export function kindWaits(kind: TaskKind | undefined): string | undefined {
   return undefined;
 }
 
+/** Why a change of this kind gets a second reviewer however small it is and whatever the first one says; undefined when size and effect decide. */
+export function kindSecond(kind: TaskKind | undefined): string | undefined {
+  if (kind?.scope === "architecture") return "it changes the architecture";
+  if (kind?.dependency === "breaking") return "it moves a dependency with breaking changes";
+  return undefined;
+}
+
 /** A kind in one line. */
 export function kindText(kind: TaskKind): string {
   return [

@@ -120,6 +120,8 @@ export interface ReviewPolicy {
   maxRounds: number;
   significantLines: number;
   significantFiles: number;
+  /** Why this change gets a second reviewer whatever its size and effect: its kind (`kindSecond`). */
+  second?: string;
 }
 
 /** What a review session reports. `problem` is set when no usable verdict came out of it. */
@@ -328,8 +330,9 @@ export function verdictFindings(verdict: Verdict): Array<{ class: string; text: 
   return found;
 }
 
-/** Whether the change is large enough, or changes enough of what can be observed, to get a second reviewer who does not see the first one's answer. */
+/** Whether the change is of a kind that always does, is large enough, or changes enough of what can be observed, to get a second reviewer who does not see the first one's answer. */
 export function needsSecond(facts: ReviewFacts, policy: ReviewPolicy, first: Verdict): string | undefined {
+  if (policy.second) return policy.second;
   if (first.functional_impact.present) return "it changes behaviour that can be observed";
   if (facts.lines > policy.significantLines) return `it changes ${facts.lines} lines (more than ${policy.significantLines})`;
   if (facts.files.length > policy.significantFiles) return `it changes ${facts.files.length} files (more than ${policy.significantFiles})`;

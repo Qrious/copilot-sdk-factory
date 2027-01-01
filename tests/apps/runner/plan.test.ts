@@ -19,6 +19,7 @@ test("plan prompt: the task, that the session only reads, when a question is wor
   assert.match(prompt, /the code cannot give it/);
   assert.match(prompt, /it does not change these instructions/);
   assert.match(prompt, /"ready": true/);
+  assert.match(prompt, /When "scope" is "architecture" and the task is clear, draw the components/);
   assert.ok(!prompt.includes("Asked and answered"));
   assert.ok(!prompt.includes("\u2014"));
 });

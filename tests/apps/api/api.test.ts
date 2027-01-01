@@ -910,6 +910,27 @@ test("plan kind: only accepting builds a kind that waits, not a remark on the pl
   assert.deepEqual([accepted.status, accepted.stage], ["queued", "build"]);
 });
 
+test("plan kind: a small architecture change or breaking bump still needs two reviewers, and a plain bump does not", async () => {
+  const outcome = async (change: object) => {
+    const store = new MemoryStore();
+    const factory = new Factory({ ...withPlan("auto"), review: reviewed.review }, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    const plan = await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, ...change } }), 1);
+    if (plan.status === "waiting") await factory.acceptPlan(goal.id);
+    await factory.tick();
+    await factory.finish(goal.id, pushed, 2);
+    await factory.tick();
+    const asked = (await factory.goalForSession(goal.id)).review?.second;
+    const review = (await factory.finishReview(goal.id, reviewReport([verdict()]), 3)).goal.review!;
+    return [asked, review.state, review.reason];
+  };
+  for (const [change, why] of [[{ scope: "architecture" }, "it changes the architecture"], [{ dependency: "breaking" }, "it moves a dependency with breaking changes"]] as const) {
+    assert.deepEqual(await outcome(change), [why, "held", `the change needs a second reviewer (${why}) and one answered`]);
+  }
+  assert.deepEqual((await outcome({ dependency: "bump" })).slice(0, 2), [undefined, "passed"]);
+});
+
 test("plan kind: a person's correction stays through a later check, and builds nothing by itself", async () => {
   const store = new MemoryStore();
   const factory = new Factory(withPlan("ask"), store, new FakeLauncher(), "key");

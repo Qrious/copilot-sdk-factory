@@ -364,6 +364,7 @@ button.chip { padding: 0.3rem 0.75rem; border-radius: 999px; border: 1px solid v
 .empty-state { padding: 1.5rem; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 12px; margin: 0; }
 .plain { padding-left: 1.1rem; margin: 0; }
 .bad-text { color: var(--bad); }
+.warn-text { color: var(--warn); }
 button.link { all: unset; cursor: pointer; font-weight: 600; color: var(--text); }
 button.link:hover { text-decoration: underline; }
 button.link:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
@@ -404,6 +405,33 @@ table.reasons tr.none th, table.reasons tr.none td { color: var(--muted); font-w
 .draft-here .draft-card { max-width: none; }
 .draft-here .draft-actions .muted { margin-left: 0; flex-basis: 100%; }
 .plan-list { margin: 0.2rem 0 0; padding-left: 1.2rem; font-size: 0.88rem; display: flex; flex-direction: column; gap: 0.15rem; }
+.diagram { margin: 0.3rem 0; display: flex; flex-direction: column; gap: 0.7rem; max-width: 30rem; }
+.diagram-canvas { position: relative; }
+.diagram-part { position: absolute; left: 0; box-sizing: border-box; padding: 0.4rem 0.6rem; display: flex; flex-direction: column; overflow: hidden; border: 1.5px solid var(--line-strong); border-radius: 10px; background: var(--solid); line-height: 1.25; }
+.diagram-part > strong { font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.diagram-part.outside { border-style: dashed; }
+.diagram-part.new { border-color: var(--ok); }
+.diagram-part.changed { border-color: var(--warn); }
+.diagram-part.removed { border-color: var(--bad); }
+.diagram-mark { font-size: 0.75rem; font-weight: 600; color: var(--muted); flex: none; }
+.new > .diagram-mark { color: var(--ok); }
+.changed > .diagram-mark { color: var(--warn); }
+.removed > .diagram-mark { color: var(--bad); }
+.diagram-what { font-size: 0.78rem; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.diagram svg { position: absolute; top: 0; pointer-events: none; overflow: visible; }
+.diagram-down { left: 1rem; }
+.diagram-side { right: 0; }
+.diagram-link { --ink: var(--muted); }
+.diagram-link.new { --ink: var(--ok); }
+.diagram-link.changed { --ink: var(--warn); }
+.diagram-link.removed { --ink: var(--bad); }
+.diagram-link .line { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.diagram-link.removed .line { stroke-dasharray: 4 3; }
+.diagram-link .tip { fill: var(--ink); }
+.diagram-link circle { fill: var(--solid); stroke: var(--ink); stroke-width: 1.5; }
+.diagram-link text { fill: var(--text); font-size: 11px; font-weight: 600; text-anchor: middle; }
+.diagram-links { margin: 0; padding-left: 1.4rem; font-size: 0.88rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.diagram-notes { font-size: 0.88rem; padding: 0.5rem 0.7rem; border: 1px solid var(--warn); border-radius: 10px; }
 .plan-kind { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
 .plan-kind-form { display: flex; flex-direction: column; gap: 0.4rem; max-width: 100%; }
 @media (max-width: 600px) {

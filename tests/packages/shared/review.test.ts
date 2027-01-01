@@ -125,6 +125,10 @@ test("review: out-of-scope hunks, weakened tests, test gaps, concerns and unsett
   assert.deepEqual(verdictFindings(approve({ verdict: "changes_requested" })).map((f) => f.class), ["changes_requested"]);
 });
 
+test("review: a kind of change that always gets a second reviewer gets one, however small and without effect it is", () => {
+  assert.equal(needsSecond(facts(), { ...policy, second: "it moves a dependency with breaking changes" }, approve()), "it moves a dependency with breaking changes");
+});
+
 test("review: a large change or one with observable impact gets a second reviewer", () => {
   assert.equal(needsSecond(facts(), policy, approve()), undefined);
   assert.match(needsSecond(facts({ lines: 401 }), policy, approve())!, /401 lines/);

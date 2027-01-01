@@ -1,6 +1,7 @@
 import { kindText } from "@cf/shared/taskKind";
 import { useState } from "react";
 import { FINAL_STATUSES, type Goal, type SessionEvent } from "@cf/shared/types";
+import { PlanDiagram } from "./Diagram.tsx";
 import { Chat } from "./Chat.tsx";
 import { ReviewPanel } from "./Review.tsx";
 import { safeLink, usageText } from "./format.ts";
@@ -87,6 +88,7 @@ function Criteria({ goal }: { goal: Goal }) {
           <summary>The plan · {plan.steps.length} step{plan.steps.length === 1 ? "" : "s"} · {plan.files.length} file{plan.files.length === 1 ? "" : "s"}</summary>
           {plan.kind && <p><strong>{kindText(plan.kind)}.</strong> {plan.kind.reason}</p>}
           {plan.summary && <p>{plan.summary}</p>}
+          <PlanDiagram plan={plan} />
           <ol className="plan-list">{plan.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
         </details>
       )}
