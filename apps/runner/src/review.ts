@@ -73,7 +73,7 @@ export function reviewPrompt(assignment: Assignment, facts: ReviewFacts, packet:
     "",
     "# What to answer",
     "",
-    "- `hunks`: give every hunk of every changed file one class of the rule, the evidence you checked, and in `covered_by` the tests that cover it when it changes behaviour. Use `*` as the hunk when all of a file's hunks share a class. Every changed file must appear.",
+    "- `hunks`: give every hunk of every changed file one class of the rule, the evidence you checked, and in `covered_by` the tests that cover it when it changes behaviour. `covered_by` is always there: give an empty list when there is nothing to name. Use `*` as the hunk when all of a file's hunks share a class. Every changed file must appear.",
     "- `functional_impact`: set `present` when the change alters something a user or a calling system can observe: output, routes, responses, data written, messages sent, defaults. Describe it in a sentence and say what you checked. When you cannot rule it out from the diff, the task and the code, set `uncertain`: the author then adds the test that settles it. A dependency's new version is not by itself such a change: name what a user or a calling system would see differently.",
     "- `test_gaps`: every changed behaviour that no test in the diff or the existing tests would catch, and every weakened test. Ask for tests of behaviour only: never for one that checks a version number, a line in a project or configuration file, or anything else the diff itself already shows. A dependency bump with no change in behaviour has no gap.",
     ...(later ? [

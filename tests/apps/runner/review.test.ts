@@ -200,6 +200,7 @@ test("review prompt: the criteria are asked about by number; only a later round 
   const given = (round: number) => ({ ...assignment, review: { ...assignment.review!, round, criteria: ["A file", "A header"], minorGaps: ["An empty list is not tested."] } });
   const first = reviewPrompt(given(1), facts, "/work/review", NONCE);
   assert.match(first, /# The acceptance criteria[\s\S]*1\. A file\n2\. A header/);
+  assert.match(first, /give an empty list when there is nothing to name/);
   assert.match(first, /"status": "met \| unsure \| not_met"/);
   assert.doesNotMatch(first, /minor_gaps|since-last-round|An empty list/);
   const later = reviewPrompt(given(2), facts, "/work/review", NONCE, false, false, true);
