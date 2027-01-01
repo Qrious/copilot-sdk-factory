@@ -245,9 +245,10 @@ export async function runReview(assignment: Assignment, broker: Broker, cloneUrl
   }
   const exists = (path: string) => inCheckout(workspace, path);
   const checks = [...unjustifiedDeletions(files, verdicts, exists), ...coverageFindings(verdicts, exists)];
-  // The design is looked at once the change is otherwise good: before that, it goes back to the author and changes again.
+  // The design is looked at once the change goes to a person: when it is otherwise good, or after the last round.
+  // Before that it goes back to the author and changes again.
   const good = facts.guards.length === 0 && checks.length === 0 && verdicts.every((verdict) => verdict.verdict === "approve");
-  if (!review.design || !good) return { facts, verdicts, checks };
+  if (!review.design || !(good || review.round >= review.maxRounds)) return { facts, verdicts, checks };
   broker.event("review.design_start", `A design reviewer looks as well, because ${review.design.why}: its notes are for you and do not hold the change up`);
   // Written only now, so that the reviewers before this one had no sight of it.
   writeFileSync(`${packet}/accepted-plan.md`, `${review.design.plan}\n`);

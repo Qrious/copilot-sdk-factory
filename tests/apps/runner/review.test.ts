@@ -152,7 +152,7 @@ test("a design reviewer is asked once, and whatever goes wrong is only said", as
   assert.equal(asked, 1);
 });
 
-test("a review session looks at the design last, and only once every reviewer approved; the others never see the accepted plan", async () => {
+test("a review session looks at the design last, and only once the change goes to a person; the others never see the accepted plan", async () => {
   const dir = mkdtempSync(`${tmpdir()}/cf-design-`);
   const origin = `${dir}/origin`;
   mkdirSync(`${origin}/src`, { recursive: true });
@@ -165,12 +165,12 @@ test("a review session looks at the design last, and only once every reviewer ap
   writeFileSync(`${origin}/tests/export.test.ts`, "// a test\n");
   run("add", "-A");
   run("commit", "-q", "-m", "the change");
-  const session = async (name: string, answer: object) => {
+  const session = async (name: string, answer: object, round = 1) => {
     const root = `${dir}/${name}`;
     mkdirSync(root);
     const asked: string[] = [];
     const events: string[] = [];
-    const given = { ...assignment, review: { ...assignment.review!, second: "it changes the architecture", design: { why: "it changes the architecture", plan: "Mail them from a service." } } };
+    const given = { ...assignment, review: { ...assignment.review!, round, second: "it changes the architecture", design: { why: "it changes the architecture", plan: "Mail them from a service." } } };
     const report = await runReview(given, { event: (type: string) => events.push(type) } as never, origin, root, `${root}/repo`, [], async (prompt) => {
       const design = prompt.startsWith("You look at the design");
       asked.push(`${design ? "design" : prompt.startsWith("You are the second") ? "second" : "first"}, plan ${existsSync(`${root}/review/accepted-plan.md`) ? "there" : "not there"}`);
@@ -185,4 +185,7 @@ test("a review session looks at the design last, and only once every reviewer ap
   assert.ok(good.events.includes("review.design_start"));
   const back = await session("back", { verdict: "changes_requested", concerns: ["Untested."] });
   assert.deepEqual([back.asked.length, back.report.design], [2, undefined]);
+  // After the last round it is held for a person, who gets the notes on the design as well.
+  const last = await session("last", { verdict: "changes_requested", concerns: ["Untested."] }, 3);
+  assert.deepEqual([last.asked.at(-1), last.report.design?.summary], ["design, plan there", "Fits."]);
 });
