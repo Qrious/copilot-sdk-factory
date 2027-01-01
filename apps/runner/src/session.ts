@@ -150,7 +150,7 @@ export function testsFirstSection(assignment: Pick<Assignment, "testsFirst" | "p
       ? ["The acceptance criteria, as the plan settled them:", "", ...criteria.map((criterion, i) => `${i + 1}. ${criterion}`)]
       : ["Take the acceptance criteria from the task above. Where it states none, write down the ones you work to, as checkable statements, before you write the first test, and give them at the top of your summary."]),
     "",
-    "A criterion no test here can check (how something looks, a step in another system) gets no made-up test: name it in your summary as not covered, and say why.",
+    "A criterion no test here can check (how something looks, a step in another system), or one that says how the change is written and not what the product does (a package is at a certain version), gets no made-up test: name it in your summary as not covered, and say why.",
   ];
 }
 
@@ -194,7 +194,7 @@ export function prompt(assignment: Assignment): string {
     lines.push(
       "", `# The review of your change (round ${assignment.fix.round})`, "",
       "A separate reviewer read the change on this branch and found what is listed below. Its commits are on this branch; build on them.",
-      "For each finding, either fix it or disagree with it. Disagree only when the finding is wrong, and say why in a sentence: the reviewer reads your reason and decides. Do not answer a finding by weakening a test.", "",
+      "For each finding, either fix it or disagree with it. Disagree only when the finding is wrong, and say why in a sentence: the reviewer reads your reason and decides. Do not answer a finding by weakening a test. A test found to be not about behaviour is removed, not rewritten.", "",
     );
     for (const finding of assignment.fix.findings) {
       lines.push(`- ${finding.id} (${finding.class.split("_").join(" ")}): ${finding.text}`);
@@ -244,6 +244,7 @@ export function prompt(assignment: Assignment): string {
     commands.length > 0
       ? `- Check your work with the repository's own commands: ${commands.map(([name, command]) => `${name}: \`${command}\``).join(", ")}.`
       : "- The repository declares no build or test commands; find and run the ones it uses.",
+    "- Tests check behaviour: they run the code and look at what comes out of it. Do not write a test that checks how the change is written, such as the version of a package or a line in a project or configuration file. A change that alters no behaviour, such as a dependency bump, gets no new test: build it and run the tests that are there.",
     "- Commit in small steps with clear messages.",
     base
       ? `- Commit, but do not push: the factory pushes when the session ends, after moving your commits onto "${assignment.defaultBranch}". Do not change what "${base}" adds for this environment; those changes are not part of the task.`

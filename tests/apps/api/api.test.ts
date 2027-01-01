@@ -875,8 +875,59 @@ sessions: { maxConcurrent: 5, maxFollowUps: 0 }
 plan: { enabled: true, gate: ${gate}, maxRounds: ${maxRounds} }
 `);
 const planAnswer = (answer: Record<string, unknown>) => ({ answer: `Looked at it.\n\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\`` });
-const clear = { ready: true, summary: "A small change.", steps: ["Add the option", "Test it"], files: ["src/export.ts"], questions: [] };
-const unclear = { ready: false, summary: "Not said which format.", steps: [], files: [], questions: ["CSV or Excel?"] };
+const clear = { ready: true, summary: "A small change.", steps: ["Add the option", "Test it"], files: ["src/export.ts"], questions: [], kind: { scope: "single", dependency: "none", contract: false, data: false, reason: "" } };
+const unclear = { ready: false, summary: "Not said which format.", steps: [], files: [], questions: ["CSV or Excel?"], kind: clear.kind };
+
+test("plan kind: an architecture change, a breaking bump, a contract change and a plan without a kind wait for a person although plan.gate is auto", async () => {
+  const outcome = async (kind: unknown) => {
+    const factory = new Factory(withPlan("auto"), new MemoryStore(), new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    return factory.finishPlan(goal.id, planAnswer({ ...clear, kind }), 1);
+  };
+  for (const change of [{ scope: "architecture" }, { dependency: "breaking" }, { contract: true }]) {
+    const held = await outcome({ ...clear.kind, ...change });
+    assert.deepEqual([held.status, held.waitingFor, held.plan?.state], ["waiting", "plan", "ready"], JSON.stringify(change));
+  }
+  assert.equal((await outcome(undefined)).status, "waiting");
+  for (const change of [{ scope: "multiple" }, { dependency: "bump" }, { data: true }]) {
+    assert.equal((await outcome({ ...clear.kind, ...change })).plan?.state, "accepted", JSON.stringify(change));
+  }
+});
+
+test("plan kind: only accepting builds a kind that waits, not a remark on the plan with the checks used up nor a later check that fails", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withPlan("auto", 1), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, scope: "architecture" } }), 1);
+  const replied = await factory.reply(goal.id, { text: "Keep it in the same service." });
+  assert.equal(replied.plan?.state, "queued", "looked at again");
+  await factory.tick();
+  const failed = await factory.finishPlan(goal.id, { problem: "the planner did not finish" }, 2);
+  assert.deepEqual([failed.status, failed.plan?.state], ["waiting", "unclear"]);
+  const accepted = await factory.acceptPlan(goal.id);
+  assert.deepEqual([accepted.status, accepted.stage], ["queued", "build"]);
+});
+
+test("plan kind: a person's correction stays through a later check, and builds nothing by itself", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory(withPlan("ask"), store, new FakeLauncher(), "key");
+  const goal = await factory.createAdhocGoal(task);
+  await assert.rejects(factory.setPlanKind(goal.id, { ...clear.kind }), /only while its plan waits/);
+  await factory.tick();
+  await factory.finishPlan(goal.id, planAnswer(clear), 1);
+  await assert.rejects(factory.setPlanKind(goal.id, { ...clear.kind, scope: "huge" }), /Say what kind of task it is/);
+  const set = await factory.setPlanKind(goal.id, { scope: "architecture", dependency: "none", contract: false, data: false, by: "planner" });
+  assert.deepEqual([set.status, set.plan?.kind?.scope, set.plan?.kind?.by], ["waiting", "architecture", "person"]);
+  assert.equal((await store.listEvents(goal.id)).at(-1)!.text, "You set the kind of task: Architecture");
+  await factory.reply(goal.id, { text: "Look again." });
+  await factory.tick();
+  const again = await factory.finishPlan(goal.id, planAnswer(clear), 2);
+  assert.deepEqual([again.status, again.plan?.kind?.scope], ["waiting", "architecture"]);
+  await factory.acceptPlan(goal.id);
+  assert.match((await factory.goalForSession(goal.id)).planned!.text, /Kind of task: Architecture/);
+});
 
 test("plan gate: a task is checked by a read-only session first, and a clear plan goes to the session that builds it", async () => {
   const store = new MemoryStore();

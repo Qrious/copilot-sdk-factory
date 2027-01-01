@@ -7,7 +7,7 @@
  */
 
 export const TEST_ALLOWED = ["test_added", "test_adapted", "removed_with_code", "expectation_changed"] as const;
-export const TEST_FINDING = ["commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened"] as const;
+export const TEST_FINDING = ["commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened", "not_behaviour"] as const;
 export const IN_SCOPE = ["task", "required_by_task"] as const;
 export const OUT_OF_SCOPE = ["refactor", "unrelated_fix", "style_churn", "dependency", "new_abstraction", "speculative", "feature_removed", "suppression"] as const;
 export const HUNK_CLASSES: readonly string[] = [...TEST_ALLOWED, ...TEST_FINDING, ...IN_SCOPE, ...OUT_OF_SCOPE];
@@ -322,7 +322,7 @@ export function verdictFindings(verdict: Verdict): Array<{ class: string; text: 
   for (const gap of verdict.test_gaps) found.push({ class: "test_gap", text: clean(gap) });
   for (const concern of verdict.concerns) found.push({ class: "concern", text: clean(concern) });
   if (verdict.functional_impact.uncertain) {
-    found.push({ class: "impact_uncertain", text: clean(`add the test that settles whether this changes behaviour: ${verdict.functional_impact.description || "the reviewer could not rule it out"}`) });
+    found.push({ class: "impact_uncertain", text: clean(`add the test of behaviour that settles whether this changes anything that can be observed, or name the one that does: ${verdict.functional_impact.description || "the reviewer could not rule it out"}`) });
   }
   if (verdict.verdict !== "approve" && found.length === 0) found.push({ class: "changes_requested", text: "the reviewer asked for changes without a specific finding" });
   return found;

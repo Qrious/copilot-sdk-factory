@@ -242,7 +242,7 @@ export interface FactoryConfig {
   plan: {
     /** Whether tasks are checked first, for repositories that do not say themselves (repos[].plan). */
     enabled: boolean;
-    /** A clear plan is built at once ("auto"), or waits for a person to accept it ("ask"). A task that is not clear always waits. */
+    /** A clear plan is built at once ("auto"), or waits for a person to accept it ("ask"). A task that is not clear always waits, and so does a kind of task only a person lets through (taskKind.ts). */
     gate: "auto" | "ask";
     /** Checks per goal before it is built as it stands. */
     maxRounds: number;

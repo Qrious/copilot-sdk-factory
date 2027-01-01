@@ -86,6 +86,7 @@ const OUTCOME_TITLE: Record<string, string> = {
   "plan.ready": "The task is clear: the plan",
   "plan.unclear": "The task is not clear yet",
   "plan.accepted": "Plan accepted",
+  "plan.kind": "Kind of task",
   "workitem.asked": "You asked on the work item",
   "workitem.reread": "Work item read again",
   "needs.dismissed": "Taken off Needs you",

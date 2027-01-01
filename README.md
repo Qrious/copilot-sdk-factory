@@ -340,7 +340,7 @@ wrong value stops the services at start with a message that names the key.
 | `repos[].sonarqube` | none | The repository's project key in SonarQube |
 | `plan.enabled` | `false` | Whether a read-only session checks each task before it is built (see The readiness check) |
 | `repos[].plan` | `plan.enabled` | The same, for one repository |
-| `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in Needs you until you accept it |
+| `plan.gate` | `auto` | `auto`: a clear plan is built at once. `ask`: it waits in Needs you until you accept it. An architecture change, a dependency bump with breaking changes and a contract change wait with either |
 | `plan.maxRounds` | `2` | Checks per task before it is built as it stands (1 to 5) |
 | `plan.minutes` | `10` | The longest one check may take |
 | `plan.workItems` | `off` | For tasks started from a work item where checks are off: `unready` checks the ones that do not state what done is, `always` every one |
@@ -806,6 +806,7 @@ answers one of two things.
   expects to change. With `plan.gate: auto` the build starts at once with the
   plan in its prompt; with `ask` the plan waits in Needs you until you accept
   it or reply to change it.
+  Some kinds of task wait for you with either, see below.
 - **Not clear, and this is what is missing**: up to eight questions. The goal
   goes to "Waiting for you" and nothing is built. Your reply sends the task
   back for another look, with your answer; "Build it anyway" builds it with
@@ -825,6 +826,18 @@ parent says what done is.
 criteria: the task's own where it states them, its proposal where a work item
 states none. A proposal is put to you as a question, since the session that
 builds is held to it. They show in Needs you under "Done when".
+
+**The kind of task.** The planner also says what kind of task it is: how far
+it reaches (a single component, multiple components, or the architecture),
+whether it moves a dependency (a bump, or a bump with breaking changes), and
+whether it changes a contract others rely on or the database. An architecture
+change, a bump with breaking changes and a contract change always wait in Needs
+you until you accept the plan, also with `plan.gate: auto`, and so does a plan
+that does not say its kind. Replying to such a plan has it looked at again and
+never counts as accepting it. While a plan waits you can correct its kind there;
+what you set stays. Only a task that gets a readiness check has a kind, and a
+first check that gives nothing usable still means the task is built as it was
+asked, so switch `plan.enabled` on to have every task looked at.
 
 **Tests first.** With `sessions.testsFirst: true`, the session that builds
 writes a failing test for each acceptance criterion, commits those tests as
@@ -1365,6 +1378,13 @@ The readiness check is covered by unit tests and by the end-to-end test with
 a scripted planner. It has not run with a real model: whether a real planner
 tells a clear task from a vague one, how often it asks what the code could
 have told it, and what a check costs in premium requests are not known.
+
+The kind of task, and the review rule's finding for a new test that checks a
+version or a line of configuration and not behaviour, are covered by unit tests
+only: how well a real planner tells the kinds apart, and how well a real
+reviewer tells such tests from tests of behaviour, is not known. Whether the
+kind fits the change that was made is not checked yet, and the kind does not
+yet change what you get to see of a plan or which reviews run.
 
 The work item's readiness by rule, the acceptance criteria on a plan, tests
 first and asking on the work item are covered by unit tests only. None of them

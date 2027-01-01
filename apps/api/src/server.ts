@@ -130,6 +130,8 @@ export function publicServer(options: PublicServerOptions): Server {
     }
     const planMatch = /^\/api\/goals\/([a-z0-9]+)\/plan\/accept$/.exec(path);
     if (planMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.acceptPlan(planMatch[1]!) });
+    const kindMatch = /^\/api\/goals\/([a-z0-9]+)\/plan\/kind$/.exec(path);
+    if (kindMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.setPlanKind(kindMatch[1]!, await readJson(req)) });
     const feedbackMatch = /^\/api\/goals\/([a-z0-9]+)\/feedback$/.exec(path);
     if (feedbackMatch && req.method === "POST") return sendJson(res, 200, { goal: await factory.sendFeedback(feedbackMatch[1]!, await readJson(req)) });
     if (path === "/api/reviews" && req.method === "POST") return sendJson(res, 201, { goal: await factory.reviewPullRequest(await readJson(req)) });

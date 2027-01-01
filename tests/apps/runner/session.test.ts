@@ -41,6 +41,10 @@ test("prompt: with tests first, the session that builds writes a failing test pe
   assert.deepEqual(testsFirstSection({ testsFirst: true, fix: { round: 1, findings: [] } as never }), [], "a session that answers a review works on what is there");
 });
 
+test("prompt: every session that builds is told to test behaviour and not the version of a package", () => {
+  assert.match(prompt(base), /Do not write a test that checks how the change is written, such as the version of a package/);
+});
+
 test("prompt: the repositories alongside and how to run the product", () => {
   const text = prompt({
     ...base, path: "Product",
