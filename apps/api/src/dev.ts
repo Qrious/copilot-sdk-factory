@@ -42,7 +42,8 @@ export class SimulatedLauncher implements Launcher {
       this.active.delete(goal.id);
       void this.factory?.finishReview(goal.id, {
         facts: { head: "5f3c2a9e41d07b6c8a12", files: [{ path: "src/example.ts", status: "M", test: false }, { path: "tests/example.test.ts", status: "A", test: true }], lines: 64, guards: [] },
-        verdicts: [verdict], checks: [],
+        verdicts: goal.plan?.kind?.scope === "architecture" ? [verdict, verdict] : [verdict], checks: [],
+        design: { summary: "The export moved behind a queue, and the rest of the module stayed as it was (simulated).", notes: [{ about: "existing_flow", where: "src/example.ts", text: "The import job in `src/import.ts` retries through the shared helper, and this one has a loop of its own. Using the helper would keep the two alike (simulated)." }] },
       }).catch(() => {});
     }, (steps.length + 1) * 1200));
   }

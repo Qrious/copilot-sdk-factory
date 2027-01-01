@@ -5,6 +5,7 @@
  * asks a reviewer again when its answer is unusable) and the API (which
  * decides) read a verdict the same way. The rule itself is in reviewRule.ts.
  */
+import type { DesignNote, DesignReview } from "./design.ts";
 
 export const TEST_ALLOWED = ["test_added", "test_adapted", "removed_with_code", "expectation_changed"] as const;
 export const TEST_FINDING = ["commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened", "not_behaviour"] as const;
@@ -114,6 +115,8 @@ export interface Review {
    * chose to post nothing.
    */
   publication?: { state: "waiting" | "published" | "kept"; findings?: string[] };
+  /** The design of the change, as advice: it never decides what the review comes to. Absent when there is nothing to say about it. */
+  design?: DesignReview;
 }
 
 export interface ReviewPolicy {
@@ -130,6 +133,8 @@ export interface ReviewReport {
   verdicts: Verdict[];
   /** Findings from checks the runner made after the verdicts: named tests that do not exist, deleted tests nobody accounted for. */
   checks: Array<{ class: string; text: string }>;
+  /** What the design reviewer answered, or why there is no answer; absent when none looked. Advice only. */
+  design?: { summary?: string; notes?: DesignNote[]; problem?: string };
   problem?: string;
 }
 

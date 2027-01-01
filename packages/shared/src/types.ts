@@ -1,4 +1,5 @@
 // Types shared by the API, the broker, the runner and the web app.
+import type { DesignAssignment } from "./design.ts";
 import type { GoalFeedback } from "./feedback.ts";
 import type { GoalOpenSpec, SessionOpenSpec } from "./openspec.ts";
 import type { GoalDraft } from "./draft.ts";
@@ -263,6 +264,8 @@ export interface ReviewAssignment {
   significantFiles: number;
   /** Why this change gets a second reviewer whatever its size and effect. */
   second?: string;
+  /** Set when the design of the change is looked at too: the plan a person accepted. For the design reviewer only, never for the others. */
+  design?: DesignAssignment;
 }
 
 /** One turn of the conversation on a goal, as the next session reads it. */
@@ -348,7 +351,7 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   /** The goal's OpenSpec change, for a session that builds it. */
   openspec?: SessionOpenSpec;
   /** This session is the reviewer: the round, the open findings and the author's summary. */
-  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second">;
+  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second" | "design">;
 };
 
 /**

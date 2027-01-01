@@ -623,6 +623,10 @@ fieldset.scope, fieldset.choice { border: 0; padding: 0; display: flex; flex-dir
 .findings { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.45rem; max-height: 16rem; overflow-y: auto; }
 .findings li { border-top: 1px solid var(--line); padding-top: 0.4rem; }
 .finding-class { font-weight: 550; }
+.design-notes { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--line-strong); }
+.review-panel .design-notes strong { color: var(--text); }
+.design-notes .findings { max-height: none; }
+.design-where { display: block; margin-top: 0.15rem; font-size: 0.78rem; color: var(--muted); overflow-wrap: anywhere; }
 .finding-text, .finding-answer { display: block; margin-top: 0.15rem; overflow-wrap: anywhere; }
 .outcome.review-passed { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: color-mix(in srgb, var(--ok) 6%, var(--surface)); }
 .outcome.review-passed strong { color: var(--ok); }

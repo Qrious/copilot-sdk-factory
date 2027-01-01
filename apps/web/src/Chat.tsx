@@ -94,6 +94,7 @@ const OUTCOME_TITLE: Record<string, string> = {
   "plan.skipped": "No plan",
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",
+  "review.design": "The design, for you to judge",
   "review.changes_requested": "AI review asks for changes",
   "review.requested": "Review asked for",
   "review.published": "Published on the pull request",

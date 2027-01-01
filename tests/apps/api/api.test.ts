@@ -931,6 +931,45 @@ test("plan kind: a small architecture change or breaking bump still needs two re
   assert.deepEqual((await outcome({ dependency: "bump" })).slice(0, 2), [undefined, "passed"]);
 });
 
+test("design: it is kept and shown beside the review and never decides it; the plan goes to the design reviewer's assignment", async () => {
+  const note = { about: "existing_flow", where: "src/export.ts", text: "The import does this another way." };
+  const planning = withPlan("auto");
+  planning.sessions.maxFollowUps = 2;
+  const outcome = async (change: object, verdicts: unknown[], design?: unknown) => {
+    const store = new MemoryStore();
+    const factory = new Factory({ ...planning, review: reviewed.review }, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    const plan = await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, ...change } }), 1);
+    if (plan.status === "waiting") await factory.acceptPlan(goal.id);
+    await factory.tick();
+    await factory.finish(goal.id, pushed, 2);
+    await factory.tick();
+    const given = (await factory.goalForSession(goal.id)).review?.design;
+    const review = (await factory.finishReview(goal.id, reviewReport(verdicts, design ? { design } : {}), 3)).goal.review!;
+    if (review.state === "passed") await factory.reply(goal.id, { text: "Do the first note." });
+    await factory.tick();
+    const history = JSON.stringify(await factory.goalForSession(goal.id));
+    return { given, review, history, told: (await store.listEvents(goal.id)).filter((e) => e.type === "review.design").length };
+  };
+  const two = [verdict(), verdict()];
+  const noted = await outcome({ scope: "architecture" }, two, { summary: "Fits.", notes: [note] });
+  assert.match(noted.given!.plan, /1\. Add the option/);
+  assert.deepEqual([noted.review.state, noted.review.findings, noted.review.design, noted.told], ["passed", [], { summary: "Fits.", notes: [note], checks: [] }, 1]);
+  assert.match(noted.history, /The import does this another way/, "a reply can refer to a note");
+  // One that failed, or that the pod left out, is said and changes nothing.
+  assert.deepEqual([(await outcome({ scope: "multiple" }, two, { problem: "out of time" })).review].map((r) => [r.state, r.design?.problem]), [["passed", "out of time"]]);
+  assert.match((await outcome({ scope: "multiple" }, two)).review.design!.problem!, /reported nothing/);
+  // Not asked for: what a pod says about the design all the same is dropped.
+  const single = await outcome({}, [verdict()], { summary: "Fits.", notes: [note] });
+  assert.deepEqual([single.given, single.review.state, single.review.design, single.told], [undefined, "passed", undefined, 0]);
+  // The factory's own look needs no reviewer: this bump was to leave the code as it is.
+  const bump = await outcome({ dependency: "bump" }, [verdict()]);
+  assert.deepEqual([bump.review.state, bump.review.design?.checks.length, bump.review.design?.problem], ["passed", 1, undefined]);
+  // A change that goes back to its author has had no design review, and nothing is missed.
+  assert.equal((await outcome({ scope: "architecture" }, [verdict({ concerns: ["Untested."] }), verdict()])).review.design, undefined);
+});
+
 test("plan kind: a person's correction stays through a later check, and builds nothing by itself", async () => {
   const store = new MemoryStore();
   const factory = new Factory(withPlan("ask"), store, new FakeLauncher(), "key");

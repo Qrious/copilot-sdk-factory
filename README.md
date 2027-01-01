@@ -732,6 +732,7 @@ the review stands.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
 - **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, one the first reviewer says changes behaviour a user can observe, or an architecture change or a bump with breaking changes, as the plan has it. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
+- **A design reviewer**, when the plan says the change reaches more than one component or changes the architecture. It looks once, after the other reviewers approved, at whether the change fits together, whether it does things the way the repository already does, and whether the parts and links are those of the plan you accepted. The factory also compares the changed files with the plan itself: a component that came in or stayed out, or a plain bump that changed code. Both are shown with the review as advice for you. They never hold, pass or send back a change; reply to the goal when you want something changed. They are on the board only, not in `review.comment`. There is no setting for it: it runs where the review is on.
 - **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of Needs you.
 - **On the board, never an approval.** Each round's outcome and its findings are kept with the goal and shown on the board. Nothing is posted on the pull request unless you set `review.comment: true`; then each round's outcome is also a comment there, open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
 
@@ -848,7 +849,8 @@ check before you accept. The factory checks that the drawing does not
 contradict itself and says where it and the files in the plan disagree; whether
 it is right about your code is yours to judge. The session that builds gets the
 diagram as text. A plan whose diagram cannot be used still waits for you and
-says why. Nothing holds the diagram against the finished change yet.
+says why. After the build, the finished
+change is held against it (see the design reviewer under the review).
 
 **Tests first.** With `sessions.testsFirst: true`, the session that builds
 writes a failing test for each acceptance criterion, commits those tests as
