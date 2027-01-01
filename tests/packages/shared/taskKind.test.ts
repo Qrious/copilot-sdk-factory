@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { planText, readPlan } from "../../../packages/shared/src/plan.ts";
-import { kindText, readKind } from "../../../packages/shared/src/taskKind.ts";
+import { kindSecond, kindText, readKind } from "../../../packages/shared/src/taskKind.ts";
 
 const kind = { scope: "multiple", dependency: "breaking", contract: true, data: true, reason: " Example.Json goes from 12 to 13. " };
 
@@ -18,4 +18,11 @@ test("task kind: it is in the plan's text, and a plan whose kind cannot be read 
   assert.match(planText(plan), /Kind of task: Multiple components, Dependency bump with breaking changes, Contract change, Database change\. Example\.Json/);
   assert.equal(readPlan(JSON.stringify({ ready: true, steps: ["One"], kind: "big" })).plan?.kind, undefined);
   assert.equal(kindText(readKind({ ...kind, scope: "single", dependency: "none", contract: false, data: false }, "person")!), "Single component");
+});
+
+test("kind: an architecture change and a breaking bump get a second reviewer; other kinds leave that to size and effect", () => {
+  const kind = { scope: "single", dependency: "none", contract: false, data: false, reason: "", by: "planner" } as const;
+  assert.equal(kindSecond({ ...kind, scope: "architecture" }), "it changes the architecture");
+  assert.equal(kindSecond({ ...kind, dependency: "breaking" }), "it moves a dependency with breaking changes");
+  for (const other of [undefined, kind, { ...kind, dependency: "bump" as const }, { ...kind, scope: "multiple" as const, contract: true }]) assert.equal(kindSecond(other), undefined);
 });

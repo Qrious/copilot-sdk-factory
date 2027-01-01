@@ -353,6 +353,7 @@ export function scriptedReviewer(assignment: Assignment, workspace: string, brok
       functional_impact: { present: false, uncertain: false, description: "", evidence: "scripted" },
       test_gaps: tested ? [] : ["FACTORY_E2E.md is added and no test covers it"],
       concerns: tested || review.round > 1 ? [] : ["The file name is in capitals"],
+      ...(review.criteria ? { criteria: review.criteria.map((_, i) => ({ number: i + 1, status: tested ? "met" as const : "not_met" as const, evidence: "scripted" })) } : {}),
       obsolete_tests: [],
       // The first finding is settled by the new test; a disputed one is accepted.
       prior_findings: review.findings.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "scripted" })),

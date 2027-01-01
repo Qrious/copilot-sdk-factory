@@ -333,7 +333,7 @@ try {
     try {
       planned = await plan(assignment);
     } catch (error) {
-      // No plan is not a reason to stop the task: the factory builds it as it was asked.
+      // No plan is not a reason to stop the task: the factory decides whether it waits for a person.
       planned = { problem: `the plan session failed: ${scrub(error).slice(0, 400)}` };
       broker.event("runner.error", planned.problem!);
     }

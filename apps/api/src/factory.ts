@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, kindText, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
-  type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
+  HttpError, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
+  type DesignReview, type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewPolicy, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
 import { addUsage, budgetFrom } from "@cf/shared/usage";
@@ -90,7 +90,8 @@ export function conversation(events: SessionEvent[], whole = false): ChatTurn[] 
   for (const event of events) {
     // What the pull request said back reads to the next session like a reply: it is what the last session was asked.
     if (event.type === "person.message" || event.type === "feedback.sent") turns.push({ role: "person", text: event.text });
-    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|draft\.ready|question\.asked)$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
+    // What a review left for the person is here because a reply may refer to it ("do the second").
+    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|draft\.ready|question\.asked|review\.(design|passed|held))$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
   }
   // The newest reply is the follow-up message itself, given separately (unless the whole of it is asked for).
   if (!whole && turns.at(-1)?.role === "person") turns.pop();
@@ -134,12 +135,34 @@ function cleanReport(input: unknown): ReviewReport {
     facts: { head: text(facts.head, 64), files, lines: Number.isFinite(facts.lines) ? Number(facts.lines) : 0, guards: pairs(facts.guards), ...(hold ? { hold } : {}) },
     verdicts: (Array.isArray(body.verdicts) ? body.verdicts : []).slice(0, 2) as Verdict[],
     checks: pairs(body.checks),
+    ...(typeof body.design === "object" && body.design !== null ? { design: cleanDesign(body.design as Record<string, unknown>) } : {}),
     ...(problem ? { problem } : {}),
   };
 }
 
+/** A design reviewer's answer as a pod reports it, read again here. */
+function cleanDesign(input: Record<string, unknown>): NonNullable<ReviewReport["design"]> {
+  const problem = text(input.problem, 300);
+  if (problem) return { problem };
+  const read = readDesign(input);
+  return read.design ?? { problem: read.problem ?? "the design reviewer gave no usable answer" };
+}
+
+/**
+ * What is kept about the design of a change. Advice for the person who reads
+ * the pull request: it has no part in what the review comes to.
+ */
+function designOf(goal: Goal, report: ReviewReport, passed: boolean): DesignReview | undefined {
+  const checks = designChecks(goal.plan, report.facts.files);
+  // A reviewer's answer counts only where one was asked for, and one is asked only about a change that is otherwise good.
+  const asked = designWanted(goal.plan?.kind) !== undefined;
+  const said = asked ? report.design ?? (passed ? { problem: "the review session reported nothing about the design" } : undefined) : undefined;
+  if (!said && checks.length === 0) return undefined;
+  return { notes: said?.notes ?? [], checks, ...(said?.summary ? { summary: said.summary } : {}), ...(said?.problem ? { problem: said.problem } : {}) };
+}
+
 /** Why a report with one verdict needs a second, when it does. The pod's verdict has been through no check yet, so it is read with care. */
-function secondNeeded(report: ReviewReport, policy: FactoryConfig["review"]): string | undefined {
+function secondNeeded(report: ReviewReport, policy: ReviewPolicy): string | undefined {
   const first = report.verdicts[0] as Partial<Verdict> | undefined;
   return needsSecond(report.facts, policy, { functional_impact: { present: first?.functional_impact?.present === true } } as Verdict);
 }
@@ -531,7 +554,7 @@ export class Factory {
     const now = new Date().toISOString();
     const goal: Goal = {
       id, title: ticket.title.slice(0, 120), description, source: "ticket", repoId, ...(model ? { model } : {}), ...start, ...(body.openspec === false ? { noChange: true } : {}), ...(body.autoFix === true ? { autoFix: true } : {}), ...(body.review === false ? { noReview: true } : {}), ...(body.interactive === true ? { interactive: true } : {}),
-      workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url, ...(note ? { startNote: note } : {}), readiness: { level: ready.level, notes: ready.notes },
+      workItemId: ticket.id, workItemType: ticket.type, workItemUrl: ticket.url, ...(note ? { startNote: note } : {}), readiness: { level: ready.level, notes: ready.notes }, criteria: criteriaOf(ticket.acceptanceCriteriaHtml),
       ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}),
       ...this.firstStage(repo, body.openspec !== false, ready.level), status: "queued", branch: picked ?? await this.branchFor({ goalId: id, title: ticket.title, workItemId: ticket.id, workItemType: ticket.type, ...(isTask && ticket.parentId !== undefined ? { parentWorkItemId: ticket.parentId } : {}) }), createdAt: now, updatedAt: now,
     };
@@ -635,7 +658,7 @@ export class Factory {
       const made: Partial<Goal> = { draft, title: item.title, workItemId: created.id, workItemUrl: created.url, workItemType: settings.type, waitingFor: undefined };
       const patch: Partial<Goal> = start
         // From here it is a goal from a work item like any other: the approved text is the task.
-        ? { ...made, source: "ticket", description: draftText(item), plan: undefined, ...this.firstStage(repo, true), status: "queued", branch: await this.branchFor({ goalId, title: item.title, workItemId: created.id, workItemType: settings.type }) }
+        ? { ...made, source: "ticket", description: draftText(item), criteria: item.acceptanceCriteria, plan: undefined, ...this.firstStage(repo, true), status: "queued", branch: await this.branchFor({ goalId, title: item.title, workItemId: created.id, workItemType: settings.type }) }
         : { ...made, status: "drafted", stage: "design", plan: { ...(goal.plan ?? NEW_PLAN), state: "accepted" } };
       const updated = (await this.update(goalId, patch)) ?? goal;
       await this.record(goalId, [{
@@ -663,12 +686,16 @@ export class Factory {
     // The reviewer gets the author's last summary as a claim to check, and nothing else of the conversation.
     if (isPlan(goal) && this.drafting(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), draft: true } };
     if (isPlan(goal)) return { ...base, plan: { round: (goal.plan?.round ?? 0) + 1, history: conversation(await this.store.listEvents(goalId), true), ...(this.needsChange(goal) ? { openspec: true } : {}) } };
-    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "" } };
+    const second = kindSecond(goal.plan?.kind);
+    const design = designAssignment(goal.plan);
+    const criteria = acceptanceCriteria(goal);
+    const later = (goal.review?.round ?? 0) > 0;
+    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "", ...(second ? { second } : {}), ...(design ? { design } : {}), ...(criteria.length > 0 ? { criteria } : {}), ...(later && goal.review?.head ? { since: goal.review.head } : {}), ...(later && goal.review?.minorGaps ? { minorGaps: goal.review.minorGaps } : {}) } };
     if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
     const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
-      ? { planned: { text: planText(goal.plan), history: goal.followUp ? [] : beforePlan(conversation(events, true)), ...(goal.plan.criteria && goal.plan.criteria.length > 0 ? { criteria: goal.plan.criteria } : {}) } } : {};
+      ? { planned: { text: planText(goal.plan) || "The planner gave no plan. Build the task as it was asked.", history: goal.followUp ? [] : beforePlan(conversation(events, true)), ...(goal.plan.criteria && goal.plan.criteria.length > 0 ? { criteria: goal.plan.criteria } : {}) } } : {};
     // The change's files go with the first build session, which writes them; later ones find them on the branch.
     const pushed = events.some((e) => e.type === "runner.push");
     const openspec = goal.openspec && goal.plan?.proposal ? { openspec: {
@@ -1137,22 +1164,27 @@ export class Factory {
       }
     }
     // Whether one reviewer is enough is decided here too, not only in the pod.
-    const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, this.config.review) : undefined;
+    const second = report.verdicts.length === 1 && !report.facts.hold && !report.problem ? secondNeeded(report, { ...this.config.review, second: kindSecond(goal.plan?.kind) }) : undefined;
     if (second) report.facts.hold = `the change needs a second reviewer (${second}) and one answered`;
     const prior = goal.review?.findings ?? [];
     const round = (goal.review?.round ?? 0) + 1;
-    const unusable = report.verdicts.flatMap((v) => verdictProblems(v, report.facts.files.map((f) => f.path), prior.map((f) => f.id)));
+    const criteria = acceptanceCriteria(goal);
+    const unusable = report.verdicts.flatMap((v) => verdictProblems(v, report.facts.files.map((f) => f.path), prior.map((f) => f.id), criteria.length));
     if (unusable.length > 0) {
       report.problem ??= `the reviewer's answer could not be used (${unusable[0]})`;
       report.verdicts = [];
     }
-    const judged = judge(report, prior, round, this.config.review);
+    const judged = judge(report, prior, round, { ...this.config.review, criteria });
+    const results = criteriaResults(criteria, report.verdicts.map((v) => v.criteria));
+    const gaps = minorGaps(report.verdicts, round > 1 ? goal.review?.minorGaps ?? [] : [], round);
     // A pull request the factory did not open has no author session to go back to: the findings are for its author, as a comment.
     if (goal.reviewOnly && judged.state === "changes_requested") {
       judged.state = "held";
       judged.reason = `the reviewer asks for changes (${judged.findings.length} finding${judged.findings.length === 1 ? "" : "s"}); they are for the pull request's author, the factory changes nothing here`;
     }
+    const design = designOf(goal, report, judged.state === "passed");
     const review: Review = {
+      ...(design ? { design } : {}), ...(results.length > 0 ? { criteria: results } : {}), ...(gaps.length > 0 ? { minorGaps: gaps } : {}),
       state: judged.state, round, head: report.facts.head, ruleVersion: ruleVersion(), reviewers: report.verdicts.length,
       reason: judged.reason, findings: judged.findings, ...(report.verdicts[0]?.summary ? { summary: report.verdicts[0].summary.slice(0, 1000) } : {}),
       // Somebody else's pull request: the person picks what is published there, if anything.
@@ -1162,7 +1194,10 @@ export class Factory {
     const updated = (await this.update(goalId, back ? { status: "queued", stage: "build", review } : { status: "pr_open", stage: "review", review })) ?? goal;
     const list = judged.findings.map((f) => `- ${f.id} (${f.class.split("_").join(" ")}): ${f.text}`).join("\n");
     const line = judged.state === "passed" ? `Review passed: ${judged.reason}` : judged.state === "held" ? `Review held for you: ${judged.reason}` : `Review round ${round} asks for changes; the findings go back to the author`;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: `review.${judged.state}`, text: list ? `${line}\n\n${list}` : line, data: { round, reviewers: report.verdicts.length, findings: judged.findings.length } }]);
+    const met = results.length > 0 ? `Acceptance criteria: ${criteriaSummary(results)}${results.filter((r) => r.status === "unsure").map((r) => `\n- ${CRITERION_LABEL.unsure}: ${r.text} (${r.note})`).join("")}` : "";
+    const advice = gaps.length > 0 ? `Missing tests, for you to judge. Nothing was sent back for them:\n${gaps.map((gap) => `- ${gap}`).join("\n")}` : "";
+    await this.record(goalId, [{ at: new Date().toISOString(), type: `review.${judged.state}`, text: [line, list, met, advice].filter(Boolean).join("\n\n"), data: { round, reviewers: report.verdicts.length, findings: judged.findings.length } }]);
+    if (design) await this.record(goalId, [{ at: new Date().toISOString(), type: "review.design", text: designText(design), data: { round, notes: design.notes.length, checks: design.checks.length } }]);
     void this.tick();
     if (goal.reviewOnly) await this.record(goalId, [{ at: new Date().toISOString(), type: "review.unpublished", text: "Nothing is on the pull request yet. Choose in the review above which findings to publish there, or publish nothing" }]);
     return { goal: updated, comment: reviewComment(review) };
@@ -1448,11 +1483,12 @@ export class Factory {
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable proposal", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
       event = { at, type: "plan.unclear", text: `No OpenSpec proposal: ${plan.problem}. This goal is built from a change, so it waits for you: reply to have the task looked at again.`, data: { round, steps: 0, questions: 0 } };
-    } else if (!read.plan && goal.plan.round > 0 && kindWaits(goal.plan.kind)) {
-      // An earlier check came to a kind that waits for a person, and a later one that failed does not undo that.
+    } else if (!read.plan && kindWaits(goal.plan.kind)) {
+      // Nobody knows yet what kind of task it is, or an earlier check came to one that waits: a check that failed
+      // is no reason to build it unseen.
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable plan", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
-      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. This task waits for you because ${kindWaits(goal.plan.kind)}: reply to have it looked at again, or build it with the earlier plan.`, data: { round, steps: 0, questions: 0 } };
+      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. ${goal.plan.kind ? `This task waits for you because ${kindWaits(goal.plan.kind)}` : "What kind of task it is is not known, so it waits for you"}: reply to have it looked at again, or build it ${goal.plan.steps.length > 0 ? "with the earlier plan" : "as it was asked"}.`, data: { round, steps: 0, questions: 0 } };
     } else if (!read.plan) {
       plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
       patch = { status: "queued", stage: "build" };
@@ -1577,7 +1613,7 @@ export class Factory {
     const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined
       ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
       : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
-    const updated = (await this.update(goalId, { ...next, description, title: ticket.title.slice(0, 120), readiness: { level: ready.level, notes: ready.notes } })) ?? goal;
+    const updated = (await this.update(goalId, { ...next, description, title: ticket.title.slice(0, 120), readiness: { level: ready.level, notes: ready.notes }, criteria: criteriaOf(ticket.acceptanceCriteriaHtml) })) ?? goal;
     await this.record(goalId, [{
       at: new Date().toISOString(), type: "workitem.reread",
       text: `Read ${ticket.type} ${ticket.id} again${comments.length > 0 ? `, with ${comments.length} comment${comments.length === 1 ? "" : "s"} on it` : ""}. ${readinessText(ready)}. ${next.stage === "design" ? "It is checked again" : "The checks are used up, so it is built with what is known"}.`,
@@ -1609,7 +1645,7 @@ export class Factory {
     const needs = this.needsChange(goal);
     if (needs && !goal.plan.proposal) throw new HttpError(409, "This goal is built from an OpenSpec change, and there is no proposal yet. Answer the questions, so that the task is looked at again.");
     const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" }, ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? "You said to build it with the questions left open" : "You accepted the plan" }]);
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? (goal.plan.questions.length > 0 ? "You said to build it with the questions left open" : "You said to build it without a usable plan") : "You accepted the plan" }]);
     void this.tick();
     return updated;
   }

@@ -5,6 +5,8 @@
  * asks a reviewer again when its answer is unusable) and the API (which
  * decides) read a verdict the same way. The rule itself is in reviewRule.ts.
  */
+import { criteriaProblems, criteriaResults, criterionFindings, type CriterionAnswer, type CriterionResult } from "./criteria.ts";
+import type { DesignNote, DesignReview } from "./design.ts";
 
 export const TEST_ALLOWED = ["test_added", "test_adapted", "removed_with_code", "expectation_changed"] as const;
 export const TEST_FINDING = ["commented_out", "deleted_to_pass", "skipped", "assertion_loosened", "mocked_away", "expectation_matches_bug", "config_loosened", "not_behaviour"] as const;
@@ -23,6 +25,10 @@ export interface Verdict {
   hunks: Array<{ file: string; hunk: string; class: string; evidence: string; covered_by: string[] }>;
   functional_impact: { present: boolean; uncertain: boolean; description: string; evidence: string };
   test_gaps: string[];
+  /** From the second round on: missing tests that are worth knowing and do not stop the change. */
+  minor_gaps?: string[];
+  /** One entry for every acceptance criterion the reviewer was given. */
+  criteria?: CriterionAnswer[];
   concerns: string[];
   /** Deleted tests the reviewer accepts, each with the file the tested code was in. */
   obsolete_tests: Array<{ test: string; removed_code: string }>;
@@ -40,7 +46,7 @@ export interface FindingAnswer {
 /** Something that stops the change from passing, as it is sent to the author, shown on the board and posted on the pull request. */
 export interface ReviewFinding {
   id: string;
-  /** A class of the rule, or one of the factory's own: test_gap, concern, impact_uncertain, coverage, changes_requested. */
+  /** A class of the rule, or one of the factory's own: test_gap, criterion, concern, impact_uncertain, coverage, changes_requested. */
   class: string;
   text: string;
   /** The round that raised it. */
@@ -114,12 +120,22 @@ export interface Review {
    * chose to post nothing.
    */
   publication?: { state: "waiting" | "published" | "kept"; findings?: string[] };
+  /** The design of the change, as advice: it never decides what the review comes to. Absent when there is nothing to say about it. */
+  design?: DesignReview;
+  /** Each acceptance criterion and whether the change meets it, as of the last round. */
+  criteria?: CriterionResult[];
+  /** Missing tests the reviewers named from the second round on. Advice: nothing was sent back for them. */
+  minorGaps?: string[];
 }
 
 export interface ReviewPolicy {
   maxRounds: number;
   significantLines: number;
   significantFiles: number;
+  /** Why this change gets a second reviewer whatever its size and effect: its kind (`kindSecond`). */
+  second?: string;
+  /** The task's acceptance criteria, by the numbers the verdicts use. */
+  criteria?: string[];
 }
 
 /** What a review session reports. `problem` is set when no usable verdict came out of it. */
@@ -128,6 +144,8 @@ export interface ReviewReport {
   verdicts: Verdict[];
   /** Findings from checks the runner made after the verdicts: named tests that do not exist, deleted tests nobody accounted for. */
   checks: Array<{ class: string; text: string }>;
+  /** What the design reviewer answered, or why there is no answer; absent when none looked. Advice only. */
+  design?: { summary?: string; notes?: DesignNote[]; problem?: string };
   problem?: string;
 }
 
@@ -210,14 +228,17 @@ const isStrings = (value: unknown): value is string[] => Array.isArray(value) &&
 /**
  * What is wrong with a reviewer's answer as an answer: a missing field, an
  * unknown class, a changed file it says nothing about, an open finding it
- * does not decide. An empty list means the verdict can be judged.
+ * does not decide, one of `criteria` acceptance criteria with no status. An
+ * empty list means the verdict can be judged.
  */
-export function verdictProblems(value: unknown, changed: string[], openIds: string[]): string[] {
+export function verdictProblems(value: unknown, changed: string[], openIds: string[], criteria = 0): string[] {
   if (!isObject(value)) return ["the verdict is not a JSON object"];
   const problems: string[] = [];
   if (value.verdict !== "approve" && value.verdict !== "changes_requested") problems.push("verdict must be approve or changes_requested");
   if (typeof value.summary !== "string") problems.push("summary must be text");
   for (const key of ["test_gaps", "concerns"] as const) if (!isStrings(value[key])) problems.push(`${key} must be a list of text`);
+  if (value.minor_gaps !== undefined && !isStrings(value.minor_gaps)) problems.push("minor_gaps must be a list of text");
+  problems.push(...criteriaProblems(value.criteria, criteria));
   const impact = value.functional_impact;
   if (!isObject(impact) || typeof impact.present !== "boolean" || typeof impact.uncertain !== "boolean" || typeof impact.description !== "string" || typeof impact.evidence !== "string") {
     problems.push("functional_impact needs present, uncertain, description and evidence");
@@ -313,23 +334,35 @@ export function parseVerdict(text: string, nonce: string): { value: Record<strin
 
 const clean = (text: unknown) => String(text ?? "").split(/\s+/).join(" ").trim().slice(0, 500);
 
-/** The findings one verdict carries, each with its class. */
-export function verdictFindings(verdict: Verdict): Array<{ class: string; text: string }> {
+/**
+ * The findings one verdict carries, each with its class. In the first round
+ * every missing test is one. After it, a gap the reviewer calls minor is not:
+ * there is always one more test to ask for, and a change would never be done.
+ */
+export function verdictFindings(verdict: Verdict, round = 1, criteria = 0): Array<{ class: string; text: string }> {
   const found: Array<{ class: string; text: string }> = [];
   for (const hunk of verdict.hunks) {
     if (FINDING_CLASSES.has(hunk.class)) found.push({ class: hunk.class, text: clean(`${hunk.file}${hunk.hunk && hunk.hunk !== "*" ? ` ${hunk.hunk}` : ""}: ${hunk.evidence}`) });
   }
-  for (const gap of verdict.test_gaps) found.push({ class: "test_gap", text: clean(gap) });
+  const minor = verdict.minor_gaps ?? [];
+  for (const gap of round > 1 ? verdict.test_gaps : [...verdict.test_gaps, ...minor]) found.push({ class: "test_gap", text: clean(gap) });
   for (const concern of verdict.concerns) found.push({ class: "concern", text: clean(concern) });
   if (verdict.functional_impact.uncertain) {
     found.push({ class: "impact_uncertain", text: clean(`add the test of behaviour that settles whether this changes anything that can be observed, or name the one that does: ${verdict.functional_impact.description || "the reviewer could not rule it out"}`) });
   }
-  if (verdict.verdict !== "approve" && found.length === 0) found.push({ class: "changes_requested", text: "the reviewer asked for changes without a specific finding" });
+  const otherwise = minor.length > 0 || (verdict.criteria ?? []).some((answer) => answer.status === "not_met" && answer.number <= criteria);
+  if (verdict.verdict !== "approve" && found.length === 0 && !otherwise) found.push({ class: "changes_requested", text: "the reviewer asked for changes without a specific finding" });
   return found;
 }
 
-/** Whether the change is large enough, or changes enough of what can be observed, to get a second reviewer who does not see the first one's answer. */
+/** The missing tests that are listed for a person and sent to nobody: those of earlier rounds, then this round's. */
+export function minorGaps(verdicts: Verdict[], earlier: string[], round: number): string[] {
+  return [...new Set([...earlier, ...(round > 1 ? verdicts.flatMap((verdict) => verdict.minor_gaps ?? []).map(clean) : [])])].filter(Boolean).slice(0, 20);
+}
+
+/** Whether the change is of a kind that always does, is large enough, or changes enough of what can be observed, to get a second reviewer who does not see the first one's answer. */
 export function needsSecond(facts: ReviewFacts, policy: ReviewPolicy, first: Verdict): string | undefined {
+  if (policy.second) return policy.second;
   if (first.functional_impact.present) return "it changes behaviour that can be observed";
   if (facts.lines > policy.significantLines) return `it changes ${facts.lines} lines (more than ${policy.significantLines})`;
   if (facts.files.length > policy.significantFiles) return `it changes ${facts.files.length} files (more than ${policy.significantFiles})`;
@@ -362,8 +395,8 @@ export interface Judgement {
  * What a round of review comes to.
  *
  * Anything a reviewer or the code found goes back to the author. The change
- * passes only when every reviewer approves, nothing was found and no earlier
- * finding is still open. A person decides instead when the round limit is
+ * passes only when nothing that counts was found, every acceptance criterion
+ * is met or left for a person to check, and no earlier finding is still open. A person decides instead when the round limit is
  * reached, when a finding has been disputed twice and is still open, or when
  * the change touches what only a person may change.
  */
@@ -375,14 +408,14 @@ export function judge(report: ReviewReport, prior: ReviewFinding[], round: numbe
   const stillOpen = prior.filter((finding) => report.verdicts.some((v) => (v.prior_findings.find((p) => p.id === finding.id)?.status ?? "open") === "open"));
   const seen = new Set(stillOpen.map((f) => `${f.class}\n${f.text}`));
   const fresh: ReviewFinding[] = [];
-  for (const item of [...report.facts.guards, ...report.verdicts.flatMap(verdictFindings), ...report.checks]) {
+  for (const item of [...report.facts.guards, ...criterionFindings(criteriaResults(policy.criteria ?? [], report.verdicts.map((v) => v.criteria)), stillOpen), ...report.verdicts.flatMap((v) => verdictFindings(v, round, policy.criteria?.length)), ...report.checks]) {
     const key = `${item.class}\n${item.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
     fresh.push({ id: `r${round}-${fresh.length + 1}`, class: item.class, text: item.text, round, answers: [] });
   }
   const findings = [...stillOpen, ...fresh];
-  if (findings.length === 0 && report.verdicts.every((v) => v.verdict === "approve")) {
+  if (findings.length === 0) {
     return { state: "passed", reason: report.verdicts.length > 1 ? "checked by two reviewers" : "checked by one reviewer", findings: [] };
   }
   const disputed = stillOpen.filter((f) => f.answers.filter((a) => a.kind === "disagree").length >= 2);

@@ -244,7 +244,7 @@ export function prompt(assignment: Assignment): string {
     commands.length > 0
       ? `- Check your work with the repository's own commands: ${commands.map(([name, command]) => `${name}: \`${command}\``).join(", ")}.`
       : "- The repository declares no build or test commands; find and run the ones it uses.",
-    "- Tests check behaviour: they run the code and look at what comes out of it. Do not write a test that checks how the change is written, such as the version of a package or a line in a project or configuration file. A change that alters no behaviour, such as a dependency bump, gets no new test: build it and run the tests that are there.",
+    "- Tests check behaviour: they run the code and look at what comes out of it. Do not write a test that checks how the change is written, such as the version of a package or a line in a project or configuration file. A change that alters no behaviour needs no new test: build it and run the tests that are there. A dependency bump is such a change as long as what this code does with the package stays the same. Where the new version could change that, or the plan asks for it, do write tests: pin what the code gives today on the old version first, then move the version and keep them passing.",
     "- Commit in small steps with clear messages.",
     base
       ? `- Commit, but do not push: the factory pushes when the session ends, after moving your commits onto "${assignment.defaultBranch}". Do not change what "${base}" adds for this environment; those changes are not part of the task.`

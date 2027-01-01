@@ -910,6 +910,99 @@ test("plan kind: only accepting builds a kind that waits, not a remark on the pl
   assert.deepEqual([accepted.status, accepted.stage], ["queued", "build"]);
 });
 
+test("plan kind: a small architecture change or breaking bump still needs two reviewers, and a plain bump does not", async () => {
+  const outcome = async (change: object) => {
+    const store = new MemoryStore();
+    const factory = new Factory({ ...withPlan("auto"), review: reviewed.review }, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    const plan = await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, ...change } }), 1);
+    if (plan.status === "waiting") await factory.acceptPlan(goal.id);
+    await factory.tick();
+    await factory.finish(goal.id, pushed, 2);
+    await factory.tick();
+    const asked = (await factory.goalForSession(goal.id)).review?.second;
+    const review = (await factory.finishReview(goal.id, reviewReport([verdict()]), 3)).goal.review!;
+    return [asked, review.state, review.reason];
+  };
+  for (const [change, why] of [[{ scope: "architecture" }, "it changes the architecture"], [{ dependency: "breaking" }, "it moves a dependency with breaking changes"]] as const) {
+    assert.deepEqual(await outcome(change), [why, "held", `the change needs a second reviewer (${why}) and one answered`]);
+  }
+  assert.deepEqual((await outcome({ dependency: "bump" })).slice(0, 2), [undefined, "passed"]);
+});
+
+test("review: the criteria of the work item are judged, kept on the goal and told to a later session; minor gaps are carried on", async () => {
+  const store = new MemoryStore();
+  const factory = new Factory({ ...reviewed, review: { ...reviewed.review, maxRounds: 3 } }, store, new FakeLauncher(), "key");
+  const item = detail(20, "Product Backlog Item", { descriptionHtml: "<p>Export</p>", acceptanceCriteriaHtml: "<ol><li>One row per order</li><li>Opens in Excel</li></ol>" });
+  const goal = await factory.createTicketGoal(item, undefined, { repoId: "orders-api" });
+  const say = (first: string, over = {}) => verdict({ criteria: [{ number: 1, status: first, evidence: "Looked." }, { number: 2, status: "unsure", evidence: "No Excel here." }], ...over });
+  const next = async () => { await factory.tick(); return factory.goalForSession(goal.id); };
+  await next();
+  await factory.finish(goal.id, pushed);
+  assert.deepEqual((await next()).review?.criteria, ["One row per order", "Opens in Excel"]);
+  const back = (await factory.finishReview(goal.id, reviewReport([say("not_met")]))).goal;
+  assert.deepEqual([back.review!.state, back.review!.findings.map((f) => f.class), back.review!.criteria?.map((c) => c.status)], ["changes_requested", ["criterion"], ["not_met", "unsure"]]);
+  await next();
+  await factory.finish(goal.id, { ...pushed, answers: [{ id: "r1-1", kind: "fixed", reason: "" }] });
+  assert.equal((await next()).review?.since, "0123456789abcdef");
+  const gap = { minor_gaps: ["An empty list is not tested."], prior_findings: [{ id: "r1-1", status: "resolved", reason: "" }] };
+  await factory.finishReview(goal.id, reviewReport([say("met", { ...gap, concerns: ["It hangs."] })]));
+  await next();
+  await factory.finish(goal.id, { ...pushed, answers: [] });
+  assert.deepEqual((await next()).review?.minorGaps, gap.minor_gaps);
+  const done = (await factory.finishReview(goal.id, reviewReport([say("met", { prior_findings: [{ id: "r2-1", status: "resolved", reason: "" }] })]))).goal;
+  assert.deepEqual([done.review!.state, done.review!.criteria?.map((c) => c.status), done.review!.minorGaps], ["passed", ["met", "unsure"], gap.minor_gaps]);
+  // A reply may refer to either, so the session it starts is told of them.
+  await factory.reply(goal.id, { text: "Add that test." });
+  const told = JSON.stringify((await next()).followUp);
+  assert.match(told, /1 of 2 met, 1 to check yourself/);
+  assert.match(told, /An empty list is not tested/);
+  // A verdict that leaves a criterion out cannot be used.
+  await factory.finish(goal.id, pushed);
+  await next();
+  assert.equal((await factory.finishReview(goal.id, reviewReport([verdict()]))).goal.review!.state, "held");
+});
+
+test("design: it is kept and shown beside the review and never decides it; the plan goes to the design reviewer's assignment", async () => {
+  const note = { about: "existing_flow", where: "src/export.ts", text: "The import does this another way." };
+  const planning = withPlan("auto");
+  planning.sessions.maxFollowUps = 2;
+  const outcome = async (change: object, verdicts: unknown[], design?: unknown) => {
+    const store = new MemoryStore();
+    const factory = new Factory({ ...planning, review: reviewed.review }, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    const plan = await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, ...change } }), 1);
+    if (plan.status === "waiting") await factory.acceptPlan(goal.id);
+    await factory.tick();
+    await factory.finish(goal.id, pushed, 2);
+    await factory.tick();
+    const given = (await factory.goalForSession(goal.id)).review?.design;
+    const review = (await factory.finishReview(goal.id, reviewReport(verdicts, design ? { design } : {}), 3)).goal.review!;
+    if (review.state === "passed") await factory.reply(goal.id, { text: "Do the first note." });
+    await factory.tick();
+    const history = JSON.stringify(await factory.goalForSession(goal.id));
+    return { given, review, history, told: (await store.listEvents(goal.id)).filter((e) => e.type === "review.design").length };
+  };
+  const two = [verdict(), verdict()];
+  const noted = await outcome({ scope: "architecture" }, two, { summary: "Fits.", notes: [note] });
+  assert.match(noted.given!.plan, /1\. Add the option/);
+  assert.deepEqual([noted.review.state, noted.review.findings, noted.review.design, noted.told], ["passed", [], { summary: "Fits.", notes: [note], checks: [] }, 1]);
+  assert.match(noted.history, /The import does this another way/, "a reply can refer to a note");
+  // One that failed, or that the pod left out, is said and changes nothing.
+  assert.deepEqual([(await outcome({ scope: "multiple" }, two, { problem: "out of time" })).review].map((r) => [r.state, r.design?.problem]), [["passed", "out of time"]]);
+  assert.match((await outcome({ scope: "multiple" }, two)).review.design!.problem!, /reported nothing/);
+  // Not asked for: what a pod says about the design all the same is dropped.
+  const single = await outcome({}, [verdict()], { summary: "Fits.", notes: [note] });
+  assert.deepEqual([single.given, single.review.state, single.review.design, single.told], [undefined, "passed", undefined, 0]);
+  // The factory's own look needs no reviewer: this bump was to leave the code as it is.
+  const bump = await outcome({ dependency: "bump" }, [verdict()]);
+  assert.deepEqual([bump.review.state, bump.review.design?.checks.length, bump.review.design?.problem], ["passed", 1, undefined]);
+  // A change that goes back to its author has had no design review, and nothing is missed.
+  assert.equal((await outcome({ scope: "architecture" }, [verdict({ concerns: ["Untested."] }), verdict()])).review.design, undefined);
+});
+
 test("plan kind: a person's correction stays through a later check, and builds nothing by itself", async () => {
   const store = new MemoryStore();
   const factory = new Factory(withPlan("ask"), store, new FakeLauncher(), "key");
@@ -1043,7 +1136,7 @@ plan: { workItems: unready }
   await assert.rejects(off.askOnWorkItem(adhoc.id, { text: "Which time zone?" }), /did not start from a work item/);
 });
 
-test("plan gate: set to ask, a clear plan waits to be accepted; the checks are bounded; no usable plan means building as asked", async () => {
+test("plan gate: set to ask, a clear plan waits to be accepted; the checks are bounded; no usable plan from the first check waits too", async () => {
   const store = new MemoryStore();
   const launcher = new FakeLauncher();
   const factory = new Factory(withPlan("ask", 1), store, launcher, "key");
@@ -1066,14 +1159,17 @@ test("plan gate: set to ask, a clear plan waits to be accepted; the checks are b
   assert.equal(built.stage, "build");
   assert.equal(built.plan?.state, "accepted");
 
-  // A planner that answers nothing usable, or whose pod is lost, does not hold the task up.
+  // A planner that answers nothing usable, or whose pod is lost, leaves the kind of task unknown: a person decides.
   const third = await factory.createAdhocGoal(task);
   await factory.tick();
-  const skipped = await factory.finishPlan(third.id, { answer: "I think it is fine." }, 1);
-  assert.equal(skipped.plan?.state, "skipped");
-  assert.equal(skipped.status, "queued");
-  assert.equal(skipped.stage, "build");
-  assert.ok((await store.listEvents(third.id)).some((e) => e.type === "plan.skipped"));
+  const held = await factory.finishPlan(third.id, { answer: "I think it is fine." }, 1);
+  assert.deepEqual([held.status, held.waitingFor, held.plan?.state], ["waiting", "plan", "unclear"]);
+  assert.match((await store.listEvents(third.id)).at(-1)!.text, /^No plan: .* What kind of task it is is not known, so it waits for you: .* build it as it was asked\.$/);
+  const unplanned = await factory.acceptPlan(third.id);
+  assert.deepEqual([unplanned.status, unplanned.stage], ["queued", "build"]);
+  assert.match((await store.listEvents(third.id)).at(-1)!.text, /without a usable plan/);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(third.id)).planned?.text, "The planner gave no plan. Build the task as it was asked.");
 
   // A waiting goal can be stopped.
   const fourth = await factory.createAdhocGoal(task);

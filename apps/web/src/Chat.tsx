@@ -94,6 +94,7 @@ const OUTCOME_TITLE: Record<string, string> = {
   "plan.skipped": "No plan",
   "review.passed": "AI review passed",
   "review.held": "AI review held for you",
+  "review.design": "The design, for you to judge",
   "review.changes_requested": "AI review asks for changes",
   "review.requested": "Review asked for",
   "review.published": "Published on the pull request",
@@ -440,7 +441,7 @@ export function Chat({ goal, events, maxFollowUps, models, info, onReply }: Chat
         {goal.status === "waiting" && goal.waitingFor === "question" && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "plan" && (
           <p className="waiting-note">
-            <span>{goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : "The plan waits for you. Reply to change it, or build it."}</span>
+            <span>{goal.plan?.state === "unclear" && goal.plan.questions.length === 0 ? "The check gave no usable plan. Reply to have the task looked at again, or build it as it stands." : goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : "The plan waits for you. Reply to change it, or build it."}</span>
             <button type="button" className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={sending} onClick={() => { setSending(true); acceptPlan(goal.id).catch((e: Error) => setProblem(e.message)).finally(() => setSending(false)); }}>
               {goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}
             </button>

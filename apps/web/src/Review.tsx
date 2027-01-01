@@ -1,3 +1,4 @@
+import { DESIGN_LABEL, type DesignReview } from "@cf/shared/design";
 import { useEffect, useRef, useState } from "react";
 import type { Goal } from "@cf/shared/types";
 import { publishReview, requestReview, reviewPullRequest, type FactoryInfo } from "./api.ts";
@@ -160,6 +161,31 @@ function Publication({ goal, chosen, onChoose }: { goal: Goal; chosen: Set<strin
   );
 }
 
+/** What was found about the design: where the change and the plan differ, and the design reviewer's notes. Advice, and shown as such. */
+function Design({ design }: { design: DesignReview }) {
+  return (
+    <section className="design-notes" aria-label="Design">
+      <strong>The design, for you to judge</strong>
+      {design.summary && <p className="muted">{design.summary}</p>}
+      {design.checks.length > 0 && (
+        <ul className="findings">{design.checks.map((check) => <li key={check}><span className="finding-class">Plan and change</span><span className="finding-text">{check}</span></li>)}</ul>
+      )}
+      {design.notes.length > 0 && (
+        <ul className="findings">
+          {design.notes.map((note, i) => (
+            <li key={i}>
+              <span className="finding-class">{DESIGN_LABEL[note.about]}</span>{note.where && <code className="design-where">{note.where}</code>}
+              <span className="finding-text">{note.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {design.problem ? <p className="muted">No design review: {design.problem}.</p> : design.summary && design.notes.length === 0 && <p className="muted">The design reviewer had no notes.</p>}
+      <p className="muted hint">This is advice and changes nothing by itself. Reply with what you want changed.</p>
+    </section>
+  );
+}
+
 export function ReviewPanel({ goal }: { goal: Goal }) {
   const review = goal.review;
   const line = reviewLine(goal);
@@ -206,6 +232,14 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
           ))}
         </ul>
       )}
+      {review.minorGaps && review.minorGaps.length > 0 && (
+        <details className="minor-gaps">
+          <summary>{review.minorGaps.length} missing test{review.minorGaps.length === 1 ? "" : "s"}, for you to judge</summary>
+          <p className="muted">Nothing was sent back for {review.minorGaps.length === 1 ? "it" : "these"}. Reply with the ones you want.</p>
+          <ul>{review.minorGaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+        </details>
+      )}
+      {review.design && <Design design={review.design} />}
       {review.state === "held" && !goal.reviewOnly && <p className="muted hint">Reply below to send the author back in, or review the pull request yourself. The factory merges nothing.</p>}
       {review.state === "held" && goal.reviewOnly && <p className="muted hint">The factory did not open this pull request and changes nothing on it.</p>}
       {goal.reviewOnly && review.publication && goal.status === "pr_open" && <Publication goal={goal} chosen={chosen} onChoose={setChosen} />}

@@ -1,4 +1,4 @@
-import { chatReasonLabel } from "@cf/shared";
+import { acceptanceCriteria, chatReasonLabel } from "@cf/shared";
 import type { Goal, PullRequestState } from "@cf/shared";
 import type { Factory, PullRequestDetails, PullRequestSeen, PullRequestWatcher } from "./factory.ts";
 import type { Launcher, SessionState } from "./launcher.ts";
@@ -36,13 +36,19 @@ export class SimulatedLauncher implements Launcher {
       ],
       functional_impact: { present: false, uncertain: false, description: "", evidence: "simulated" },
       test_gaps: round === 1 ? ["The export with a filter set is not tested"] : [], concerns: [], obsolete_tests: [],
+      ...(round > 1 ? { minor_gaps: ["An export of an empty list is not tested (simulated)"] } : {}),
+      criteria: acceptanceCriteria(goal).map((_, i) => i === 1
+        ? { number: 2, status: round === 1 ? "not_met" : "met", evidence: round === 1 ? "With the option on, the export still holds every row (simulated)." : "tests/example.test.ts exports with the option on (simulated)." }
+        : i === 2 ? { number: 3, status: "unsure", evidence: "The tests do not run here. Run them once yourself (simulated)." }
+        : { number: i + 1, status: "met", evidence: "tests/example.test.ts covers it (simulated)." }),
       prior_findings: open.map((f) => ({ id: f.id, status: f.answers.at(-1)?.kind === "disagree" ? "accepted_rebuttal" : "resolved", reason: "simulated" })),
     };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       void this.factory?.finishReview(goal.id, {
         facts: { head: "5f3c2a9e41d07b6c8a12", files: [{ path: "src/example.ts", status: "M", test: false }, { path: "tests/example.test.ts", status: "A", test: true }], lines: 64, guards: [] },
-        verdicts: [verdict], checks: [],
+        verdicts: goal.plan?.kind?.scope === "architecture" ? [verdict, verdict] : [verdict], checks: [],
+        design: { summary: "The export moved behind a queue, and the rest of the module stayed as it was (simulated).", notes: [{ about: "existing_flow", where: "src/example.ts", text: "The import job in `src/import.ts` retries through the shared helper, and this one has a loop of its own. Using the helper would keep the two alike (simulated)." }] },
       }).catch(() => {});
     }, (steps.length + 1) * 1200));
   }
@@ -79,7 +85,11 @@ export class SimulatedLauncher implements Launcher {
     };
     const answer = /vague|somehow|better/i.test(`${goal.title} ${goal.description}`) && !asked
       ? { ready: false, summary: "The task says what should improve, not what the result should be.", steps: [], files: [], questions: ["Which screen is this about, and what should a user see there afterwards?", "Is there a limit it has to stay within (response time, page size)?"], kind }
-      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [], kind };
+      : { ready: true, summary: "A small change in the export module and its tests (simulated plan).", criteria: ["The option is off unless it is asked for, and the export is then what it was", "With the option on, the rows it names are in the export", "Both cases are covered by a test"], steps: ["Add the option to `ExportOptions` in src/export.ts", "Use it where the rows are selected", "Cover both cases in tests/export.test.ts"], files: ["src/export.ts", "tests/export.test.ts"], questions: [], kind,
+        ...(kind.scope === "architecture" ? { diagram: {
+          parts: [{ name: "Export", type: "component", change: "changed", path: "src", what: "Builds the file (simulated)" }, { name: "Queue", type: "outside", change: "new", path: "", what: "Holds the exports that wait" }, { name: "Storage", type: "outside", change: "same", path: "", what: "Keeps the files" }],
+          links: [{ from: "Export", to: "Queue", what: "asks for an export", change: "new" }, { from: "Export", to: "Storage", what: "writes the file", change: "same" }],
+        } } : {}) };
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       // Harmless where no change is wanted: the factory reads the proposal only for a goal that is built from one.

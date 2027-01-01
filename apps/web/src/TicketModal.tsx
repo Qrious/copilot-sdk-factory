@@ -93,7 +93,7 @@ function StartSection({ ticket, result, info, goals, onStarted }: { ticket: Tick
       {result.criteria.length > 0 && (
         <>
           <h4>Done when</h4>
-          <ul className="criteria">{result.criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
+          <ul className="criteria">{result.criteria.map((criterion, i) => <li key={i}><i aria-hidden="true" /><span>{criterion}</span></li>)}</ul>
         </>
       )}
     </>

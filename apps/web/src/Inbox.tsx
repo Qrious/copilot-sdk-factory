@@ -9,6 +9,7 @@ import { ReviewChip } from "./Review.tsx";
 import { dismissKey, setAside, waitingLine, withReviewers } from "./needs.ts";
 import { standingText } from "@cf/shared/prStanding";
 import { Dismiss } from "./Line.tsx";
+import { PlanDiagram } from "./Diagram.tsx";
 import { PlanKind } from "./Kind.tsx";
 
 /**
@@ -110,6 +111,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                     <div className="feedback-comments">
                       <PlanKind goal={goal} onChanged={onChanged} />
                       {goal.plan.summary && <span>{goal.plan.summary}</span>}
+                      <PlanDiagram plan={goal.plan} />
                       {goal.plan.problem && goal.plan.state === "unclear" && <span>No usable answer yet: {goal.plan.problem}.</span>}
                       {goal.plan.proposal && (
                         <>

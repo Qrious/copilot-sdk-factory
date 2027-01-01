@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  chosenComment, countLines, coverageFindings, guardFindings, isTestPath, judge, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, parseVerdict, plainMarkdown, reportMismatch, reviewComment,
+  chosenComment, countLines, coverageFindings, guardFindings, isTestPath, judge, minorGaps, needsSecond, parseAnswers, parseJsonAnswer, parseNameStatus, parseVerdict, plainMarkdown, reportMismatch, reviewComment,
   unjustifiedDeletions, verdictFindings, verdictProblems,
   type ReviewFacts, type ReviewFinding, type ReviewReport, type Verdict,
 } from "../../../packages/shared/src/review.ts";
@@ -123,6 +123,10 @@ test("review: out-of-scope hunks, weakened tests, test gaps, concerns and unsett
   assert.deepEqual(found.map((f) => f.class), ["refactor", "assertion_loosened", "test_gap", "concern", "impact_uncertain"]);
   assert.deepEqual(verdictFindings(approve()), []);
   assert.deepEqual(verdictFindings(approve({ verdict: "changes_requested" })).map((f) => f.class), ["changes_requested"]);
+});
+
+test("review: a kind of change that always gets a second reviewer gets one, however small and without effect it is", () => {
+  assert.equal(needsSecond(facts(), { ...policy, second: "it moves a dependency with breaking changes" }, approve()), "it moves a dependency with breaking changes");
 });
 
 test("review: a large change or one with observable impact gets a second reviewer", () => {
@@ -256,4 +260,33 @@ test("review: a new test that checks a version and not behaviour is a finding", 
   assert.deepEqual(verdictProblems(verdict, ["tests/versions.test.ts"], []), []);
   assert.deepEqual(verdictFindings(verdict).map((f) => f.class), ["not_behaviour"]);
   assert.deepEqual(coverageFindings([verdict], () => true), [], "a change without a change in behaviour owes no test");
+});
+
+test("review: a minor missing test goes back in the first round only; after it, it is listed and stops nothing", () => {
+  const verdict = approve({ verdict: "changes_requested", minor_gaps: ["A closed channel is not tested."] });
+  const first = judge(report({ verdicts: [verdict] }), [], 1, policy);
+  assert.deepEqual([first.state, first.findings.map((f) => f.class)], ["changes_requested", ["test_gap"]]);
+  assert.deepEqual([judge(report({ verdicts: [verdict] }), [], 2, policy).state, judge(report({ verdicts: [verdict, approve()] }), [], 3, policy).state], ["passed", "passed"]);
+  // A gap that counts, a fault and an open finding still send it back.
+  for (const over of [{ test_gaps: ["The new limit is not tested."] }, { concerns: ["It hangs."] }]) assert.equal(judge(report({ verdicts: [{ ...verdict, ...over }] }), [], 2, policy).state, "changes_requested");
+  assert.equal(judge(report({ verdicts: [verdict] }), [finding()], 2, policy).state, "changes_requested");
+  // Asking for changes with no reason at all is still a finding.
+  assert.equal(judge(report({ verdicts: [approve({ verdict: "changes_requested" })] }), [], 2, policy).findings[0]!.class, "changes_requested");
+  assert.deepEqual(minorGaps([verdict], [], 1), []);
+  assert.deepEqual(minorGaps([verdict, verdict], ["Earlier."], 2), ["Earlier.", "A closed channel is not tested."]);
+  assert.match(verdictProblems({ ...approve(), minor_gaps: "none" }, ["src/export.ts"], [])[0]!, /minor_gaps/);
+});
+
+test("review: a criterion that is not met sends the change back even when the reviewer approves; one to check does not", () => {
+  const criteria = ["A file", "A header"];
+  const say = (...status: Array<"met" | "unsure" | "not_met">) => approve({ criteria: status.map((s, i) => ({ number: i + 1, status: s, evidence: "Looked." })) });
+  const given = { ...policy, criteria };
+  assert.equal(judge(report({ verdicts: [say("met", "unsure")] }), [], 1, given).state, "passed");
+  const back = judge(report({ verdicts: [say("met", "met"), say("met", "not_met")] }), [], 2, given);
+  assert.deepEqual([back.state, back.findings.map((f) => f.text)], ["changes_requested", ['Not met: "A header". Looked.']]);
+  const again = judge(report({ verdicts: [{ ...say("met", "not_met"), prior_findings: [{ id: "r2-1", status: "open", reason: "" }] }] }), back.findings, 3, given);
+  assert.deepEqual([again.state, again.findings.length], ["held", 1]);
+  // Criteria nobody gave the reviewer cannot explain away a request for changes.
+  assert.equal(judge(report({ verdicts: [{ ...say("not_met"), verdict: "changes_requested" }] }), [], 1, policy).state, "changes_requested");
+  assert.match(verdictProblems(approve(), ["src/export.ts"], [], 2)[0]!, /criteria/);
 });

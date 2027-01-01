@@ -1,6 +1,8 @@
+import { CRITERION_LABEL, acceptanceCriteria, criteriaSummary, type CriterionStatus } from "@cf/shared/criteria";
 import { kindText } from "@cf/shared/taskKind";
 import { useState } from "react";
 import { FINAL_STATUSES, type Goal, type SessionEvent } from "@cf/shared/types";
+import { PlanDiagram } from "./Diagram.tsx";
 import { Chat } from "./Chat.tsx";
 import { ReviewPanel } from "./Review.tsx";
 import { safeLink, usageText } from "./format.ts";
@@ -63,18 +65,36 @@ function Stages({ goal }: { goal: Goal }) {
   );
 }
 
-/** What done means for this goal: the criteria the readiness check settled on. */
+const MARK: Record<CriterionStatus, string> = { met: "M3.5 8.5l3 3 6-7", unsure: "M8 3.5v5.5M8 12v.5", not_met: "M4.5 4.5l7 7M11.5 4.5l-7 7" };
+
+/** What done means for this goal, and, once it was reviewed, whether the change does it. */
 function Criteria({ goal }: { goal: Goal }) {
   const plan = goal.plan;
-  const criteria = plan?.criteria ?? [];
+  const criteria = acceptanceCriteria(goal);
+  // Held against the text, so that a criterion that changed since the review shows no mark.
+  const results = (goal.review?.criteria ?? []).filter((result) => criteria.includes(result.text));
   return (
     <section className="card side-card">
       <div className="side-head">
         <h2>Acceptance criteria</h2>
-        {criteria.length > 0 && <span className="muted">from the readiness check</span>}
+        {criteria.length > 0 && <span className="muted">{plan?.criteria?.length ? "from the readiness check" : "from the work item"}</span>}
       </div>
+      {results.length > 0 && <p className="criteria-sum">{criteriaSummary(results)} <span className="muted">at the last AI review</span></p>}
       {criteria.length > 0 ? (
-        <ul className="criteria">{criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
+        <ul className="criteria">
+          {criteria.map((criterion, i) => {
+            const result = results.find((r) => r.text === criterion);
+            return (
+              <li key={i} className={result?.status}>
+                {result ? <svg viewBox="0 0 16 16" role="img" aria-label={CRITERION_LABEL[result.status]}><path d={MARK[result.status]} /></svg> : <i aria-hidden="true" />}
+                <span>
+                  {criterion}
+                  {result && <span className="criterion-note">{result.status !== "met" && <strong>{CRITERION_LABEL[result.status]}. </strong>}{result.note}</span>}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       ) : (
         <p className="muted">
           {goal.readiness
@@ -87,6 +107,7 @@ function Criteria({ goal }: { goal: Goal }) {
           <summary>The plan · {plan.steps.length} step{plan.steps.length === 1 ? "" : "s"} · {plan.files.length} file{plan.files.length === 1 ? "" : "s"}</summary>
           {plan.kind && <p><strong>{kindText(plan.kind)}.</strong> {plan.kind.reason}</p>}
           {plan.summary && <p>{plan.summary}</p>}
+          <PlanDiagram plan={plan} />
           <ol className="plan-list">{plan.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
         </details>
       )}

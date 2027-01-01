@@ -287,7 +287,7 @@ export function internalServer(factory: Factory, store: Store, internalKey: stri
 }
 
 /** What a session pod reports about itself: its runner, its probes, the model, its tools, the permission decisions, the SDK session. */
-const POD_EVENTS = /^((runner|probe|assistant|tool|permission|session)\.[a-z0-9_.-]{1,60}|review\.(start|second))$/;
+const POD_EVENTS = /^((runner|probe|assistant|tool|permission|session)\.[a-z0-9_.-]{1,60}|review\.(start|second|design_start))$/;
 /** How far a pod's clock may be from this one before its time is not used. */
 const CLOCK_SLACK_MS = 5 * 60_000;
 
