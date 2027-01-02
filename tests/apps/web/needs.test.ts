@@ -23,6 +23,13 @@ test("needs you: an unclear readiness check says how many questions it left, and
   assert.equal(need!.tone, "warn");
 });
 
+test("needs you: a plan that asks about a large new set of tests says so", () => {
+  const newTests = { what: "The client against a stand-in", size: "400 lines", without: "that it works" };
+  const waiting = (wanted?: boolean) => needsYou([goal({ stage: "design", status: "waiting", waitingFor: "plan", plan: plan({ state: "ready", summary: "Move it.", newTests: { ...newTests, ...(wanted === undefined ? {} : { wanted }) } }) })], NOW)[0]!;
+  assert.deepEqual([waiting().label, waiting().text, waiting().action], ["New tests, or not?", "400 lines: The client against a stand-in", "Decide"]);
+  assert.equal(waiting(false).label, "Plan to accept");
+});
+
 test("needs you: a plan that is clear waits to be accepted", () => {
   const [need] = needsYou([goal({ stage: "design", status: "waiting", waitingFor: "plan", plan: plan({ state: "ready", summary: "Add a CSV writer.", steps: ["a", "b"], files: ["x.cs"] }) })], NOW);
   assert.equal(need!.label, "Plan to accept");

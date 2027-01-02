@@ -53,6 +53,13 @@ test("a drafting session is given the request as quoted text, told it only reads
   assert.match(text, /plain text, with no Markdown and no HTML/);
 });
 
+test("plan prompt: a bump that needs a large new set of tests describes it for a person to choose", () => {
+  const text = planPrompt(assignment());
+  assert.match(text, /a person chooses whether that is worth it\. Then describe the set in "new_tests"/);
+  assert.match(text, /Leave it out of "steps", "files" and "criteria"/);
+  assert.match(text, /"new_tests": \{/);
+});
+
 test("plan prompt: the planner goes through the criteria and asks about one this code cannot meet", () => {
   const text = planPrompt(assignment());
   assert.match(text, /go through them one by one[\s\S]*goes in "cannot_meet" as a question/);

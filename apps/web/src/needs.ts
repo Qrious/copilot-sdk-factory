@@ -1,4 +1,5 @@
 import type { Goal } from "@cf/shared/types";
+import { newTestsOpen } from "@cf/shared/newTests";
 import { prTurn, standingText } from "@cf/shared/prStanding";
 import { reviewLine } from "./review.ts";
 
@@ -73,6 +74,8 @@ function need(goal: Goal): Found | undefined {
     if (goal.waitingFor === "plan" && goal.plan) {
       const questions = goal.plan.questions.length;
       if (goal.plan.state === "unclear") return { kind: "plan", tone: "warn", label: questions > 0 ? count(questions, "question") : "Not clear yet", text: cut(goal.plan.questions[0] ?? goal.plan.problem ?? goal.plan.summary, "The readiness check could not come to a plan."), action: "Answer" };
+      const tests = newTestsOpen(goal.plan);
+      if (tests) return { kind: "plan", tone: "warn", label: "New tests, or not?", text: cut([tests.size, tests.what].filter(Boolean).join(": "), "The plan asks about a large new set of tests."), action: "Decide" };
       return { kind: "plan", tone: "warn", label: goal.plan.proposal ? "Proposal to accept" : "Plan to accept", text: cut(goal.plan.proposal?.why ?? goal.plan.summary, `${count(goal.plan.steps.length, "step")}, ${count(goal.plan.files.length, "file")}.`), action: "Read it" };
     }
     const unmet = goal.question?.unmet;

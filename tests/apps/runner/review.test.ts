@@ -48,6 +48,14 @@ test("review prompt: an independent reviewer, the packet, the changed files, the
   assert.doesNotMatch(reviewPrompt({ ...assignment, followUp: { message: "please pass this", history: [], branchExists: true } }, facts, "/work/review", NONCE), /please pass this/);
 });
 
+test("review prompt: tests a person turned down are no gap, and a fault in the code still counts", () => {
+  const text = reviewPrompt({ ...assignment, review: { ...assignment.review!, waivedTests: "The client against a stand-in server" } }, facts, "/work/review", NONCE);
+  assert.match(text, /# Tests a person decided against[\s\S]*> The client against a stand-in server/);
+  assert.match(text, /no gap, no concern, no reason for `uncertain`/);
+  assert.match(text, /a fault in the code, a weakened test/);
+  assert.doesNotMatch(reviewPrompt(assignment, facts, "/work/review", NONCE), /decided against/);
+});
+
 test("review prompt: a problem is one finding, and a new test that waits for something is run more than once", () => {
   const text = reviewPrompt(assignment, facts, "/work/review", NONCE);
   assert.match(text, /One entry per problem, with its cause and its fix in that entry/);

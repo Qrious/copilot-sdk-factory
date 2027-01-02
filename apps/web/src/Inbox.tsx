@@ -2,6 +2,7 @@ import type { FactoryStatus, Goal } from "@cf/shared/types";
 import type { FactoryInfo } from "./api.ts";
 import { DraftCard } from "./Draft.tsx";
 import { useState } from "react";
+import { BuildButtons, NewTestsAsk } from "./NewTests.tsx";
 import { acceptPlan, acceptUnmet, askOnWorkItem, decideBudget, rereadWorkItem, restoreNeed, sendFeedback } from "./api.ts";
 import { QUESTION_LIMIT, questionDraft } from "@cf/shared/workItemQuestion";
 import { STATUS, age, safeLink } from "./format.ts";
@@ -33,13 +34,13 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
   // A session that asked and is still there comes first: it only waits a few minutes.
   const asking = (g: Goal) => g.status === "running" && g.question !== undefined && g.question.answer === undefined;
   const waiting = goals.filter((g) => g.status === "waiting" || asking(g)).sort((a, b) => Number(asking(b)) - Number(asking(a)) || a.updatedAt.localeCompare(b.updatedAt));
-  const act = async (goal: Goal, dismiss: boolean, what: "feedback" | "plan" | "budget" | "unmet" = "feedback") => {
+  const act = async (goal: Goal, dismiss: boolean, what: "feedback" | "plan" | "budget" | "unmet" = "feedback", newTests?: boolean) => {
     setBusy(goal.id);
     setProblem(undefined);
     try {
       if (what === "budget") await decideBudget(goal.id, !dismiss);
       else if (what === "unmet") await acceptUnmet(goal.id);
-      else if (what === "plan") await acceptPlan(goal.id);
+      else if (what === "plan") await acceptPlan(goal.id, newTests);
       else await sendFeedback(goal.id, dismiss);
       onChanged?.();
     } catch (error) {
@@ -143,6 +144,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                           <ul className="plan-list">{goal.plan.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
                         </>
                       )}
+                      <NewTestsAsk plan={goal.plan} />
                       {goal.workItemId !== undefined && <WorkItemAsk goal={goal} info={info} now={now} onChanged={onChanged} />}
                     </div>
                   )}
@@ -158,7 +160,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                   )}
                   {goal.question?.unmet && <button disabled={busy === goal.id} onClick={() => void act(goal, false, "unmet")}>Accept as it is</button>}
                   {goal.waitingFor === "plan" && (
-                    <button className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={busy === goal.id} onClick={() => void act(goal, false, "plan")}>{goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}</button>
+                    <BuildButtons plan={goal.plan} disabled={busy === goal.id} onBuild={(newTests) => void act(goal, false, "plan", newTests)} />
                   )}
                   {dismiss(goal)}
                 </div>

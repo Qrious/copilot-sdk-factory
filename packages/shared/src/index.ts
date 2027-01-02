@@ -29,3 +29,4 @@ export * from "./diagram.ts";
 export * from "./design.ts";
 export * from "./criteria.ts";
 export * from "./unmet.ts";
+export * from "./newTests.ts";

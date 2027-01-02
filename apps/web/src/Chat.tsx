@@ -1,5 +1,7 @@
 import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { newTestsOpen } from "@cf/shared/newTests";
+import { BuildButtons } from "./NewTests.tsx";
 import { acceptPlan, acceptUnmet, chatControl, openChat, type FactoryInfo } from "./api.ts";
 import { CHAT_REASONS } from "@cf/shared/chat";
 import { liveChat } from "./live.ts";
@@ -449,10 +451,8 @@ export function Chat({ goal, events, maxFollowUps, models, info, onReply }: Chat
         {goal.status === "waiting" && goal.waitingFor === "question" && !goal.question?.unmet && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "plan" && (
           <p className="waiting-note">
-            <span>{goal.plan?.state === "unclear" && goal.plan.questions.length === 0 ? "The check gave no usable plan. Reply to have the task looked at again, or build it as it stands." : goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : "The plan waits for you. Reply to change it, or build it."}</span>
-            <button type="button" className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={sending} onClick={() => { setSending(true); acceptPlan(goal.id).catch((e: Error) => setProblem(e.message)).finally(() => setSending(false)); }}>
-              {goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}
-            </button>
+            <span>{goal.plan?.state === "unclear" && goal.plan.questions.length === 0 ? "The check gave no usable plan. Reply to have the task looked at again, or build it as it stands." : goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : newTestsOpen(goal.plan) ? "The plan waits for you. Choose whether the new tests it describes are written, or reply to change it." : "The plan waits for you. Reply to change it, or build it."}</span>
+            <BuildButtons plan={goal.plan} disabled={sending} onBuild={(newTests) => { setSending(true); acceptPlan(goal.id, newTests).catch((e: Error) => setProblem(e.message)).finally(() => setSending(false)); }} />
           </p>
         )}
         {live?.state === "waiting" && <p className="live-note"><span className="live-dot" />The session is open and waits for your message.{live.until ? ` Without one it delivers its work and ends at ${time(live.until)}.` : ""}</p>}

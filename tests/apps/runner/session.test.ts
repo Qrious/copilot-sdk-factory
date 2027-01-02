@@ -41,6 +41,15 @@ test("prompt: with tests first, the session that builds writes a failing test pe
   assert.deepEqual(testsFirstSection({ testsFirst: true, fix: { round: 1, findings: [] } as never }), [], "a session that answers a review works on what is there");
 });
 
+test("prompt: a new set of tests a person turned down is not written, and tests first does not ask for it either", () => {
+  const text = prompt({ ...base, testsFirst: true, waivedTests: "The client against a stand-in server" });
+  assert.match(text, /# Tests a person decided against[\s\S]*> The client against a stand-in server/);
+  assert.match(text, /Do not write it, nor a smaller version of it/);
+  assert.doesNotMatch(text, /# Tests first/);
+  assert.doesNotMatch(prompt(base), /# Tests a person decided against/);
+  assert.match(prompt(base), /large new set of tests .* neither the plan nor the person asks for it, do not write it/);
+});
+
 test("prompt: a session runs its new tests more than once and in another order, and fixes one that fails now and then", () => {
   for (const text of [prompt(base), prompt({ ...base, fix: { round: 1, findings: [] } as never })]) {
     assert.match(text, /run such tests about ten times, and also in another order/);

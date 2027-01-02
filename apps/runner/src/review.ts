@@ -86,6 +86,12 @@ export function reviewPrompt(assignment: Assignment, facts: ReviewFacts, packet:
     `- \`verdict\`: \`approve\` only when you would let this go to a person as it is, with nothing in the lists above${later ? " except `minor_gaps`" : ""}${criteria.length > 0 ? " and no criterion that is not met" : ""}.`,
   ];
   if (criteria.length > 0) lines.push("", "# The acceptance criteria", "", "What done means for this task. They are part of the task, so what one asks for is in scope. Where one ends with what a person decided about it, judge it with that decision: it goes before the criterion's own words and before the task's text.", "", ...criteria.map((criterion, i) => `${i + 1}. ${criterion}`));
+  if (review.waivedTests) lines.push(
+    "", "# Tests a person decided against", "",
+    "Before the change was built, a person was asked whether to write this new set of tests, and chose to do without it:", "",
+    `> ${review.waivedTests}`, "",
+    "That it is missing is no gap, no concern, no reason for `uncertain` and no reason to ask for changes. What only those tests would show about a criterion makes it `unsure`: say what a person should try. Everything else counts as usual: a fault in the code, a weakened test, and a test for behaviour that changed code in this diff alters.",
+  );
   if (later && review.minorGaps?.length) lines.push("", "# Missing tests already listed for the person", "", "Do not list these again.", "", ...review.minorGaps.map((gap) => `- ${gap}`));
   if (review.findings.length > 0) {
     lines.push(

@@ -6,6 +6,7 @@
  */
 import { PROPOSAL_SHAPE, proposalText, readProposal, type Proposal } from "./openspec.ts";
 import { DIAGRAM_SHAPE, diagramText, readDiagram, type ComponentDiagram } from "./diagram.ts";
+import { NEW_TESTS_SHAPE, newTestsText, readNewTests, type NewTests } from "./newTests.ts";
 import { KIND_SHAPE, kindText, readKind, type TaskKind } from "./taskKind.ts";
 
 /** Where a goal stands with its readiness check. */
@@ -35,6 +36,8 @@ export interface Plan {
   diagram?: ComponentDiagram;
   /** Why an architecture change has no diagram, when the planner's could not be used. */
   diagramProblem?: string;
+  /** A large new set of tests for a dependency bump, and what a person chose about it. */
+  newTests?: NewTests;
   /** Why there is no usable plan, when skipped. */
   problem?: string;
   /** The OpenSpec proposal, when the goal is built from a change. */
@@ -59,6 +62,7 @@ export interface PlanAnswer {
   kind?: TaskKind;
   diagram?: ComponentDiagram;
   diagramProblem?: string;
+  newTests?: NewTests;
   proposal?: Proposal;
 }
 
@@ -106,7 +110,9 @@ export function readPlan(text: string | undefined, want: { proposal?: boolean } 
   const read = readKind(parsed.kind, "planner");
   // An architecture change is to have a diagram. Without a usable one it is still a plan: it waits for a person anyway, who sees why.
   const drawn = ready && (read?.scope === "architecture" || parsed.diagram) ? readDiagram(parsed.diagram) : {};
-  const kind = { ...(read ? { kind: read } : {}), ...(drawn.diagram ? { diagram: drawn.diagram } : {}), ...(drawn.problem && read?.scope === "architecture" ? { diagramProblem: drawn.problem } : {}) };
+  // Only a bump asks a person about its tests: anywhere else new behaviour comes with its tests.
+  const newTests = read?.dependency === "none" ? undefined : readNewTests(parsed.new_tests);
+  const kind = { ...(newTests ? { newTests } : {}), ...(read ? { kind: read } : {}), ...(drawn.diagram ? { diagram: drawn.diagram } : {}), ...(drawn.problem && read?.scope === "architecture" ? { diagramProblem: drawn.problem } : {}) };
   if (!steps || !files || !questions) return { problem: "the planner's steps, files and questions must be lists of text" };
   const summary = typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, LIMITS.summary) : "";
   if (ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
@@ -129,6 +135,7 @@ export const PLAN_SHAPE = {
   criteria: ["each acceptance criterion as one statement a test can check: the task's own where it states them, your proposal where it does not"],
   kind: KIND_SHAPE,
   diagram: DIAGRAM_SHAPE,
+  new_tests: NEW_TESTS_SHAPE,
   cannot_meet: [],
   questions: [],
 };
@@ -137,7 +144,7 @@ export const PLAN_SHAPE = {
 export const PLAN_SHAPE_OPENSPEC = { ...PLAN_SHAPE, steps: ["each task, in order, small enough to do and check by itself, naming the file or type it touches"], proposal: PROPOSAL_SHAPE };
 
 /** A plan as text: for the board, and for the session that builds it. */
-export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal" | "criteria" | "kind" | "diagram">): string {
+export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "questions" | "proposal" | "criteria" | "kind" | "diagram" | "newTests">): string {
   const lines: string[] = [];
   if (plan.proposal) lines.push(proposalText(plan.proposal), "", "Tasks:");
   if (plan.summary) lines.push(plan.summary, "");
@@ -146,6 +153,7 @@ export function planText(plan: Pick<Plan, "summary" | "steps" | "files" | "quest
   if (plan.criteria && plan.criteria.length > 0) lines.push("", "Acceptance criteria:", ...plan.criteria.map((c) => `- ${c}`));
   if (plan.kind) lines.push("", `Kind of task: ${kindText(plan.kind)}${plan.kind.reason ? `. ${plan.kind.reason}` : ""}`);
   if (plan.diagram) lines.push("", diagramText(plan.diagram));
+  if (plan.newTests) lines.push("", newTestsText(plan.newTests));
   if (plan.questions.length > 0) lines.push("", "Open questions:", ...plan.questions.map((q) => `- ${q}`));
   return lines.join("\n").trim();
 }

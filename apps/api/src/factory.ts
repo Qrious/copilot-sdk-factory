@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, decideUnmet, readUnmet, unmetQuestion, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, reviewMinutes, reviewSessionMinutes, signSessionToken, verdictProblems,
+  HttpError, chooseNewTests, newTestsOpen, waivedTests, decideUnmet, readUnmet, unmetQuestion, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, reviewMinutes, reviewSessionMinutes, signSessionToken, verdictProblems,
   type DesignReview, type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewPolicy, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
@@ -109,6 +109,9 @@ const isReview = (goal: Goal) => goal.stage === "review" && (goal.review?.state 
 const isFix = (goal: Goal) => goal.stage === "build" && goal.review?.state === "changes_requested" && !goal.followUp;
 /** Whether the goal's next (or running) session is the readiness check. */
 const isPlan = (goal: Goal) => goal.plan?.state === "queued" || goal.plan?.state === "running";
+/** Why a plan that asks about a large new set of tests waits, whatever plan.gate says. */
+const TESTS_WAIT = "it asks you whether to write a large new set of tests";
+
 /** The questions and answers that led to a plan, without the plan itself at the end (that is given as the plan). */
 const beforePlan = (turns: ChatTurn[]) => {
   const kept = [...turns];
@@ -689,10 +692,11 @@ export class Factory {
     const second = kindSecond(goal.plan?.kind);
     const design = designAssignment(goal.plan);
     const criteria = acceptanceCriteria(goal);
+    const waived = waivedTests(goal.plan);
     const later = (goal.review?.round ?? 0) > 0;
-    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "", ...(second ? { second } : {}), ...(design ? { design } : {}), ...(criteria.length > 0 ? { criteria } : {}), ...(later && goal.review?.head ? { since: goal.review.head } : {}), ...(later && goal.review?.minorGaps ? { minorGaps: goal.review.minorGaps } : {}) } };
+    if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "", ...(second ? { second } : {}), ...(design ? { design } : {}), ...(criteria.length > 0 ? { criteria } : {}), ...(waived ? { waivedTests: waived } : {}), ...(later && goal.review?.head ? { since: goal.review.head } : {}), ...(later && goal.review?.minorGaps ? { minorGaps: goal.review.minorGaps } : {}) } };
     // Not in a conversation: the person is there and sees for themselves.
-    const held = criteria.length > 0 && !this.chatting(goal) ? { criteria } : {};
+    const held = { ...(criteria.length > 0 && !this.chatting(goal) ? { criteria } : {}), ...(waived ? { waivedTests: waived } : {}) };
     if (isFix(goal)) return { ...base, reviewed, ...held, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
@@ -770,7 +774,7 @@ export class Factory {
       // until the checks are used up; then it is built with what is known.
       // A goal built from an OpenSpec change cannot be built without a proposal, so it is always looked at again. Nor is a kind that
       // only a person lets through (kindWaits): a remark on its plan is not an acceptance.
-      next = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined
+      next = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined || newTestsOpen(goal.plan) !== undefined
         ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
         : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
     }
@@ -1543,12 +1547,12 @@ export class Factory {
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable proposal", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
       event = { at, type: "plan.unclear", text: `No OpenSpec proposal: ${plan.problem}. This goal is built from a change, so it waits for you: reply to have the task looked at again.`, data: { round, steps: 0, questions: 0 } };
-    } else if (!read.plan && kindWaits(goal.plan.kind)) {
+    } else if (!read.plan && (kindWaits(goal.plan.kind) || newTestsOpen(goal.plan))) {
       // Nobody knows yet what kind of task it is, or an earlier check came to one that waits: a check that failed
       // is no reason to build it unseen.
       plan = { ...goal.plan, state: "unclear", round, problem: read.problem ?? "no usable plan", questions: [] };
       patch = { status: "waiting", waitingFor: "plan", stage: "design" };
-      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. ${goal.plan.kind ? `This task waits for you because ${kindWaits(goal.plan.kind)}` : "What kind of task it is is not known, so it waits for you"}: reply to have it looked at again, or build it ${goal.plan.steps.length > 0 ? "with the earlier plan" : "as it was asked"}.`, data: { round, steps: 0, questions: 0 } };
+      event = { at, type: "plan.unclear", text: `No plan: ${plan.problem}. ${goal.plan.kind ? `This task waits for you because ${kindWaits(goal.plan.kind) ?? TESTS_WAIT}` : "What kind of task it is is not known, so it waits for you"}: reply to have it looked at again, or build it ${goal.plan.steps.length > 0 ? "with the earlier plan" : "as it was asked"}.`, data: { round, steps: 0, questions: 0 } };
     } else if (!read.plan) {
       plan = { ...goal.plan, state: "skipped", round, problem: read.problem ?? "no usable plan" };
       patch = { status: "queued", stage: "build" };
@@ -1559,7 +1563,7 @@ export class Factory {
       const kind = goal.plan.kind?.by === "person" ? goal.plan.kind : answer.kind ?? goal.plan.kind;
       // Some kinds always wait for a person, and so does a plan that does not say its kind. With openspec.approve
       // a proposal waits as well. None of it depends on plan.gate.
-      const because = kindWaits(kind);
+      const because = [kindWaits(kind), newTestsOpen(answer) ? TESTS_WAIT : undefined].filter(Boolean).join(", and ") || undefined;
       const waits = !ready || because !== undefined || this.config.plan.gate === "ask" || (needs && this.config.openspec.approve);
       plan = { ...answer, ...(kind ? { kind } : {}), state: !ready ? "unclear" : waits ? "ready" : "accepted", round };
       patch = waits ? { status: "waiting", waitingFor: "plan", stage: "design" } : { status: "queued", stage: "build", ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) };
@@ -1670,7 +1674,7 @@ export class Factory {
     if (description === goal.description) throw new HttpError(409, `Nothing changed on work item ${ticket.id} since it was read: its text is as it was and there is no new comment. Answer here instead, or say to build it`);
     const ready = readiness(ticket, under);
     // As with an answer given here: looked at again until the checks are used up, then built with what is known.
-    const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined
+    const next: Partial<Goal> = goal.plan.round < this.config.plan.maxRounds || this.needsChange(goal) || kindWaits(goal.plan.kind) !== undefined || newTestsOpen(goal.plan) !== undefined
       ? { status: "queued", stage: "design", waitingFor: undefined, plan: { ...goal.plan, state: "queued" } }
       : { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" } };
     const updated = (await this.update(goalId, { ...next, description, title: ticket.title.slice(0, 120), readiness: { level: ready.level, notes: ready.notes }, criteria: criteriaOf(ticket.acceptanceCriteriaHtml) })) ?? goal;
@@ -1695,17 +1699,24 @@ export class Factory {
     return updated;
   }
 
-  /** A person's decision on a waiting plan: build it as it stands. (A reply instead has the task looked at again.) */
-  async acceptPlan(goalId: string): Promise<Goal> {
+  /**
+   * A person's decision on a waiting plan: build it as it stands. (A reply instead has the task looked at again.)
+   * Where the plan asks about a large new set of tests, the decision says whether they are written.
+   */
+  async acceptPlan(goalId: string, input: unknown = {}): Promise<Goal> {
     const goal = await this.store.getGoal(goalId);
     if (!goal) throw new HttpError(404, "No such goal");
     if (goal.status !== "waiting" || goal.waitingFor !== "plan" || !goal.plan) throw new HttpError(409, "No plan is waiting for you on this goal");
     if (this.drafting(goal)) throw new HttpError(409, "This goal drafts a work item; approve the draft instead");
+    const chosen = (input as { newTests?: unknown } | null)?.newTests;
+    const open = newTestsOpen(goal.plan);
+    if (open && typeof chosen !== "boolean") throw new HttpError(400, "Say whether the new tests are written: build it with them, or without them");
+    const plan = open ? chooseNewTests(goal.plan, chosen as boolean) : goal.plan;
     const unclear = goal.plan.state === "unclear";
     const needs = this.needsChange(goal);
     if (needs && !goal.plan.proposal) throw new HttpError(409, "This goal is built from an OpenSpec change, and there is no proposal yet. Answer the questions, so that the task is looked at again.");
-    const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...goal.plan, state: "accepted" }, ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) })) ?? goal;
-    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: unclear ? (goal.plan.questions.length > 0 ? "You said to build it with the questions left open" : "You said to build it without a usable plan") : "You accepted the plan" }]);
+    const updated = (await this.update(goalId, { status: "queued", stage: "build", waitingFor: undefined, plan: { ...plan, state: "accepted" }, ...(needs ? { openspec: { changeId: changeId(goal), sessions: 0 } } : {}) })) ?? goal;
+    await this.record(goalId, [{ at: new Date().toISOString(), type: "plan.accepted", text: `${unclear ? (goal.plan.questions.length > 0 ? "You said to build it with the questions left open" : "You said to build it without a usable plan") : "You accepted the plan"}${open ? (chosen ? ", with the new tests" : ", without the new tests") : ""}` }]);
     void this.tick();
     return updated;
   }

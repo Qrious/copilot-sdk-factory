@@ -230,6 +230,8 @@ export interface Assignment {
   fix?: { round: number; findings: ReviewFinding[] };
   /** The acceptance criteria the change is held to, for a session that builds it or answers a review. */
   criteria?: string[];
+  /** A new set of tests for a dependency bump that a person chose to do without, for a session that changes the code. */
+  waivedTests?: string;
   /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
   questions?: { max: number; waitMinutes: number };
   /** Auto-fix: before anything else the runner puts the branch on top of `defaultBranch`. With `only`, no agent is asked unless that stops on a conflict. */
@@ -275,6 +277,8 @@ export interface ReviewAssignment {
   design?: DesignAssignment;
   /** What done means for this task, one statement each: the reviewer says of each whether the change meets it. */
   criteria?: string[];
+  /** A new set of tests a person chose to do without: that it is missing is no gap. Put there by the API only. */
+  waivedTests?: string;
   /** The commit the round before looked at. */
   since?: string;
   /** Missing tests that are already listed for a person, so that a later round does not list them again. */
@@ -359,6 +363,8 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   fix?: Assignment["fix"];
   /** The acceptance criteria, for a session that changes the code. */
   criteria?: string[];
+  /** New tests a person chose to do without, for a session that changes the code. */
+  waivedTests?: string;
   /** Auto-fix: this session starts with the runner's rebase (see Assignment.rebase). */
   rebase?: Assignment["rebase"];
   /** This session is the readiness check. */
@@ -368,7 +374,7 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   /** The goal's OpenSpec change, for a session that builds it. */
   openspec?: SessionOpenSpec;
   /** This session is the reviewer: the round, the open findings and the author's summary. */
-  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second" | "design" | "criteria" | "since" | "minorGaps">;
+  review?: Pick<ReviewAssignment, "round" | "findings" | "authorSummary" | "second" | "design" | "criteria" | "since" | "minorGaps" | "waivedTests">;
 };
 
 /**
