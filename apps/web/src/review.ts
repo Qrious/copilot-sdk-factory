@@ -48,6 +48,11 @@ export function followUpsUsed(goal: Pick<Goal, "sessions" | "autoSessions">): nu
   return Math.max(0, (goal.sessions ?? 1) - (goal.autoSessions ?? 0) - 1);
 }
 
+/** Why the last round left a finding open, for the list under it. */
+export function stillOpenText(finding: ReviewFinding): string | undefined {
+  return finding.stillOpen ? `Still open after round ${finding.stillOpen.round}: ${finding.stillOpen.reason}` : undefined;
+}
+
 /** What the author last said about a finding, for the list under it. */
 export function answerText(finding: ReviewFinding): string | undefined {
   const last = finding.answers.at(-1);

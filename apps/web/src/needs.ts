@@ -33,6 +33,7 @@ export function waitingLine(goal: Goal): string {
   if (goal.waitingFor === "plan" && goal.plan?.proposal) return "An OpenSpec proposal to accept";
   if (goal.waitingFor === "plan") return goal.plan?.state === "unclear" ? "The task is not clear yet" : "A plan to accept";
   if (goal.waitingFor === "draft") return goal.draft?.item ? "A drafted work item to approve" : "No usable draft yet";
+  if (goal.waitingFor === "question" && goal.question?.unmet) return "A criterion is not fully met";
   if (goal.waitingFor === "question") return "The agent asked you something";
   if (goal.waitingFor === "budget") return "Its budget is used up";
   return "Waiting for you";
@@ -74,6 +75,8 @@ function need(goal: Goal): Found | undefined {
       if (goal.plan.state === "unclear") return { kind: "plan", tone: "warn", label: questions > 0 ? count(questions, "question") : "Not clear yet", text: cut(goal.plan.questions[0] ?? goal.plan.problem ?? goal.plan.summary, "The readiness check could not come to a plan."), action: "Answer" };
       return { kind: "plan", tone: "warn", label: goal.plan.proposal ? "Proposal to accept" : "Plan to accept", text: cut(goal.plan.proposal?.why ?? goal.plan.summary, `${count(goal.plan.steps.length, "step")}, ${count(goal.plan.files.length, "file")}.`), action: "Read it" };
     }
+    const unmet = goal.question?.unmet;
+    if (unmet?.length) return { kind: "question", tone: "warn", label: unmet.length === 1 ? "Criterion not fully met" : `${unmet.length} criteria not fully met`, text: cut(unmet[0]!.reason, waitingLine(goal)), action: "Decide" };
     return { kind: "question", tone: "warn", label: "The agent asked", text: cut(goal.question?.text, waitingLine(goal)), action: "Answer" };
   }
   if (goal.status === "pr_open") {

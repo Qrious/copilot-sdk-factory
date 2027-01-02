@@ -138,3 +138,15 @@ test("a session is told it works with a person only when it is an interactive on
   assert.ok(!prompt(base).includes("working with a person"));
   assert.match(prompt({ ...base, interactive: { idleMinutes: 20, maxMinutes: 240 } }), /# You are working with a person, live\n\nThis is a conversation\./);
 });
+
+test("prompt: a finding that is still open comes with why, in the reviewer's words of the last round", () => {
+  const fix = prompt({ ...base, fix: { round: 2, findings: [{ id: "r1-1", class: "concern", text: "stays longer", round: 1, answers: [{ round: 1, kind: "fixed", reason: "" }], stillOpen: { round: 2, reason: "one second still waits for the timer" } }] } });
+  assert.match(fix, /- r1-1 \(concern\): stays longer\n {2}Still open after round 2, because: one second still waits for the timer/);
+});
+
+test("prompt: a session held to acceptance criteria is told to say which one it could not fully meet", () => {
+  assert.doesNotMatch(prompt(base), /When a criterion cannot be fully met/);
+  const told = prompt({ ...base, criteria: ["Every order is in the export"] });
+  assert.match(told, /# When a criterion cannot be fully met[\s\S]*1\. Every order is in the export[\s\S]*at the end of your summary/);
+  assert.match(prompt({ ...base, criteria: ["Every order is in the export"], fix: { round: 1, findings: [] } }), /in the same JSON block as your answers/);
+});

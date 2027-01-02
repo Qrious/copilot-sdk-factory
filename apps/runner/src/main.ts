@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { parseAnswers, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
+import { parseAnswers, parseUnmet, REVIEW_REPAIR_MINUTES, requireEnv, type Assignment, type PlanReport, type ReviewReport, type SessionResult } from "@cf/shared";
 import { runPlan, type Planner } from "./plan.ts";
 import { questions } from "./question.ts";
 import { chat } from "./chat.ts";
@@ -57,8 +57,15 @@ async function review(assignment: Assignment): Promise<ReviewReport> {
     const { runCopilot } = await import("./session.ts");
     const copilotToken = await broker.copilotToken();
     // Every run is a new session: a second reviewer, or a second try, knows nothing of the one before.
-    reviewer = async (prompt, minutes) => {
-      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, undefined, { prompt, packet: `${workRoot}/review`, minutes });
+    // Only the correction of an answer that could not be used is a turn in the same one.
+    reviewer = async (prompt, minutes, correct) => {
+      const next = async (said: string) => {
+        const text = correct?.(said);
+        if (text === undefined) return undefined;
+        broker.event("runner.review", "The reviewer's answer could not be used as it is; it is asked to correct it");
+        return { text, minutes: REVIEW_REPAIR_MINUTES, replaces: true };
+      };
+      const outcome = await runCopilot(assignment, workspace, copilotToken, broker, next, { prompt, packet: `${workRoot}/review`, minutes });
       if (outcome.timedOut) throw new Error(`the reviewer did not finish in ${minutes} minutes`);
       if (!outcome.summary && outcome.error) throw new Error(outcome.error);
       return outcome.summary;
@@ -290,9 +297,14 @@ async function run(assignment: Assignment): Promise<SessionResult> {
   if (change && !moving) await checkChange();
   const notes = [outcome.timedOut ? `The session was stopped at its ${assignment.timeoutMinutes}-minute limit.` : "", outcome.error ? `The session reported an error: ${outcome.error}` : ""].filter(Boolean);
   // A session that answers a review ends its summary with what it says about each finding; that part is for the factory.
-  const answered = assignment.fix ? parseAnswers(outcome.summary, assignment.fix.findings, assignment.fix.round) : undefined;
-  const answers = answered ? { answers: [...answered.answers].map(([id, answer]) => ({ id, kind: answer.kind, reason: answer.reason })) } : {};
-  const summary = [(answered?.summary ?? outcome.summary) || "The session ended without a summary.", ...notes].join("\n\n");
+  // What it says it could not fully meet is for a person, who gets it as a question.
+  const short = parseUnmet(outcome.summary, assignment.criteria?.length ?? 0);
+  const answered = assignment.fix ? parseAnswers(short.summary, assignment.fix.findings, assignment.fix.round) : undefined;
+  const answers = {
+    ...(answered ? { answers: [...answered.answers].map(([id, answer]) => ({ id, kind: answer.kind, reason: answer.reason })) } : {}),
+    ...(short.unmet.length > 0 ? { unmet: short.unmet } : {}),
+  };
+  const summary = [(answered?.summary ?? short.summary) || "The session ended without a summary.", ...notes].join("\n\n");
   // A rebase of the runner's that did not get through is given up: the branch stays as it was on the server.
   if (rebasing && moving && moving.state !== "done") {
     const why = moving.state === "conflict" ? `conflicts in ${moving.conflicts.join(", ")} were not resolved` : moving.detail ?? "it could not be finished";

@@ -6,6 +6,7 @@ import type { GoalDraft } from "./draft.ts";
 import type { Plan } from "./plan.ts";
 import type { ReadinessLevel } from "./readiness.ts";
 import type { Question } from "./question.ts";
+import type { Unmet } from "./unmet.ts";
 import type { FindingAnswer, Review, ReviewFinding } from "./review.ts";
 
 export const STAGES = ["plan", "design", "build", "test", "review"] as const;
@@ -227,6 +228,8 @@ export interface Assignment {
   reviewRule?: string;
   /** Set when this session answers a review: the findings to fix or dispute, on the goal's existing branch. */
   fix?: { round: number; findings: ReviewFinding[] };
+  /** The acceptance criteria the change is held to, for a session that builds it or answers a review. */
+  criteria?: string[];
   /** Set when the agent may park a question for a person: how often, and how long the session waits for an answer. */
   questions?: { max: number; waitMinutes: number };
   /** Auto-fix: before anything else the runner puts the branch on top of `defaultBranch`. With `only`, no agent is asked unless that stops on a conflict. */
@@ -264,6 +267,8 @@ export interface ReviewAssignment {
   maxRounds: number;
   significantLines: number;
   significantFiles: number;
+  /** The longest one reviewer may take. */
+  minutes: number;
   /** Why this change gets a second reviewer whatever its size and effect. */
   second?: string;
   /** Set when the design of the change is looked at too: the plan a person accepted. For the design reviewer only, never for the others. */
@@ -302,6 +307,8 @@ export interface SessionResult {
   summary: string;
   /** From a session that answered a review: what it says about each finding. */
   answers?: Array<{ id: string } & Omit<FindingAnswer, "round">>;
+  /** The acceptance criteria the author says it could not fully meet. A person decides about them before a review. */
+  unmet?: Unmet[];
 }
 
 /** How `dotnet format` runs on what a session changed (repos[].dotnetFormat). */
@@ -350,6 +357,8 @@ export type GoalForSession = Pick<Goal, "id" | "title" | "description" | "repoId
   /** Review is on for this goal's repository. */
   reviewed?: boolean;
   fix?: Assignment["fix"];
+  /** The acceptance criteria, for a session that changes the code. */
+  criteria?: string[];
   /** Auto-fix: this session starts with the runner's rebase (see Assignment.rebase). */
   rebase?: Assignment["rebase"];
   /** This session is the readiness check. */

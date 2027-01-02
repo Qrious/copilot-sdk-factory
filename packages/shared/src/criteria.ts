@@ -26,6 +26,12 @@ export interface CriterionResult {
   note: string;
 }
 
+/** The longest a finding may be. The reviewer is told a little less (`FINDING_ASKED`), and what is longer is marked as cut. */
+export const FINDING_LIMIT = 1500;
+export const FINDING_ASKED = 1000;
+/** The text, or its start with a mark that says the rest is gone. */
+export const cut = (text: string, limit = FINDING_LIMIT) => (text.length <= limit ? text : `${text.slice(0, limit - 8).trimEnd()} … (cut)`);
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const oneLine = (text: unknown) => String(text ?? "").split(/\s+/).join(" ").trim();
 
@@ -50,7 +56,7 @@ export function criteriaResults(criteria: string[], answers: Array<CriterionAnsw
   return criteria.flatMap((text, i) => {
     const given = answers.flatMap((list) => (list ?? []).filter((answer) => answer.number === i + 1));
     const worst = given.toSorted((a, b) => CRITERION_STATUS.indexOf(b.status) - CRITERION_STATUS.indexOf(a.status))[0];
-    return worst ? [{ text, status: worst.status, note: oneLine(worst.evidence).slice(0, 400) }] : [];
+    return worst ? [{ text, status: worst.status, note: cut(oneLine(worst.evidence), FINDING_LIMIT - 200) }] : [];
   });
 }
 
@@ -61,7 +67,12 @@ const opening = (text: string) => `Not met: "${oneLine(text).slice(0, 160)}"`;
 export function criterionFindings(results: CriterionResult[], open: Array<{ class: string; text: string }>): Array<{ class: string; text: string }> {
   return results
     .filter((result) => result.status === "not_met" && !open.some((finding) => finding.class === "criterion" && finding.text.startsWith(opening(result.text))))
-    .map((result) => ({ class: "criterion", text: `${opening(result.text)}. ${result.note}`.slice(0, 500) }));
+    .map((result) => ({ class: "criterion", text: cut(`${opening(result.text)}. ${result.note}`) }));
+}
+
+/** What this round says about the criterion an earlier finding is about, when that is still not met. */
+export function criterionNote(finding: { class: string; text: string }, results: CriterionResult[]): string | undefined {
+  return finding.class === "criterion" ? results.find((result) => result.status === "not_met" && finding.text.startsWith(opening(result.text)))?.note : undefined;
 }
 
 /** In a few words: "6 of 8 met, 1 to check yourself, 1 not met". */

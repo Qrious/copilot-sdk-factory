@@ -2,7 +2,7 @@ import type { FactoryStatus, Goal } from "@cf/shared/types";
 import type { FactoryInfo } from "./api.ts";
 import { DraftCard } from "./Draft.tsx";
 import { useState } from "react";
-import { acceptPlan, askOnWorkItem, decideBudget, rereadWorkItem, restoreNeed, sendFeedback } from "./api.ts";
+import { acceptPlan, acceptUnmet, askOnWorkItem, decideBudget, rereadWorkItem, restoreNeed, sendFeedback } from "./api.ts";
 import { QUESTION_LIMIT, questionDraft } from "@cf/shared/workItemQuestion";
 import { STATUS, age, safeLink } from "./format.ts";
 import { ReviewChip } from "./Review.tsx";
@@ -33,11 +33,12 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
   // A session that asked and is still there comes first: it only waits a few minutes.
   const asking = (g: Goal) => g.status === "running" && g.question !== undefined && g.question.answer === undefined;
   const waiting = goals.filter((g) => g.status === "waiting" || asking(g)).sort((a, b) => Number(asking(b)) - Number(asking(a)) || a.updatedAt.localeCompare(b.updatedAt));
-  const act = async (goal: Goal, dismiss: boolean, what: "feedback" | "plan" | "budget" = "feedback") => {
+  const act = async (goal: Goal, dismiss: boolean, what: "feedback" | "plan" | "budget" | "unmet" = "feedback") => {
     setBusy(goal.id);
     setProblem(undefined);
     try {
       if (what === "budget") await decideBudget(goal.id, !dismiss);
+      else if (what === "unmet") await acceptUnmet(goal.id);
       else if (what === "plan") await acceptPlan(goal.id);
       else await sendFeedback(goal.id, dismiss);
       onChanged?.();
@@ -104,7 +105,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                 <div>
                   <button className="link" onClick={() => onOpen(goal.id)}>{goal.title}</button>
                   <span className="muted">{goal.repoId} · {waitingLine(goal)} · {age(goal.updatedAt, now)}</span>
-                  {goal.question && goal.question.answer === undefined && <div className="feedback-comments"><span className="pre">{goal.question.text}</span></div>}
+                  {goal.question && goal.question.answer === undefined && <div className="feedback-comments"><span className={goal.question.unmet ? "pre whole" : "pre"}>{goal.question.text}</span></div>}
                   {goal.waitingFor === "budget" && goal.budget?.reason && <div className="feedback-comments"><span>{goal.budget.reason[0]!.toUpperCase()}{goal.budget.reason.slice(1)}.</span></div>}
                   {goal.waitingFor === "draft" && goal.draft && <DraftCard goal={goal} info={info} onChanged={onChanged} onReply={() => onOpen(goal.id)} />}
                   {goal.waitingFor === "plan" && goal.plan && (
@@ -155,6 +156,7 @@ export function Inbox({ goals: everything, status, now, info, onOpen, onChanged 
                   ) : goal.waitingFor === "draft" ? null : (
                     <button disabled={busy === goal.id} onClick={() => onOpen(goal.id)}>{goal.plan?.state === "unclear" || goal.waitingFor !== "plan" ? "Answer" : "Change the plan"}</button>
                   )}
+                  {goal.question?.unmet && <button disabled={busy === goal.id} onClick={() => void act(goal, false, "unmet")}>Accept as it is</button>}
                   {goal.waitingFor === "plan" && (
                     <button className={goal.plan?.state === "ready" ? "primary" : undefined} disabled={busy === goal.id} onClick={() => void act(goal, false, "plan")}>{goal.plan?.state === "ready" ? "Build it" : "Build it anyway"}</button>
                   )}

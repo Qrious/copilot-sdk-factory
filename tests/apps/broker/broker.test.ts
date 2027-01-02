@@ -179,6 +179,12 @@ test("what a session sends is passed on with its session number, and without its
   assert.deepEqual(results.at(-1), { outcome: "no_changes", summary: "nothing to do ([secret])", session: 1 });
 });
 
+test("what an author could not fully meet is passed on with its result", async () => {
+  const unmet = [{ criterion: 1, reason: "the archive cannot be read" }];
+  await fetch(`${base}/session/result`, { method: "POST", headers: auth(), body: JSON.stringify({ outcome: "no_changes", summary: "As far as it goes.", unmet }) });
+  assert.deepEqual(results.at(-1), { outcome: "no_changes", summary: "As far as it goes.", unmet, session: 1 });
+});
+
 test("a push is read before it is forwarded: its own branch and nothing else", async () => {
   const mine = `${pkt(`shallow ${NEW}\n`)}${pkt(`${OLD} ${NEW} refs/heads/factory/g1-add-csv-export\0report-status side-band-64k\n`)}0000PACK...`;
   const parsed = pushCommands(Buffer.from(mine));

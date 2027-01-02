@@ -11,7 +11,7 @@ const assignment: Assignment = {
   goalId: "g", title: "Add export", description: "Add a CSV export.", repoId: "orders-api", defaultBranch: "main",
   branch: "factory/g-add-export", gitPath: "/git/orders-api", path: "repo", alongside: [], commands: { test: "dotnet test" }, model: "auto", timeoutMinutes: 20,
   commitName: "F", commitEmail: "f@f.invalid",
-  review: { round: 1, rule: REVIEW_RULE, findings: [], authorSummary: "Added it.", maxRounds: 3, significantLines: 400, significantFiles: 15 },
+  review: { round: 1, rule: REVIEW_RULE, findings: [], authorSummary: "Added it.", maxRounds: 3, significantLines: 400, significantFiles: 15, minutes: 20 },
 };
 const facts: ReviewFacts = {
   head: "0123456789abcdef", lines: 30, guards: [],
@@ -211,9 +211,56 @@ test("review prompt: the criteria are asked about by number; only a later round 
   for (const text of [first, later]) assert.equal(text.split(NONCE).length, 2);
 });
 
+test("an answer that cannot be used is corrected in the same session, and keeps its judgement", async () => {
+  const changed = facts.files.map((f) => f.path);
+  const say = (over: object) => `Done.\n\n${block({ nonce: NONCE, ...verdict, ...over })}`;
+  /** A reviewer that gives one answer, and another when it is asked to correct that. */
+  const session = (first: string, corrected: string) => {
+    const seen = { runs: 0, asked: [] as string[] };
+    return { seen, run: async (_prompt: string, _minutes: number, correct?: (answer: string) => string | undefined) => {
+      seen.runs++;
+      const ask = correct!(first);
+      if (ask === undefined) return first;
+      seen.asked.push(ask);
+      assert.equal(correct!(corrected), undefined, "a correction is asked for once");
+      return corrected;
+    } };
+  };
+  const refusal = { verdict: "changes_requested", concerns: ["The export drops the last row."] };
+
+  const fixedUp = session(say({ ...refusal, test_gaps: undefined }), say(refusal));
+  const out = await askForVerdict(fixedUp.run, () => "prompt", 5, changed, [], fixed);
+  assert.deepEqual(out.verdict?.concerns, refusal.concerns);
+  assert.equal(fixedUp.seen.runs, 1, "no fresh reviewer is needed");
+  assert.match(fixedUp.seen.asked[0]!, /test_gaps must be a list/);
+
+  const usable = session(good, "never asked");
+  assert.equal((await askForVerdict(usable.run, () => "prompt", 5, changed, [], fixed)).verdict?.verdict, "approve");
+  assert.deepEqual(usable.seen.asked, []);
+
+  // A correction is about the form: it cannot approve what the reviewer asked changes for.
+  const turned = session(say({ ...refusal, test_gaps: undefined }), good);
+  assert.match((await askForVerdict(turned.run, () => "prompt", 5, changed, [], fixed)).problem!, /approves what it asked changes for/);
+  assert.equal(turned.seen.runs, 2, "then a fresh reviewer is asked");
+});
+
+test("a reviewer is shown an entry for earlier findings only when there are any", () => {
+  const first = reviewPrompt(assignment, facts, "/work/review", NONCE);
+  assert.match(first, /"prior_findings": \[\]/);
+  const later = reviewPrompt({ ...assignment, review: { ...assignment.review!, round: 2, findings: [{ id: "r1-1", class: "concern", text: "x", round: 1, answers: [] }] } }, facts, "/work/review", NONCE);
+  assert.match(later, /"id": "r1-1"/);
+});
+
 test("a verdict that leaves out a criterion is asked for again", async () => {
   const asked: string[] = [];
   const out = await askForVerdict(async () => { asked.push("x"); return good; }, () => "prompt", 5, ["src/export.ts", "tests/export.test.ts"], [], fixed, 1);
   assert.equal(asked.length, 2);
   assert.match(out.problem!, /criteria/);
+});
+
+test("review prompt: why a finding was left open goes along, a decision of a person counts, and the limit is said as a number", () => {
+  const text = reviewPrompt({ ...assignment, review: { ...assignment.review!, round: 3, criteria: ["Never longer [A person decided: a second is fine]"], findings: [{ id: "r1-1", class: "concern", text: "stays longer", round: 1, answers: [], stillOpen: { round: 2, reason: "one second still waits" } }] } }, facts, "/work/review", NONCE);
+  assert.match(text, /- r1-1 \(concern\): stays longer\n {2}Left open in round 2: one second still waits/);
+  assert.match(text, /judge it with that decision/);
+  assert.match(text, /under 1000 characters/);
 });

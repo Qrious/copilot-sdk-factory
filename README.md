@@ -325,6 +325,8 @@ wrong value stops the services at start with a message that names the key.
 | `review.maxRounds` | `3` | Rounds of review with the author before a person decides (1 to 10) |
 | `review.significantLines` | `400` | A change of more lines than this gets a second reviewer |
 | `review.significantFiles` | `15` | And so does a change of more files than this |
+| `review.minutes` | `20` | The longest one reviewer may take (3 to 120). A review session has its own time, apart from `sessions.timeoutMinutes`: room for two reviewers, each with a second try |
+| `repos[].reviewMinutes` | `review.minutes` | The same, for one repository: more for one that is slow to build |
 | `review.model` | the goal's model | The model the reviewer runs with |
 | `review.comment` | `false` | Also post each round's outcome on the pull request as a comment. Left off, a review stays on the board, where it is kept with the goal |
 | `review.publish` | `true` | Set to `false` and nothing of a review ever goes on a pull request: no comment per round (`review.comment` together with it is refused), and no publishing of the findings you pick on somebody else's pull request. The broker refuses to post, whoever asks |
@@ -725,17 +727,18 @@ stays in the board's **Review** column the whole time, and its card says where
 the review stands.
 
 - **Per task, it can be switched off.** On a repository with review on, both start forms have a switch "AI review of its change", on unless you switch it off. Off, no review follows that task's sessions by itself: the pull request waits for you as the session left it, with none of the review's checks, and the goal says the review was switched off. "Ask for a review" on the goal still starts one, with its rounds. The switch cannot turn review on where it is off for the repository. A conversation is not reviewed by itself either (see Working with a session, live).
-- **A separate reviewer.** The review runs in its own pod with a new Copilot session. It gets the task and its acceptance criteria, the diff, the review rule and the author's closing summary, which it is told to treat as a claim. It gets nothing of the author's conversation or of your replies, and none of the board's skills or MCP servers.
+- **A separate reviewer.** The review runs in its own pod with a new Copilot session. It gets the task and its acceptance criteria, the diff, the review rule and the author's closing summary, which it is told to treat as a claim. It gets nothing of the author's conversation or of your replies (but for what you decide about a criterion, see The acceptance criteria), and none of the board's skills or MCP servers.
 - **Read only toward everything outside its pod.** The reviewer's session token cannot push: the broker forwards only `git fetch` for it and refuses a result from it. Inside its pod it may run commands and write files (change folder, `git diff`, a build or a test run), because its checkout is a copy that is thrown away with the pod. Its permission rules still refuse a push, a download (`curl`, `wget`, a URL), every MCP server and the tools no session gets. It is told that a build or the tests may not run there, and to say so when it judged the tests by reading them. A plan session has the same rules.
 - **One rule for both.** The author and the reviewer are given the same text ([packages/shared/src/reviewRule.ts](packages/shared/src/reviewRule.ts)): a change contains only what its task needs, and never makes a test easier to pass. The reviewer gives every changed file's hunks a class of that rule. A hash of the text is recorded with every review, so you can tell which rule a review used. A `REVIEW.md` at the root of a repository adds that repository's own rules. The reviewer is given the file as the default branch has it, not as the change has it; a session cannot change it, and a change that touches it never reaches a reviewer.
 - **Tied to one commit, and judged on facts from outside the pod.** When a review session reports, the broker fetches the branch itself with git and works out the commit, the changed files, the line count, the skipped tests and whether the tests a verdict names exist. The API judges the review on those, not on what the pod said about the change, and holds it for you when the session looked at another commit or the broker could not fetch the branch. A pass is for that commit: when the pull request moves on afterwards, the pass becomes a hold.
 - **Only the change.** The reviewer gets none of your private or saved instructions for the author, cannot fetch the repositories alongside, and is not told how to run the product.
 - **Checks the code makes itself.** Before a reviewer starts, the runner looks for added lines that skip a test. After the verdict it checks that every test the reviewer names as covering a change exists in the reviewed commit, and that a deleted test's code is gone too. A change that touches pipelines, the agent's instructions or `REVIEW.md` is held for you without asking a reviewer.
 - **A second reviewer** for a change of more than `review.significantLines` lines or `review.significantFiles` files, one the first reviewer says changes behaviour a user can observe, or an architecture change or a bump with breaking changes, as the plan has it. It does not see the first one's answer, and is asked to look for the reason the change should not pass. Both must approve.
-- **The acceptance criteria, one by one.** The reviewer says of each criterion whether the change meets it and what shows that, and the goal's page marks it: a check mark (met), a warning (the reviewer could not settle it, for instance because it needs a real server: check it yourself) or a red cross (not met, or in part only). A red cross sends the change back to the author; a warning does not. With two reviewers the worse mark counts. The criteria are those of the readiness check, or the ones the work item states itself when it was built without one. A task with neither gets no marks. They are the criteria as the task started: what you change in a reply is not known to the reviewer.
+- **The acceptance criteria, one by one.** The reviewer says of each criterion whether the change meets it and what shows that, and the goal's page marks it: a check mark (met), a warning (the reviewer could not settle it, for instance because it needs a real server: check it yourself) or a red cross (not met, or in part only). A red cross sends the change back to the author; a warning does not. With two reviewers the worse mark counts. The criteria are those of the readiness check, or the ones the work item states itself when it was built without one. A task with neither gets no marks. They are the criteria as the task started: what you change in a reply is not known to the reviewer, unless it answers a criterion the author could not fully meet (next point).
+- **A criterion that cannot be fully met is yours to decide.** A session that builds, or answers a review, holds its change against the criteria before it ends and says which one it could not fully meet, or met at the cost of something that worked before. The goal then waits under Needs you, before any review. "Accept as it is" sends the change on to its review; a reply starts a new session with what should happen instead. What you decide is kept with the criterion, so the next reviewer judges the change by it. An accepted one carries the author's reason too. This does not need `questions.enabled`, since no session waits for you. In a conversation it is left out: you are there. What the author says is its own word: one it does not see is still the reviewer's to find.
 - **Missing tests, without end.** In the first round every missing test goes back to the author. After that only one for something the task or its criteria ask for, or for something the author changed since the round before. The others are listed with the review for you to judge, and a fault in the code always goes back. Which of the two a missing test is, is the reviewer's call.
 - **A design reviewer**, when the plan says the change reaches more than one component or changes the architecture. It looks once the change goes to you, so after the other reviewers approved or after the last round, at whether the change fits together, whether it does things the way the repository already does, and whether the parts and links are those of the plan you accepted. The factory also compares the changed files with the plan itself: a component that came in or stayed out, or a plain bump that changed code. Both are shown with the review as advice for you. They never hold, pass or send back a change; reply to the goal when you want something changed. They are on the board only, not in `review.comment`. There is no setting for it: it runs where the review is on.
-- **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of Needs you.
+- **Rounds.** Findings go back to the author in a new session on the same branch, which fixes each one or disagrees with a reason. The reviewer then looks again and decides each open finding. One it leaves open goes back with why it is still open, next to what was wrong when it was raised. These sessions are the factory's own: they are not counted as follow-ups. After `review.maxRounds` rounds, or when a finding has been disputed twice and the reviewer still stands by it, the review is **held for you** and shows at the top of Needs you.
 - **On the board, never an approval.** Each round's outcome and its findings are kept with the goal and shown on the board. Nothing is posted on the pull request unless you set `review.comment: true`; then each round's outcome is also a comment there, open while something is left to do and closed when the review passed. The pull request stays a draft, and the factory votes on nothing and merges nothing.
 
 A reviewer's verdict is the one JSON block its answer ends with, and it has to
@@ -748,8 +751,11 @@ is talked into writing a verdict by the material it reads; the checks the code
 makes itself, the facts from outside the pod and your own review are what
 stand against that.
 
-A reviewer that gives no usable verdict is asked once more, in a new session.
-If that fails too, or the review pod is lost, the review is held for you; it
+A reviewer whose answer cannot be used, for instance because a part of the
+verdict is missing, is told what is wrong and corrects it once in the same
+session. The correction is about the form: one that turns a request for
+changes into an approval is not taken. If that does not help, or the reviewer
+ran out of time (`review.minutes`), a new reviewer is asked. If that fails too, or the review pod is lost, the review is held for you; it
 never counts against the change. A reply of yours to a held review starts a
 follow-up session as usual, and the rounds begin again after it.
 
@@ -810,7 +816,9 @@ answers one of two things.
   plan in its prompt; with `ask` the plan waits in Needs you until you accept
   it or reply to change it.
   Some kinds of task wait for you with either, see below.
-- **Not clear, and this is what is missing**: up to eight questions. The goal
+- **Not clear, and this is what is missing**: up to eight questions. An
+  acceptance criterion that this code cannot fully meet, or that another one
+  contradicts, is such a question too, even when the rest is clear. The goal
   goes to "Waiting for you" and nothing is built. Your reply sends the task
   back for another look, with your answer; "Build it anyway" builds it with
   the questions left open.
@@ -1402,6 +1410,13 @@ only: how well a real planner tells the kinds apart, and how well a real
 reviewer tells such tests from tests of behaviour, is not known. Whether the
 kind fits the change that was made is not checked yet, and the kind does not
 yet change what you get to see of a plan or which reviews run.
+
+A criterion that cannot be fully met, asked about by the planner or reported
+by the author, and the reason that goes with a finding that stays open, are
+covered by unit tests only. None has run with a real model, and the
+end-to-end test does not exercise them: whether a planner sees such a
+criterion before the build, and whether an author says so by itself, is not
+known.
 
 The work item's readiness by rule, the acceptance criteria on a plan, tests
 first and asking on the work item are covered by unit tests only. None of them

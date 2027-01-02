@@ -64,9 +64,9 @@ export interface PlanAnswer {
 
 const LIMITS = { summary: 1500, item: 500, steps: 20, files: 40, questions: 8, criteria: 12 };
 
-const strings = (value: unknown, max: number): string[] | undefined =>
-  Array.isArray(value) && value.every((item) => typeof item === "string")
-    ? (value as string[]).map((item) => item.trim().slice(0, LIMITS.item)).filter(Boolean).slice(0, max)
+const strings = (value: unknown, max: number, item = LIMITS.item): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string")
+    ? (value as string[]).map((entry) => entry.trim().slice(0, item)).filter(Boolean).slice(0, max)
     : undefined;
 
 /** The last fenced JSON block of an answer, parsed; or the whole answer when it is JSON by itself. */
@@ -86,6 +86,7 @@ export function lastJson(text: string): unknown {
 /**
  * Reads a planner's answer. A plan that says it is ready must have steps, and
  * one that is not must ask something: an answer that does neither is no answer.
+ * A criterion that cannot be met as written is asked about, whatever it says of being ready.
  */
 export function readPlan(text: string | undefined, want: { proposal?: boolean } = {}): { plan?: PlanAnswer; problem?: string } {
   if (!text?.trim()) return { problem: "the planner gave no answer" };
@@ -94,25 +95,29 @@ export function readPlan(text: string | undefined, want: { proposal?: boolean } 
   if (typeof parsed.ready !== "boolean") return { problem: 'the planner\'s answer does not say "ready": true or false' };
   const steps = strings(parsed.steps ?? [], LIMITS.steps);
   const files = strings(parsed.files ?? [], LIMITS.files);
-  const questions = strings(parsed.questions ?? [], LIMITS.questions);
+  const asked = strings(parsed.questions ?? [], LIMITS.questions);
+  // A criterion the planner knows cannot be met as it is written is a question, also when it calls the task ready.
+  const unmeetable = strings(parsed.cannot_meet ?? [], LIMITS.questions, 1000) ?? [];
+  const questions = asked && [...new Set([...unmeetable, ...asked])].slice(0, LIMITS.questions);
+  const ready = parsed.ready && unmeetable.length === 0;
   // Acceptance criteria are asked for but not demanded: a plan without them is still a plan.
   const criteria = strings(parsed.criteria ?? [], LIMITS.criteria) ?? [];
   // Nor does a missing kind make it no plan: the factory then has a person look at it.
   const read = readKind(parsed.kind, "planner");
   // An architecture change is to have a diagram. Without a usable one it is still a plan: it waits for a person anyway, who sees why.
-  const drawn = parsed.ready && (read?.scope === "architecture" || parsed.diagram) ? readDiagram(parsed.diagram) : {};
+  const drawn = ready && (read?.scope === "architecture" || parsed.diagram) ? readDiagram(parsed.diagram) : {};
   const kind = { ...(read ? { kind: read } : {}), ...(drawn.diagram ? { diagram: drawn.diagram } : {}), ...(drawn.problem && read?.scope === "architecture" ? { diagramProblem: drawn.problem } : {}) };
   if (!steps || !files || !questions) return { problem: "the planner's steps, files and questions must be lists of text" };
   const summary = typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, LIMITS.summary) : "";
-  if (parsed.ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
-  if (!parsed.ready && questions.length === 0) return { problem: "the planner called the task unclear but asked nothing" };
+  if (ready && steps.length === 0) return { problem: "the planner called the task ready but gave no steps" };
+  if (!ready && questions.length === 0) return { problem: "the planner called the task unclear but asked nothing" };
   // A goal built from an OpenSpec change is ready only with a proposal OpenSpec will take.
-  if (want.proposal && parsed.ready) {
+  if (want.proposal && ready) {
     const change = readProposal(parsed.proposal);
     if (!change.proposal) return { problem: change.problem ?? "the planner gave no proposal" };
     return { plan: { ready: true, summary, steps, files, questions, criteria, ...kind, proposal: change.proposal } };
   }
-  return { plan: { ready: parsed.ready, summary, steps, files, questions, criteria, ...kind } };
+  return { plan: { ready, summary, steps, files, questions, criteria, ...kind } };
 }
 
 /** The shape a planner is asked to answer in. */
@@ -124,6 +129,7 @@ export const PLAN_SHAPE = {
   criteria: ["each acceptance criterion as one statement a test can check: the task's own where it states them, your proposal where it does not"],
   kind: KIND_SHAPE,
   diagram: DIAGRAM_SHAPE,
+  cannot_meet: [],
   questions: [],
 };
 

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  HttpError, REVIEW_RULE, alongsideName, hostOf, usesAzureDevOps, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
+  HttpError, REVIEW_RULE, alongsideName, hostOf, usesAzureDevOps, dockerFor, bearer, branchesFor, changeFolder, isCommit, targetFor, usableBranch, prDescription, prFooter, readApproved, questionComment, findRepo, log, offeredModels, protectedPath, readJson, reviewMinutes, reviewOn, sameSecret, sendError, sendJson, verifySessionToken,
   type Assignment, type CiReport, type Goal, type PrBuild, type FactoryConfig, type GoalForSession, type SessionClaims, type SessionResult, type VerifiedChange,
 } from "@cf/shared";
 import { FOR_SESSION, branchTip, commentOnPullRequest, createBranch, createDraftPullRequest, createWorkItem, findOpenPullRequest, getPullRequestBuilds, getPullRequestDetails, getPullRequestFeedback, getPullRequestState, updateWorkItem } from "./ado.ts";
@@ -365,6 +365,7 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(goal.rebase && goal.followUp && !goal.review && !goal.plan ? { rebase: goal.rebase } : {}),
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
+        ...(goal.criteria && !goal.review && !goal.plan ? { criteria: goal.criteria } : {}),
         ...(config.questions.enabled && !goal.review && !goal.plan && !goal.interactive ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
         ...(goal.plan ? { plan: goal.plan } : {}),
         ...(goal.planned ? { planned: goal.planned } : {}),
@@ -376,7 +377,7 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(config.sessions.testsFirst && !goal.review && !goal.plan ? { testsFirst: true } : {}),
         // After a conversation, a session that only reads says what the factory was missing (chat.retro).
         ...(goal.interactive && !goal.review && !goal.plan && config.chat.retro ? { retro: config.chat.retroModel ? { model: config.chat.retroModel } : {} } : {}),
-        ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles } } : {}),
+        ...(goal.review ? { review: { ...goal.review, rule: REVIEW_RULE, maxRounds: config.review.maxRounds, significantLines: config.review.significantLines, significantFiles: config.review.significantFiles, minutes: reviewMinutes(config, repo) } } : {}),
         ...(catalog.skills.length > 0 || catalog.mcpServers.length > 0 ? { catalog } : {}),
       };
       return sendJson(res, 200, assignment);
@@ -493,7 +494,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (claims.review) throw new HttpError(403, "A review session reports a review, not a result");
       if (claims.plan) throw new HttpError(403, "A plan session reports a plan, not a result");
       const result = scrub((await readJson(req)) as SessionResult, secrets);
-      const report: SessionResult & { prUrl?: string; prId?: number; openspec?: { done: number; total: number; open: string[] } } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
+      const report: SessionResult & { prUrl?: string; prId?: number; openspec?: { done: number; total: number; open: string[] } } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}), ...(Array.isArray(result?.unmet) ? { unmet: result.unmet.slice(0, 20) } : {}) };
       // Checked before anything is done on its word, such as opening a pull request.
       const goalNow = await running(claims);
       const pushedGoal = report.outcome === "pushed" ? goalNow : undefined;

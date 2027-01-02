@@ -5,7 +5,7 @@
  * asks a reviewer again when its answer is unusable) and the API (which
  * decides) read a verdict the same way. The rule itself is in reviewRule.ts.
  */
-import { criteriaProblems, criteriaResults, criterionFindings, type CriterionAnswer, type CriterionResult } from "./criteria.ts";
+import { cut, FINDING_LIMIT, criteriaProblems, criteriaResults, criterionFindings, criterionNote, type CriterionAnswer, type CriterionResult } from "./criteria.ts";
 import type { DesignNote, DesignReview } from "./design.ts";
 
 export const TEST_ALLOWED = ["test_added", "test_adapted", "removed_with_code", "expectation_changed"] as const;
@@ -52,6 +52,8 @@ export interface ReviewFinding {
   /** The round that raised it. */
   round: number;
   answers: FindingAnswer[];
+  /** Why the last round left it open, in the reviewer's words: the text above is what was wrong when it was raised. */
+  stillOpen?: { round: number; reason: string };
 }
 
 export interface ChangedFile {
@@ -206,7 +208,7 @@ export function guardFindings(files: ChangedFile[], patch: string): Array<{ clas
 export function unjustifiedDeletions(files: ChangedFile[], verdicts: Verdict[], exists: (path: string) => boolean): Array<{ class: string; text: string }> {
   const found: Array<{ class: string; text: string }> = [];
   for (const file of files.filter((f) => f.test && f.status === "D")) {
-    const accounts = verdicts.flatMap((v) => v.obsolete_tests.filter((t) => t.test === file.path || t.test.startsWith(`${file.path}::`)));
+    const accounts = verdicts.flatMap((v) => (v.obsolete_tests ?? []).filter((t) => t.test === file.path || t.test.startsWith(`${file.path}::`)));
     if (accounts.length === 0) found.push({ class: "deleted_to_pass", text: `${file.path} was deleted and no reviewer found the code it tested removed with it` });
     else if (accounts.some((t) => t.removed_code && exists(t.removed_code))) found.push({ class: "deleted_to_pass", text: `${file.path} was deleted, but ${accounts.find((t) => exists(t.removed_code))!.removed_code}, which it tested, still exists` });
   }
@@ -256,9 +258,11 @@ export function verdictProblems(value: unknown, changed: string[], openIds: stri
   }
   const missing = changed.filter((file) => !covered.has(file));
   if (hunks && missing.length > 0) problems.push(`no class given for ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}`);
-  const obsolete = Array.isArray(value.obsolete_tests) ? value.obsolete_tests : undefined;
+  // Left out means none: a deleted test nobody accounts for is a finding of its own (`unjustifiedDeletions`).
+  const obsolete = value.obsolete_tests == null ? [] : Array.isArray(value.obsolete_tests) ? value.obsolete_tests : undefined;
   if (!obsolete || obsolete.some((t) => !isObject(t) || typeof t.test !== "string" || typeof t.removed_code !== "string")) problems.push("obsolete_tests must be a list of { test, removed_code }");
-  const prior = Array.isArray(value.prior_findings) ? value.prior_findings : undefined;
+  // With nothing open from before there is nothing to decide here, whatever the answer holds.
+  const prior = openIds.length === 0 ? [] : Array.isArray(value.prior_findings) ? value.prior_findings : undefined;
   if (!prior || prior.some((p) => !isObject(p) || typeof p.id !== "string" || typeof p.reason !== "string" || !DISPOSITIONS.includes(p.status as (typeof DISPOSITIONS)[number]))) {
     problems.push("prior_findings must be a list of { id, status, reason } with status resolved, accepted_rebuttal or open");
   } else {
@@ -332,7 +336,7 @@ export function parseVerdict(text: string, nonce: string): { value: Record<strin
   return { value };
 }
 
-const clean = (text: unknown) => String(text ?? "").split(/\s+/).join(" ").trim().slice(0, 500);
+const clean = (text: unknown) => cut(String(text ?? "").split(/\s+/).join(" ").trim());
 
 /**
  * The findings one verdict carries, each with its class. In the first round
@@ -405,10 +409,18 @@ export function judge(report: ReviewReport, prior: ReviewFinding[], round: numbe
   if (report.problem || report.verdicts.length === 0) return { state: "held", reason: report.problem ?? "the review session gave no verdict", findings: prior };
 
   // An earlier finding stays open when any reviewer says so, or says nothing about it.
-  const stillOpen = prior.filter((finding) => report.verdicts.some((v) => (v.prior_findings.find((p) => p.id === finding.id)?.status ?? "open") === "open"));
+  const results = criteriaResults(policy.criteria ?? [], report.verdicts.map((v) => v.criteria));
+  const stillOpen = prior
+    .filter((finding) => report.verdicts.some((v) => (v.prior_findings.find((p) => p.id === finding.id)?.status ?? "open") === "open"))
+    .map(({ stillOpen: _, ...finding }): ReviewFinding => {
+      // What is wrong now may differ from what was: the author gets the reviewer's words of this round with it.
+      const given = [...report.verdicts.flatMap((v) => v.prior_findings.filter((p) => p.id === finding.id && p.status === "open").map((p) => clean(p.reason))), criterionNote(finding, results) ?? ""];
+      const reason = cut([...new Set(given.filter((text) => text && !finding.text.includes(text)))].join(" / "));
+      return { ...finding, ...(reason ? { stillOpen: { round, reason } } : {}) };
+    });
   const seen = new Set(stillOpen.map((f) => `${f.class}\n${f.text}`));
   const fresh: ReviewFinding[] = [];
-  for (const item of [...report.facts.guards, ...criterionFindings(criteriaResults(policy.criteria ?? [], report.verdicts.map((v) => v.criteria)), stillOpen), ...report.verdicts.flatMap((v) => verdictFindings(v, round, policy.criteria?.length)), ...report.checks]) {
+  for (const item of [...report.facts.guards, ...criterionFindings(results, stillOpen), ...report.verdicts.flatMap((v) => verdictFindings(v, round, policy.criteria?.length)), ...report.checks]) {
     const key = `${item.class}\n${item.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -480,10 +492,13 @@ export function reviewComment(review: Review): string {
   const lines = [`**Factory review, round ${review.round}: ${title}**`, ""];
   if (review.reason) lines.push(`${plainMarkdown(`${review.reason[0]!.toUpperCase()}${review.reason.slice(1)}`)}.`, "");
   if (review.summary) lines.push(plainMarkdown(review.summary), "");
+  // A comment has room for about 3900 characters: many findings share it, so that the last line stays whole.
+  const room = Math.max(500, Math.floor(2800 / Math.max(1, review.findings.length)));
   for (const finding of review.findings) {
-    lines.push(`- \`${finding.id.replace(/[^a-z0-9-]/gi, "")}\` ${plainMarkdown(findingLabel(finding.class))}: ${plainMarkdown(finding.text)}`);
+    lines.push(`- \`${finding.id.replace(/[^a-z0-9-]/gi, "")}\` ${plainMarkdown(findingLabel(finding.class))}: ${plainMarkdown(cut(finding.text, Math.min(room, FINDING_LIMIT)))}`);
+    if (finding.stillOpen) lines.push(`  - Still open after round ${finding.stillOpen.round}: ${plainMarkdown(cut(finding.stillOpen.reason, Math.min(room, 500)))}`);
     const last = finding.answers.at(-1);
-    if (last?.kind === "disagree") lines.push(`  - The author disagrees: ${plainMarkdown(last.reason) || "no reason given"}`);
+    if (last?.kind === "disagree") lines.push(`  - The author disagrees: ${plainMarkdown(cut(last.reason, 500)) || "no reason given"}`);
   }
   if (review.findings.length > 0) lines.push("");
   lines.push(`This is a review by a separate AI session, of commit ${(review.head ?? "").replace(/[^0-9a-f]/gi, "").slice(0, 10) || "unknown"}, against rule version ${review.ruleVersion ?? "unknown"}. It is a comment, not an approval: a person reviews and completes the pull request.`);

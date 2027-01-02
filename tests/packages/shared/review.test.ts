@@ -65,6 +65,13 @@ test("review: a verdict must be whole, use the rule's classes, cover every chang
   assert.deepEqual(verdictProblems(approve({ prior_findings: [{ id: "r1-1", status: "resolved", reason: "a test was added" }] }), ["src/export.ts"], ["r1-1"]), []);
   const { test_gaps: _gaps, ...partial } = approve();
   assert.match(verdictProblems(partial, ["src/export.ts"], []).join(), /test_gaps must be a list/);
+
+  // A list with nothing to put in it may be left out, but not when a finding is open.
+  const { prior_findings: _p, obsolete_tests: _o, ...short } = approve();
+  assert.deepEqual(verdictProblems(short, ["src/export.ts"], []), []);
+  assert.match(verdictProblems(short, ["src/export.ts"], ["r1-1"]).join(), /prior_findings must be a list/);
+  const deleted = parseNameStatus("D\ttests/old.test.ts");
+  assert.equal(unjustifiedDeletions(deleted, [short as never], () => false).length, 1, "a deleted test still needs an account");
 });
 
 test("review: an author's answers are read from the last JSON block of its summary", () => {
@@ -289,4 +296,44 @@ test("review: a criterion that is not met sends the change back even when the re
   // Criteria nobody gave the reviewer cannot explain away a request for changes.
   assert.equal(judge(report({ verdicts: [{ ...say("not_met"), verdict: "changes_requested" }] }), [], 1, policy).state, "changes_requested");
   assert.match(verdictProblems(approve(), ["src/export.ts"], [], 2)[0]!, /criteria/);
+});
+
+test("a long finding reaches the author whole, and one that is far too long says that it was cut", () => {
+  const long = `${"The check is kept and adds a full age. ".repeat(22)}Schedule it at now plus the age instead.`;
+  assert.ok(long.length > 800);
+  const back = judge(report({ verdicts: [approve({ verdict: "changes_requested", concerns: [long], criteria: [{ number: 1, status: "not_met", evidence: long }] })] }), [], 1, { ...policy, criteria: ["Shortening never prolongs."] });
+  assert.equal(back.findings.length, 2);
+  for (const finding of back.findings) assert.match(finding.text, /now plus the age instead\.$/);
+  const huge = judge(report({ verdicts: [approve({ verdict: "changes_requested", concerns: ["word ".repeat(1000)] })] }), [], 1, policy).findings[0]!.text;
+  assert.ok(huge.length <= 1500);
+  assert.match(huge, /… \(cut\)$/);
+
+  // On a pull request many long findings share the room, and the closing line stays.
+  const findings = Array.from({ length: 5 }, (_, i) => ({ id: `r1-${i + 1}`, class: "concern", text: long, round: 1, answers: [] }));
+  const comment = reviewComment({ state: "changes_requested", round: 1, findings } as never);
+  assert.ok(comment.length <= 3900);
+  assert.match(comment, /a person reviews and completes the pull request\.$/);
+});
+
+test("review: a finding that stays open carries why, in the reviewer's words of this round", () => {
+  const old = finding({ text: "stays 27 seconds longer", answers: [{ round: 1, kind: "fixed", reason: "" }], stillOpen: { round: 1, reason: "an older reason" } });
+  const open = (reason: string) => approve({ verdict: "changes_requested", prior_findings: [{ id: "r1-1", status: "open", reason }] });
+  const judged = judge(report({ verdicts: [open("Zero is settled; now one second stays longer"), open("the second test still fails")] }), [old], 2, policy);
+  assert.equal(judged.findings[0]!.text, "stays 27 seconds longer", "what was raised stays as it was");
+  assert.deepEqual(judged.findings[0]!.stillOpen, { round: 2, reason: "Zero is settled; now one second stays longer / the second test still fails" });
+  assert.equal(old.stillOpen?.round, 1, "the finding of the round before is not changed");
+  assert.equal(judge(report({ verdicts: [approve()] }), [old], 2, policy).findings[0]!.stillOpen, undefined, "no reason given: the old one is not passed off as this round's");
+});
+
+test("review: a criterion still not met says what is missing now", () => {
+  const criteria = ["Every order is in the export"];
+  const first = judge(report({ verdicts: [approve({ criteria: [{ number: 1, status: "not_met", evidence: "old orders are missing" }] })] }), [], 1, { ...policy, criteria });
+  const second = judge(report({ verdicts: [approve({ criteria: [{ number: 1, status: "not_met", evidence: "cancelled orders are missing" }], prior_findings: [{ id: "r1-1", status: "open", reason: "see criterion 1" }] })] }), first.findings, 2, { ...policy, criteria });
+  assert.equal(second.findings.length, 1);
+  assert.equal(second.findings[0]!.stillOpen?.reason, "see criterion 1 / cancelled orders are missing");
+});
+
+test("review: the comment says why a finding is still open", () => {
+  const comment = reviewComment({ state: "changes_requested", round: 2, findings: [finding({ stillOpen: { round: 2, reason: "the test does not run the export" } })] });
+  assert.match(comment, /Still open after round 2: the test does not run the export/);
 });

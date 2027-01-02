@@ -10,7 +10,7 @@ import {
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
 } from "@microsoft/copilot-sdk";
 import type { MCPServerConfig } from "@microsoft/copilot-sdk";
-import { askingRule, type Assignment } from "@cf/shared";
+import { askingRule, unmetSection, type Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { browserServers, mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
@@ -198,6 +198,7 @@ export function prompt(assignment: Assignment): string {
     );
     for (const finding of assignment.fix.findings) {
       lines.push(`- ${finding.id} (${finding.class.split("_").join(" ")}): ${finding.text}`);
+      if (finding.stillOpen) lines.push(`  Still open after round ${finding.stillOpen.round}, because: ${finding.stillOpen.reason}`);
       const before = finding.answers.at(-1);
       if (before?.kind === "disagree") lines.push(`  You disagreed before ("${before.reason}") and the reviewer left it open. Fix it now, or give a reason the reviewer has not heard: a finding disputed twice goes to a person.`);
     }
@@ -206,6 +207,7 @@ export function prompt(assignment: Assignment): string {
       "```json", JSON.stringify({ answers: assignment.fix.findings.slice(0, 2).map((f, i) => (i === 0 ? { id: f.id, kind: "fixed", reason: "" } : { id: f.id, kind: "disagree", reason: "why the finding is wrong" })) }), "```",
     );
   }
+  lines.push(...unmetSection(assignment.criteria ?? [], assignment.fix !== undefined));
   if (assignment.alongside.length > 0) {
     lines.push("", "# Repositories alongside", "");
     lines.push(`Your repository is in the folder "${assignment.path}". Next to it, read only (changes there are not kept):`);

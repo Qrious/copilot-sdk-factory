@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   FINAL_STATUSES,
-  HttpError, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, signSessionToken, verdictProblems,
+  HttpError, decideUnmet, readUnmet, unmetQuestion, kindText, kindSecond, acceptanceCriteria, criteriaOf, criteriaResults, criteriaSummary, CRITERION_LABEL, minorGaps, designAssignment, designChecks, designText, designWanted, readDesign, kindWaits, readKind, readiness, readinessText, checkFirst, sameStanding, DISMISS_REASON_LIMIT, type PrStanding, type ReadinessLevel, QUESTION_LIMIT, ownComment, CHAT_REASONS, CHAT_OPENING, chatReason, chatReasonLabel, NEW_PLAN, readStart, startText, conflictMessage, branchesFor, targetFor, dockerFor, usableBranch, readDraft, readApproved, draftText, requestTitle, overBudget, openspecFor, changeId, changeFiles, continueMessage, intakeTarget, writeBackComment, NO_FEEDBACK, REVIEW_RULE, planOn, planText, readPlan, branchName, buildToFix, feedbackLine, feedbackMessage, newComments, branchPatternProblem, findRepo, htmlToText, judge, log, needsSecond, offeredModels, protectedPath, reportMismatch, reviewComment, chosenComment, reviewOn, reviewMinutes, reviewSessionMinutes, signSessionToken, verdictProblems,
   type DesignReview, type BranchSource, type StartChoice, type DraftItem, type FindingAnswer, type Review, type ReviewFinding, type ReviewPolicy, type ReviewReport, type Verdict, type VerifiedChange, type GoalFeedback, type ChatTake, type Plan, type PrBuild, type PrComment, type PrFeedback, type Budget, type FactoryConfig, type FactoryStatus, type Goal, type GoalForSession, type NewSessionEvent,
   type ChatTurn, type Ticket, type GoalOpenSpec, type PullRequestState, type RepoConfig, type SavedInstruction, type SessionEvent, type TicketDetail,
 } from "@cf/shared";
@@ -91,7 +91,7 @@ export function conversation(events: SessionEvent[], whole = false): ChatTurn[] 
     // What the pull request said back reads to the next session like a reply: it is what the last session was asked.
     if (event.type === "person.message" || event.type === "feedback.sent") turns.push({ role: "person", text: event.text });
     // What a review left for the person is here because a reply may refer to it ("do the second").
-    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|draft\.ready|question\.asked|review\.(design|passed|held))$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
+    else if (/^(factory\.(pr_open|no_changes|failed|stopped)|plan\.(ready|unclear)|draft\.ready|question\.(asked|unmet)|review\.(design|passed|held))$/.test(event.type) && event.text) turns.push({ role: "agent", text: event.text });
   }
   // The newest reply is the follow-up message itself, given separately (unless the whole of it is asked for).
   if (!whole && turns.at(-1)?.role === "person") turns.pop();
@@ -691,7 +691,9 @@ export class Factory {
     const criteria = acceptanceCriteria(goal);
     const later = (goal.review?.round ?? 0) > 0;
     if (isReview(goal)) return { ...base, reviewed, review: { round: (goal.review?.round ?? 0) + 1, findings: goal.review?.findings ?? [], authorSummary: goal.summary ?? "", ...(second ? { second } : {}), ...(design ? { design } : {}), ...(criteria.length > 0 ? { criteria } : {}), ...(later && goal.review?.head ? { since: goal.review.head } : {}), ...(later && goal.review?.minorGaps ? { minorGaps: goal.review.minorGaps } : {}) } };
-    if (isFix(goal)) return { ...base, reviewed, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
+    // Not in a conversation: the person is there and sees for themselves.
+    const held = criteria.length > 0 && !this.chatting(goal) ? { criteria } : {};
+    if (isFix(goal)) return { ...base, reviewed, ...held, fix: { round: goal.review?.round ?? 1, findings: goal.review?.findings ?? [] } };
     const events = await this.store.listEvents(goalId);
     // The first build after an accepted plan gets the plan, and what a person answered on the way to it.
     const planned = goal.plan?.state === "accepted" && !events.some((e) => e.type === "runner.push")
@@ -702,9 +704,9 @@ export class Factory {
       changeId: goal.openspec.changeId, tasksPerSession: this.config.openspec.tasksPerSession,
       ...(pushed ? {} : { files: changeFiles(goal.openspec.changeId, goal, goal.plan.proposal, goal.plan.steps) }),
     } } : {};
-    if (!goal.followUp) return { ...base, reviewed, ...planned, ...openspec };
+    if (!goal.followUp) return { ...base, reviewed, ...held, ...planned, ...openspec };
     const rebase = goal.feedback?.running && goal.feedback.rebase ? { rebase: goal.feedback.rebase } : {};
-    return { ...base, reviewed, ...planned, ...openspec, ...rebase, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") || goal.sameBranch === true } };
+    return { ...base, reviewed, ...held, ...planned, ...openspec, ...rebase, followUp: { message: goal.followUp, history: conversation(events), branchExists: events.some((e) => e.type === "runner.push") || goal.sameBranch === true } };
   }
 
   /**
@@ -759,7 +761,7 @@ export class Factory {
     }
     // Saved first, so the follow-up session already gets it.
     if (instruction.length >= 2) await this.saveInstruction({ repoId: goal.repoId, text: instruction, goalId });
-    let next: Partial<Goal> = { status: "queued", stage: "build", followUp: text, waitingFor: undefined, question: undefined };
+    let next: Partial<Goal> = { status: "queued", stage: "build", followUp: text, waitingFor: undefined, question: undefined, ...this.decided(goal, text) };
     if (goal.status === "waiting" && goal.waitingFor === "draft" && goal.draft) {
       // An answer to the draft's questions, or a remark on it: the request is looked at again with it.
       next = { status: "queued", stage: "design", waitingFor: undefined, plan: { ...(goal.plan ?? NEW_PLAN), state: "queued" }, draft: { ...goal.draft, state: "drafting" } };
@@ -928,7 +930,8 @@ export class Factory {
     const more = patch.status === "pr_open" ? this.afterTasks(goal, body) : undefined;
     if (goal.openspec) patch = { ...patch, openspec: more?.openspec ?? { ...goal.openspec, running: false } };
     if (more?.followUp) patch = { ...patch, status: "queued", stage: "build" };
-    const next = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
+    const follows = patch.status === "pr_open" ? this.afterAuthor(goal, body, patch) : undefined;
+    const next = this.unmetCriteria(goal, body, patch, follows) ?? follows;
     const updated = (await this.update(goalId, { ...patch, ...next?.patch, chat: undefined, followUp: more?.followUp, ...(goal.feedback?.running ? { feedback: { ...goal.feedback, running: false } } : {}) })) ?? goal;
     // Sent while the session was ending: it never saw them, and they are not passed on silently.
     const unread = goal.chat?.inbox.length ?? 0;
@@ -969,6 +972,57 @@ export class Factory {
       openspec: { ...state, sessions: goal.openspec.sessions + 1, running: true }, followUp: continueMessage(open, tasks.total),
       events: [{ at, type: "openspec.continue", text: `${progress}. The next session goes on with the open ones.`, data: tasks }],
     };
+  }
+
+  /**
+   * The author says it could not fully meet a criterion: a person decides
+   * before a reviewer looks, since a review would only find the same and no
+   * round with the author can settle it. `follows` is what would have come next.
+   */
+  private unmetCriteria(goal: Goal, body: Record<string, unknown>, patch: Partial<Goal>, follows: { patch: Partial<Goal> } | undefined): { patch: Partial<Goal>; events: NewSessionEvent[] } | undefined {
+    if ((patch.status !== "pr_open" && patch.status !== "no_changes") || this.chatting(goal)) return undefined;
+    const criteria = acceptanceCriteria(goal);
+    const unmet = readUnmet(body.unmet, criteria.length);
+    if (unmet.length === 0) return undefined;
+    const at = new Date().toISOString();
+    const text = unmetQuestion(criteria, unmet);
+    const review = follows?.patch.review;
+    return {
+      patch: {
+        status: "waiting", waitingFor: "question", question: { text, at, session: goal.sessions ?? 1, asked: 0, unmet, ...(review ? { review: true } : {}) },
+        // What the author answered to the findings is kept; the review itself waits.
+        ...(review && goal.review ? { review: { ...review, state: "held", reason: "the author says a criterion cannot be fully met, and that is yours to decide" } } : {}),
+      },
+      events: [{ at, type: "question.unmet", text, data: { criteria: unmet.map((item) => item.criterion) } }],
+    };
+  }
+
+  /** The criteria with a person's decision on what was not met, where the goal keeps them. */
+  private decided(goal: Goal, reply?: string): Partial<Goal> {
+    const unmet = goal.question?.unmet;
+    if (!unmet) return {};
+    const criteria = decideUnmet(acceptanceCriteria(goal), unmet, reply);
+    return goal.plan?.criteria?.length ? { plan: { ...goal.plan, criteria } } : { criteria };
+  }
+
+  /** A person accepts the criteria the author could not fully meet, as the change has them. The review, when there is one, judges with that. */
+  async acceptUnmet(goalId: string): Promise<Goal> {
+    const goal = await this.store.getGoal(goalId);
+    if (!goal) throw new HttpError(404, "No such goal");
+    if (goal.status !== "waiting" || goal.waitingFor !== "question" || !goal.question?.unmet) throw new HttpError(409, "No criterion is waiting for your decision on this goal");
+    const at = new Date().toISOString();
+    const review = goal.question.review && goal.prId !== undefined;
+    const round = goal.review?.round ?? 0;
+    const next: Partial<Goal> = review
+      ? { status: "queued", stage: "review", review: { ...goal.review, state: "queued", reason: undefined, round, findings: goal.review?.findings ?? [] } }
+      : { status: goal.prId !== undefined ? "pr_open" : "no_changes" };
+    const updated = (await this.update(goalId, { ...next, ...this.decided(goal), waitingFor: undefined, question: undefined })) ?? goal;
+    await this.record(goalId, [
+      { at, type: "question.accepted", text: `You accepted ${goal.question.unmet.length === 1 ? "the criterion" : "the criteria"} as the change has ${goal.question.unmet.length === 1 ? "it" : "them"}` },
+      ...(review ? [{ at, type: "review.queued", text: `Waiting for a review session (round ${round + 1})` }] : []),
+    ]);
+    void this.tick();
+    return updated;
   }
 
   /**
@@ -1282,7 +1336,10 @@ export class Factory {
       const goal = (await this.update(queued.id, { sessions: (queued.sessions ?? 0) + 1, ...(auto ? { autoSessions: (queued.autoSessions ?? 0) + 1 } : {}) })) ?? queued;
       // A session that waits for a person lasts as long as the chat may, on top of a turn.
       const live = !auto && goal.interactive === true;
-      const minutes = this.config.sessions.timeoutMinutes + (live ? this.config.chat.maxMinutes : 0);
+      // A review has its own time: two reviewers, each with room for a second try.
+      const minutes = reviewing
+        ? reviewSessionMinutes(reviewMinutes(this.config, findRepo(this.config, goal.repoId)), designWanted(goal.plan?.kind) !== undefined)
+        : this.config.sessions.timeoutMinutes + (live ? this.config.chat.maxMinutes : 0);
       const exp = Math.floor(Date.now() / 1000) + minutes * 60 + 600;
       // The token is for this one session: the number is checked on what it sends.
       const token = signSessionToken({ goalId: goal.id, repoId: goal.repoId, session: goal.sessions ?? 1, exp, ...(reviewing ? { review: true } : {}), ...(planning ? { plan: true } : {}) }, this.signingKey);
@@ -1291,7 +1348,7 @@ export class Factory {
       try {
         const repo = findRepo(this.config, goal.repoId);
         // A reviewer only reads: it starts no product and needs no Docker engine.
-        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && dockerFor(this.config, repo), ...(live ? { minutes } : {}) });
+        await this.launcher.launch(goal, token, { ...repo?.session, docker: !reviewing && !planning && dockerFor(this.config, repo), ...(live || reviewing ? { minutes } : {}) });
       } catch (error) {
         await this.failGoal(goal.id, `Could not start the session pod: ${error instanceof Error ? error.message : String(error)}`);
         continue;
@@ -1308,7 +1365,9 @@ export class Factory {
     if (!this.pullRequests) return;
     const now = Date.now();
     for (const goal of await this.store.listGoals()) {
-      if (goal.status !== "pr_open" || goal.prId === undefined) continue;
+      // Merged or closed by a person while the goal asked them about a criterion: that is an answer too.
+      const deciding = goal.status === "waiting" && goal.question?.unmet !== undefined;
+      if ((goal.status !== "pr_open" && !deciding) || goal.prId === undefined) continue;
       const last = this.prCheckedAt.get(goal.id);
       if (last !== undefined && now - last < this.prCheckMs) continue;
       this.prCheckedAt.set(goal.id, now);
@@ -1327,6 +1386,7 @@ export class Factory {
         continue;
       }
       if (state === "active") {
+        if (deciding) continue;
         // Whose turn the pull request is (a draft, with reviewers, changes asked, approved) is kept for the board. It starts nothing.
         if (standing && !sameStanding(goal.pullRequest, standing)) await this.update(goal.id, { pullRequest: standing });
         // A pass is for one commit. When the pull request has moved on, it no longer says anything.
@@ -1340,7 +1400,7 @@ export class Factory {
         continue;
       }
       const status = state === "completed" ? "merged" : "abandoned";
-      await this.update(goal.id, { status });
+      await this.update(goal.id, { status, ...(deciding ? { waitingFor: undefined, question: undefined } : {}) });
       await this.record(goal.id, [{ at: new Date().toISOString(), type: `factory.${status}`, text: state === "completed" ? "The pull request was merged" : "The pull request was abandoned" }]);
       this.prCheckedAt.delete(goal.id);
       if (status === "merged") await this.writeBack(goal.id, "merged");
