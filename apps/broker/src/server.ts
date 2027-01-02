@@ -366,6 +366,7 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
         ...(goal.criteria && !goal.review && !goal.plan ? { criteria: goal.criteria } : {}),
+        ...(goal.waivedTests && !goal.review && !goal.plan ? { waivedTests: goal.waivedTests } : {}),
         ...(config.questions.enabled && !goal.review && !goal.plan && !goal.interactive ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
         ...(goal.plan ? { plan: goal.plan } : {}),
         ...(goal.planned ? { planned: goal.planned } : {}),

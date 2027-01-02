@@ -852,6 +852,16 @@ switch `plan.enabled` on to have every task looked at.
 An architecture change and a bump with breaking changes also get a second
 reviewer when `review.enabled` is on, however small the change is.
 
+**A bump without tests.** When a dependency bump touches code that hardly any
+test runs, and showing that it still works would take a large new set of tests
+(roughly more than 100 lines, or a stand-in for a server), the plan waits and
+asks you whether to write it: what it would cover, how large it is, and what
+stays unproven without it. "Build with new tests" makes it the plan's first
+step; "Build without new tests" builds the bump with the tests that are there,
+and the reviewer is told that you chose so and does not ask for them. This
+holds for every bump, also with `plan.gate: auto`, and needs the readiness
+check (`plan.enabled`).
+
 **The component diagram.** With a clear plan for an architecture change the
 planner draws the components after the change: what is new, changed or removed,
 and what goes between them. It stands with the plan in Needs you, for you to
@@ -1417,6 +1427,12 @@ covered by unit tests only. None has run with a real model, and the
 end-to-end test does not exercise them: whether a planner sees such a
 criterion before the build, and whether an author says so by itself, is not
 known.
+
+The choice about a large new set of tests for a bump, and the instruction to run
+new tests more than once and in another order, are covered by unit tests, which
+check what sessions are told and what the factory does with your choice. The
+end-to-end test does not exercise them, and whether a real planner notices such
+a bump, or an author keeps to either, is not known.
 
 The work item's readiness by rule, the acceptance criteria on a plan, tests
 first and asking on the work item are covered by unit tests only. None of them

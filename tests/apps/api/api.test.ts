@@ -916,6 +916,47 @@ test("plan kind: an architecture change, a breaking bump, a contract change and 
   }
 });
 
+test("new tests: a bump that asks for a large new set waits for the choice, and the sessions after it get it", async () => {
+  const set = { what: "The client against a stand-in server", size: "400 lines", without: "that it still works" };
+  const start = async () => {
+    const store = new MemoryStore();
+    const factory = new Factory({ ...withPlan("auto", 1), review: reviewed.review }, store, new FakeLauncher(), "key");
+    const goal = await factory.createAdhocGoal(task);
+    await factory.tick();
+    const held = await factory.finishPlan(goal.id, planAnswer({ ...clear, kind: { ...clear.kind, dependency: "bump" }, new_tests: set }), 1);
+    return { store, factory, held };
+  };
+  const { store, factory, held } = await start();
+  assert.deepEqual([held.status, held.waitingFor, held.plan?.state], ["waiting", "plan", "ready"], "a plain bump would have been built at once");
+  assert.match((await store.listEvents(held.id)).at(-1)!.text, /This plan waits for you: it asks you whether to write a large new set of tests/);
+  await assert.rejects(factory.acceptPlan(held.id), /Say whether the new tests are written/);
+  await assert.rejects(factory.acceptPlan(held.id, { newTests: "no" }), /Say whether/);
+  const accepted = await factory.acceptPlan(held.id, { newTests: false });
+  assert.deepEqual([accepted.stage, accepted.plan?.newTests?.wanted, accepted.plan?.steps], ["build", false, clear.steps]);
+  assert.match((await store.listEvents(held.id)).at(-1)!.text, /You accepted the plan, without the new tests/);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(held.id)).waivedTests, set.what);
+  await factory.finish(held.id, pushed, 2);
+  await factory.tick();
+  assert.equal((await factory.goalForSession(held.id)).review?.waivedTests, set.what, "the reviewer knows that a person chose this");
+
+  const other = await start();
+  const wanted = await other.factory.acceptPlan(other.held.id, { newTests: true });
+  assert.match(wanted.plan!.steps[0]!, /The client against a stand-in server/);
+  await other.factory.tick();
+  const session = await other.factory.goalForSession(other.held.id);
+  assert.equal(session.waivedTests, undefined);
+  assert.match(session.planned!.text, /1\. Before the version moves, write the new tests a person chose to have/);
+
+  // Neither a remark with the checks used up nor a later check that fails makes the choice.
+  const third = await start();
+  assert.equal((await third.factory.reply(third.held.id, { text: "Make it smaller." })).plan?.state, "queued");
+  await third.factory.tick();
+  const failed = await third.factory.finishPlan(third.held.id, { problem: "the planner did not finish" }, 2);
+  assert.deepEqual([failed.status, failed.plan?.state], ["waiting", "unclear"]);
+  await assert.rejects(third.factory.acceptPlan(third.held.id), /Say whether/);
+});
+
 test("plan kind: only accepting builds a kind that waits, not a remark on the plan with the checks used up nor a later check that fails", async () => {
   const store = new MemoryStore();
   const factory = new Factory(withPlan("auto", 1), store, new FakeLauncher(), "key");

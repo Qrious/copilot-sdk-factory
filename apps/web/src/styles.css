@@ -436,6 +436,8 @@ table.reasons tr.none th, table.reasons tr.none td { color: var(--muted); font-w
 .plan-kind { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
 .plan-kind-form { display: flex; flex-direction: column; gap: 0.4rem; max-width: 100%; }
 @media (max-width: 600px) {
+  .waiting-note { flex-wrap: wrap; justify-content: flex-start; }
+  .waiting-note > span { flex: 1 1 100%; }
   .inbox-row.feedback { flex-direction: column; align-items: stretch; }
   .inbox-row.feedback .inbox-actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
 }

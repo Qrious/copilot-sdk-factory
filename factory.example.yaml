@@ -140,7 +140,9 @@ plan:
   enabled: true                 # a repository can say otherwise with plan: true or false
   gate: auto                    # auto: a clear plan is built at once. ask: it waits until you accept it.
                                 # An architecture change, a dependency bump with breaking changes and a
-                                # contract change wait for you with either
+                                # contract change wait for you with either,
+                                # and so does a bump that asks about a large new
+                                # set of tests
   maxRounds: 2                  # checks per task before it is built as it stands
   minutes: 10                   # the longest one check may take
   # model: gpt-5-mini           # the planner's model; left out, the task's own

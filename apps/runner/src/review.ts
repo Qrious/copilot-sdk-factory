@@ -82,10 +82,16 @@ export function reviewPrompt(assignment: Assignment, facts: ReviewFacts, packet:
     ] : []),
     ...(criteria.length > 0 ? ["- `criteria`: for every acceptance criterion below, by its number, a status and your evidence in a sentence. `met`: the change does this, and a test or your own run shows it; name which. `not_met`: it does not do this, or only in part; say what is missing. `unsure`: the code looks right and you could not settle it here, for instance because it needs a real server; say what a person should try. Judge what the change does, not what the author says about it. Do not repeat one that is not met under `concerns`."] : []),
     "- `obsolete_tests`: a deleted test is fine only when the code it tested is deleted too. List each such test with the path of the file that code was in.",
-    "- `concerns`: anything else that would stop you from passing this.",
+    "- `concerns`: anything else that would stop you from passing this. One entry per problem, with its cause and its fix in that entry: two entries about the same thing count as two findings. A new or changed test that does not pass every time is such a problem. Where you can run tests and one waits for a background task, a server, a timer or a log line, run it about ten times, alone and together with the others, and say how often it failed: the author may never have seen it fail, because the order can differ per folder.",
     `- \`verdict\`: \`approve\` only when you would let this go to a person as it is, with nothing in the lists above${later ? " except `minor_gaps`" : ""}${criteria.length > 0 ? " and no criterion that is not met" : ""}.`,
   ];
   if (criteria.length > 0) lines.push("", "# The acceptance criteria", "", "What done means for this task. They are part of the task, so what one asks for is in scope. Where one ends with what a person decided about it, judge it with that decision: it goes before the criterion's own words and before the task's text.", "", ...criteria.map((criterion, i) => `${i + 1}. ${criterion}`));
+  if (review.waivedTests) lines.push(
+    "", "# Tests a person decided against", "",
+    "Before the change was built, a person was asked whether to write this new set of tests, and chose to do without it:", "",
+    `> ${review.waivedTests}`, "",
+    "That it is missing is no gap, no concern, no reason for `uncertain` and no reason to ask for changes. What only those tests would show about a criterion makes it `unsure`: say what a person should try. Everything else counts as usual: a fault in the code, a weakened test, and a test for behaviour that changed code in this diff alters.",
+  );
   if (later && review.minorGaps?.length) lines.push("", "# Missing tests already listed for the person", "", "Do not list these again.", "", ...review.minorGaps.map((gap) => `- ${gap}`));
   if (review.findings.length > 0) {
     lines.push(

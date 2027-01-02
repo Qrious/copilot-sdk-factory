@@ -10,7 +10,7 @@ import {
   type PermissionHandler, type PermissionRequest, type SessionEvent as SdkEvent,
 } from "@microsoft/copilot-sdk";
 import type { MCPServerConfig } from "@microsoft/copilot-sdk";
-import { askingRule, unmetSection, type Assignment } from "@cf/shared";
+import { askingRule, unmetSection, waivedSection, type Assignment } from "@cf/shared";
 import type { Broker } from "./broker.ts";
 import { browserServers, mcpServers, writeSkills } from "./catalog.ts";
 import { decide, type Ask, type Policy } from "./permissions.ts";
@@ -135,8 +135,8 @@ function forward(event: SdkEvent, broker: Broker, output: ShellOutput): void {
  * that what done means is on the branch, in a commit of its own, before anything is built to it. For the session
  * that builds the task; a session that answers a review or a person's reply works on what is there.
  */
-export function testsFirstSection(assignment: Pick<Assignment, "testsFirst" | "planned" | "followUp" | "fix" | "interactive">): string[] {
-  if (!assignment.testsFirst || assignment.fix || assignment.interactive) return [];
+export function testsFirstSection(assignment: Pick<Assignment, "testsFirst" | "planned" | "followUp" | "fix" | "interactive" | "waivedTests">): string[] {
+  if (assignment.waivedTests || !assignment.testsFirst || assignment.fix || assignment.interactive) return [];
   if (assignment.followUp) return ["", "# Tests first", "", "Where the reply asks for behaviour that is not there yet, write its test first, see it fail, and then change the code. Do not weaken a test that is already on this branch to get to green."];
   const criteria = assignment.planned?.criteria ?? [];
   return [
@@ -181,6 +181,7 @@ export function prompt(assignment: Assignment): string {
   }
   if (assignment.openspec) lines.push(...openspecSection(assignment));
   lines.push(...testsFirstSection(assignment));
+  if (assignment.waivedTests) lines.push(...waivedSection(assignment.waivedTests));
   lines.push(...editorconfigSection(assignment.dotnetFormat));
   if (assignment.followUp) {
     lines.push("", "# Earlier on this task", "");
@@ -246,7 +247,8 @@ export function prompt(assignment: Assignment): string {
     commands.length > 0
       ? `- Check your work with the repository's own commands: ${commands.map(([name, command]) => `${name}: \`${command}\``).join(", ")}.`
       : "- The repository declares no build or test commands; find and run the ones it uses.",
-    "- Tests check behaviour: they run the code and look at what comes out of it. Do not write a test that checks how the change is written, such as the version of a package or a line in a project or configuration file. A change that alters no behaviour needs no new test: build it and run the tests that are there. A dependency bump is such a change as long as what this code does with the package stays the same. Where the new version could change that, or the plan asks for it, do write tests: pin what the code gives today on the old version first, then move the version and keep them passing.",
+    "- Tests check behaviour: they run the code and look at what comes out of it. Do not write a test that checks how the change is written, such as the version of a package or a line in a project or configuration file. A change that alters no behaviour needs no new test: build it and run the tests that are there. A dependency bump is such a change as long as what this code does with the package stays the same. Where the new version could change that, or the plan asks for it, do write tests: pin what the code gives today on the old version first, then move the version and keep them passing. Where that would take a large new set of tests (more than about 100 lines, or a stand-in for a server) and neither the plan nor the person asks for it, do not write it: cover what is most likely to differ, and name the rest in your summary for a person to decide on.",
+    "- A test you add or change must pass every time, also on another machine. One that waits for a background task, a server, a timer or a log line can pass here and fail elsewhere. Before you finish, run such tests about ten times, and also in another order: each one alone, and again from a second clone in another folder, since some frameworks take their order from the path. When one fails even once, make it wait for the very thing it checks, never for longer or for something that happens near it, and do not leave it failing now and then. Say in your summary how often and how you ran them.",
     "- Commit in small steps with clear messages.",
     base
       ? `- Commit, but do not push: the factory pushes when the session ends, after moving your commits onto "${assignment.defaultBranch}". Do not change what "${base}" adds for this environment; those changes are not part of the task.`

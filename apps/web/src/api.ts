@@ -101,7 +101,8 @@ export const approveDraft = async (id: string, body: { item: { title: string; de
   (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
 /** Accepts the criteria the author could not fully meet, as the change has them. */
 export const acceptUnmet = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/criteria/accept`, {})).goal;
-export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
+/** Builds a waiting plan; `newTests` is the choice where it asks about a large new set of tests. */
+export const acceptPlan = async (id: string, newTests?: boolean) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, newTests === undefined ? {} : { newTests })).goal;
 /** Corrects what kind of task a waiting plan is for. */
 export const setPlanKind = async (id: string, kind: { scope: string; dependency: string; contract: boolean; data: boolean }) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/kind`, kind)).goal;
 /** Sends your text to the goal's work item as a comment, and has the item read again once somebody answered there. */
