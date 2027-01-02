@@ -41,6 +41,14 @@ test("prompt: with tests first, the session that builds writes a failing test pe
   assert.deepEqual(testsFirstSection({ testsFirst: true, fix: { round: 1, findings: [] } as never }), [], "a session that answers a review works on what is there");
 });
 
+test("prompt: a session runs its new tests more than once and in another order, and fixes one that fails now and then", () => {
+  for (const text of [prompt(base), prompt({ ...base, fix: { round: 1, findings: [] } as never })]) {
+    assert.match(text, /run such tests about ten times, and also in another order/);
+    assert.match(text, /from a second clone in another folder/);
+    assert.match(text, /make it wait for the very thing it checks/);
+  }
+});
+
 test("prompt: every session that builds is told to test behaviour and not the version of a package", () => {
   assert.match(prompt(base), /Do not write a test that checks how the change is written, such as the version of a package/);
   assert.match(prompt(base), /pin what the code gives today on the old version first, then move the version/);
