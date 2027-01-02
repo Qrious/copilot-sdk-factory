@@ -173,7 +173,9 @@ export class SimulatedLauncher implements Launcher {
     timers.push(setTimeout(() => {
       this.active.delete(goal.id);
       void this.factory
-        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.", ...(fixing ? { answers: fixing.map((f) => (f.class === "style_churn" ? { id: f.id, kind: "disagree", reason: "the linter orders the imports this way" } : { id: f.id, kind: "fixed", reason: "" })) } : {}), prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
+        ?.finish(goal.id, { outcome: "pushed", summary: "Simulated session: no pull request exists.",
+          // A task that says "partly" has the simulated author say that it could not fully meet the second criterion.
+          ...(/\bpartly\b/i.test(goal.title) && !goal.followUp && !fixing ? { unmet: [{ criterion: 2, reason: "Rows older than a year are not in the export: they live in the archive, which this service cannot read. Meeting it takes an endpoint on the archive first. I suggest leaving them out and saying so on the screen." }] } : {}), ...(fixing ? { answers: fixing.map((f) => (f.class === "style_churn" ? { id: f.id, kind: "disagree", reason: "the linter orders the imports this way" } : { id: f.id, kind: "fixed", reason: "" })) } : {}), prUrl: goal.prUrl ?? "https://example.invalid/simulated-pr", prId: goal.prId ?? 1 })
         .catch(() => {});
     }, (steps.length + 1) * 1200 + hold));
   }

@@ -257,3 +257,10 @@ test("a verdict that leaves out a criterion is asked for again", async () => {
   assert.equal(asked.length, 2);
   assert.match(out.problem!, /criteria/);
 });
+
+test("review prompt: why a finding was left open goes along, a decision of a person counts, and the limit is said as a number", () => {
+  const text = reviewPrompt({ ...assignment, review: { ...assignment.review!, round: 3, criteria: ["Never longer [A person decided: a second is fine]"], findings: [{ id: "r1-1", class: "concern", text: "stays longer", round: 1, answers: [], stillOpen: { round: 2, reason: "one second still waits" } }] } }, facts, "/work/review", NONCE);
+  assert.match(text, /- r1-1 \(concern\): stays longer\n {2}Left open in round 2: one second still waits/);
+  assert.match(text, /judge it with that decision/);
+  assert.match(text, /under 1000 characters/);
+});

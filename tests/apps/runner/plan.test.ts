@@ -52,3 +52,9 @@ test("a drafting session is given the request as quoted text, told it only reads
   assert.match(text, /"acceptanceCriteria": \[/);
   assert.match(text, /plain text, with no Markdown and no HTML/);
 });
+
+test("plan prompt: the planner goes through the criteria and asks about one this code cannot meet", () => {
+  const text = planPrompt(assignment());
+  assert.match(text, /go through them one by one[\s\S]*goes in "cannot_meet" as a question/);
+  assert.match(text, /"cannot_meet": \[\]/);
+});

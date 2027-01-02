@@ -4,6 +4,8 @@
  * board and waits a bounded time for the answer. All pure.
  */
 
+import type { Unmet } from "./unmet.ts";
+
 /** A goal's question for a person. */
 export interface Question {
   text: string;
@@ -14,6 +16,10 @@ export interface Question {
   asked: number;
   answer?: string;
   answeredAt?: string;
+  /** Set when it is about criteria the author could not fully meet: a person accepts them as they are, or replies. */
+  unmet?: Unmet[];
+  /** With `unmet`: a review follows when they are accepted. */
+  review?: boolean;
 }
 
 const BLOCK = /```question[ \t]*\r?\n([\s\S]*?)```\s*$/;

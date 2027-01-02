@@ -99,6 +99,8 @@ export const decideBudget = async (id: string, allow: boolean) => (await post<{ 
 export const createDraft = async (body: { repoId: string; request: string; model?: string }) => (await post<{ goal: Goal }>("/api/drafts", body)).goal;
 export const approveDraft = async (id: string, body: { item: { title: string; description: string; acceptanceCriteria: string[]; outOfScope: string[] }; start: boolean }) =>
   (await post<{ goal: Goal }>(`/api/goals/${id}/draft/approve`, body)).goal;
+/** Accepts the criteria the author could not fully meet, as the change has them. */
+export const acceptUnmet = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/criteria/accept`, {})).goal;
 export const acceptPlan = async (id: string) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/accept`, {})).goal;
 /** Corrects what kind of task a waiting plan is for. */
 export const setPlanKind = async (id: string, kind: { scope: string; dependency: string; contract: boolean; data: boolean }) => (await post<{ goal: Goal }>(`/api/goals/${id}/plan/kind`, kind)).goal;

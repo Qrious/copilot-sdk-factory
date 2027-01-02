@@ -365,6 +365,7 @@ export function brokerServer(options: BrokerOptions): Server {
         ...(goal.rebase && goal.followUp && !goal.review && !goal.plan ? { rebase: goal.rebase } : {}),
         ...(goal.reviewed ?? reviewOn(config, repo) ? { reviewRule: REVIEW_RULE } : {}),
         ...(goal.fix ? { fix: goal.fix } : {}),
+        ...(goal.criteria && !goal.review && !goal.plan ? { criteria: goal.criteria } : {}),
         ...(config.questions.enabled && !goal.review && !goal.plan && !goal.interactive ? { questions: { max: config.questions.max, waitMinutes: config.questions.waitMinutes } } : {}),
         ...(goal.plan ? { plan: goal.plan } : {}),
         ...(goal.planned ? { planned: goal.planned } : {}),
@@ -493,7 +494,7 @@ export function brokerServer(options: BrokerOptions): Server {
       if (claims.review) throw new HttpError(403, "A review session reports a review, not a result");
       if (claims.plan) throw new HttpError(403, "A plan session reports a plan, not a result");
       const result = scrub((await readJson(req)) as SessionResult, secrets);
-      const report: SessionResult & { prUrl?: string; prId?: number; openspec?: { done: number; total: number; open: string[] } } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}) };
+      const report: SessionResult & { prUrl?: string; prId?: number; openspec?: { done: number; total: number; open: string[] } } = { outcome: result?.outcome, summary: String(result?.summary ?? ""), ...(Array.isArray(result?.answers) ? { answers: result.answers.slice(0, 100) } : {}), ...(Array.isArray(result?.unmet) ? { unmet: result.unmet.slice(0, 20) } : {}) };
       // Checked before anything is done on its word, such as opening a pull request.
       const goalNow = await running(claims);
       const pushedGoal = report.outcome === "pushed" ? goalNow : undefined;

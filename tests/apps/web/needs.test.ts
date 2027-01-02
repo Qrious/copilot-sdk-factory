@@ -123,3 +123,8 @@ test("needs you: something new on the goal shows again", () => {
   assert.deepEqual(needsYou([prOff], NOW), []);
   assert.equal(needsYou([{ ...prOff, pullRequest: { ...published, changesAsked: 1 } }], NOW)[0]!.label, "A reviewer asks for changes");
 });
+
+test("needs you: a criterion the author could not fully meet is a decision, with its reason", () => {
+  const [need] = needsYou([goal({ status: "waiting", waitingFor: "question", prId: 1, question: { text: "The change is there.", at: "2026-01-06T09:00:00.000Z", session: 1, asked: 0, unmet: [{ criterion: 2, reason: "It takes a second longer." }] } })], NOW);
+  assert.deepEqual([need?.kind, need?.label, need?.text, need?.action], ["question", "Criterion not fully met", "It takes a second longer.", "Decide"]);
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeMetrics, parseConfig, verifySessionToken, type Goal, type PrFeedback, type TicketDetail } from "@cf/shared";
+import { autonomyLevel, computeMetrics, parseConfig, verifySessionToken, type Goal, type PrFeedback, type TicketDetail } from "@cf/shared";
 import { Factory, type PullRequestDetails, conversation, ruleVersion, sameItem, slug, type PullRequestWatcher } from "../../../apps/api/src/factory.ts";
 import { sessionJob, type Launcher, type SessionState } from "../../../apps/api/src/launcher.ts";
 import { podEvent } from "../../../apps/api/src/server.ts";
@@ -2248,4 +2248,87 @@ test("needs you: a person takes something off with a reason, and puts it back", 
   assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "needs.restored").length, 1);
   await factory.restoreNeed(goal.id);
   assert.equal((await store.listEvents(goal.id)).filter((e) => e.type === "needs.restored").length, 1, "putting back what is not set aside says nothing");
+});
+
+const heldToCriteria = parseConfig(`
+azureDevOps:
+  organization: https://dev.azure.com/contoso
+  tickets: { project: Tickets }
+  repos: [{ id: orders-api, project: Source A, repository: orders-api }]
+sessions: { maxConcurrent: 5, maxOpenPullRequests: 5 }
+plan: { enabled: true, gate: auto }
+review: { enabled: true, maxRounds: 3 }
+`);
+const withCriteria = { ...clear, criteria: ["Every order is in the export", "The export never takes longer than before"] };
+const slower = [{ criterion: 2, reason: "a large export takes a second longer" }];
+
+/** A goal whose first build ended, with what the author reported. */
+async function built(report: Record<string, unknown>, options: ConstructorParameters<typeof Factory>[4] = {}) {
+  const store = new MemoryStore();
+  const launcher = new FakeLauncher();
+  const factory = new Factory(heldToCriteria, store, launcher, "key", options);
+  const { id } = await factory.createAdhocGoal(task);
+  await factory.tick();
+  await factory.finishPlan(id, planAnswer(withCriteria));
+  await factory.tick();
+  const assigned = await factory.goalForSession(id);
+  return { store, launcher, factory, id, assigned, goal: await factory.finish(id, { ...pushed, ...report }) };
+}
+
+test("unmet: a criterion the author could not fully meet waits for a person before any review; accepted, the reviewer judges with that", async () => {
+  const { store, launcher, factory, id, assigned, goal } = await built({ unmet: slower });
+  assert.deepEqual(assigned.criteria, withCriteria.criteria, "the author knows what it is held to");
+  assert.deepEqual([goal.status, goal.waitingFor, goal.prId, goal.review], ["waiting", "question", 7, undefined]);
+  assert.match(goal.question!.text, /one acceptance criterion is not fully met:\n\n2\. The export never takes longer than before\n\n {3}Why: a large export takes a second longer/);
+  await factory.tick();
+  assert.equal(launcher.launched.length, 2, "no review starts by itself");
+
+  const accepted = await factory.acceptUnmet(id);
+  assert.deepEqual([accepted.status, accepted.stage, accepted.review?.state, accepted.question, accepted.waitingFor], ["queued", "review", "queued", undefined, undefined]);
+  await factory.tick();
+  const review = (await factory.goalForSession(id)).review!;
+  assert.equal(review.round, 1);
+  assert.deepEqual(review.criteria, [withCriteria.criteria[0], "The export never takes longer than before [A person decided: accepted as it is. Not met: a large export takes a second longer]"]);
+  await assert.rejects(factory.acceptUnmet(id), /No criterion is waiting/);
+  assert.equal(autonomyLevel(accepted, await store.listEvents(id)), "assisted", "deciding is an answer, not a correction");
+});
+
+test("unmet: a reply starts a session with the question in its history, and goes with the criterion to the reviewer", async () => {
+  const { factory, id } = await built({ unmet: slower });
+  const replied = await factory.reply(id, { text: "Two seconds longer is fine, no more." });
+  assert.deepEqual([replied.status, replied.stage, replied.question], ["queued", "build", undefined]);
+  await factory.tick();
+  const next = await factory.goalForSession(id);
+  assert.equal(next.followUp?.message, "Two seconds longer is fine, no more.");
+  assert.match(next.followUp!.history.at(-1)!.text, /a large export takes a second longer/);
+  assert.match(next.criteria![1]!, /\[A person decided: Two seconds longer is fine, no more\.\]$/);
+  const again = await factory.finish(id, pushed);
+  assert.deepEqual([again.status, again.review?.state], ["queued", "queued"], "nothing open: the review follows");
+});
+
+test("unmet: said in answer to a review, the answers are kept and the next round waits for the decision", async () => {
+  const { factory, id } = await built({});
+  await factory.tick();
+  await factory.finishReview(id, reviewReport([verdict({ verdict: "changes_requested", concerns: ["it is slower"], criteria: [1, 2].map((number) => ({ number, status: "met", evidence: "ran it" })) })]));
+  await factory.tick();
+  const waiting = await factory.finish(id, { outcome: "no_changes", summary: "It cannot be faster.", answers: [{ id: "r1-1", kind: "disagree", reason: "it cannot be faster" }], unmet: slower });
+  assert.deepEqual([waiting.status, waiting.review?.state, waiting.review?.findings[0]?.answers.at(-1)?.reason], ["waiting", "held", "it cannot be faster"]);
+  const accepted = await factory.acceptUnmet(id);
+  assert.deepEqual([accepted.status, accepted.review?.state, accepted.review?.round], ["queued", "queued", 1]);
+  await factory.tick();
+  const review = (await factory.goalForSession(id)).review!;
+  assert.deepEqual([review.round, review.findings.length], [2, 1]);
+});
+
+test("unmet: what names no criterion of the goal stops nothing, and a pull request merged meanwhile ends the goal", async () => {
+  const none = await built({ unmet: [{ criterion: 9, reason: "no such criterion" }, "x"] });
+  assert.deepEqual([none.goal.status, none.goal.review?.state], ["queued", "queued"]);
+  const prs = new FakePullRequests();
+  const { store, factory, id } = await built({ unmet: slower }, { pullRequests: prs, prCheckMs: 0 });
+  await factory.tick();
+  assert.equal((await store.getGoal(id))?.status, "waiting", "an open pull request changes nothing");
+  prs.states.set(7, "completed");
+  await factory.tick();
+  const merged = (await store.getGoal(id))!;
+  assert.deepEqual([merged.status, merged.question, merged.waitingFor], ["merged", undefined, undefined]);
 });

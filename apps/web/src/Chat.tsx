@@ -1,6 +1,6 @@
 import { followUpsUsed, sessionHeading } from "./review.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { acceptPlan, chatControl, openChat, type FactoryInfo } from "./api.ts";
+import { acceptPlan, acceptUnmet, chatControl, openChat, type FactoryInfo } from "./api.ts";
 import { CHAT_REASONS } from "@cf/shared/chat";
 import { liveChat } from "./live.ts";
 import { DraftCard } from "./Draft.tsx";
@@ -26,7 +26,7 @@ type Item =
   | { kind: "divider"; key: string; text: string; at: string }
   | { kind: "outcome"; key: string; event: SessionEvent };
 
-const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|chat\.opened|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked)|budget\.held|openspec\.(done|stalled|limit)|needs\.(dismissed|restored))$/;
+const OUTCOMES = /^(factory\.(pr_open|no_changes|failed|stopped|merged|abandoned)|review\.(passed|held|changes_requested)|feedback\.conflict|review\.requested|chat\.unread|chat\.opened|review\.published|review\.kept|person\.autofix|plan\.(ready|unclear|accepted|skipped)|question\.(asked|parked|unmet|accepted)|budget\.held|openspec\.(done|stalled|limit)|needs\.(dismissed|restored))$/;
 
 /** Turns the event stream into chat items, grouping runs of activity. */
 export function chatItems(goal: Goal, events: SessionEvent[]): Item[] {
@@ -83,6 +83,8 @@ const OUTCOME_TITLE: Record<string, string> = {
   "openspec.limit": "The change's tasks are not all done",
   "question.asked": "The agent asks you",
   "question.parked": "A question waits for you",
+  "question.unmet": "A criterion is not fully met",
+  "question.accepted": "Accepted as it is",
   "plan.ready": "The task is clear: the plan",
   "plan.unclear": "The task is not clear yet",
   "plan.accepted": "Plan accepted",
@@ -438,7 +440,13 @@ export function Chat({ goal, events, maxFollowUps, models, info, onReply }: Chat
         {asking && <p className="waiting-note"><span>The agent asked you something and its session is waiting. Answer within a few minutes and it goes on where it stopped; after that it finishes what is certain and your answer starts a new session.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "budget" && <p className="waiting-note"><span>This goal has used its budget and starts nothing more. Allow it more, or leave it, under Needs you.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "draft" && <p className="waiting-note"><span>{goal.draft?.item ? "Edit the draft above and create the work item, or reply to have the request drafted again." : "Reply to have the request drafted again."}</span></p>}
-        {goal.status === "waiting" && goal.waitingFor === "question" && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
+        {goal.status === "waiting" && goal.question?.unmet && (
+          <p className="waiting-note">
+            <span>Accept what the author could not meet, or reply with what should happen instead. {goal.question.review ? "Accepting it sends the change to its review" : "Accepting it changes nothing in the code"}; a reply starts a new session on the same branch.</span>
+            <button type="button" disabled={sending} onClick={() => { setSending(true); acceptUnmet(goal.id).catch((e: Error) => setProblem(e.message)).finally(() => setSending(false)); }}>Accept as it is</button>
+          </p>
+        )}
+        {goal.status === "waiting" && goal.waitingFor === "question" && !goal.question?.unmet && <p className="waiting-note"><span>The session ended without an answer to its question. Your answer starts a new session on the same branch.</span></p>}
         {goal.status === "waiting" && goal.waitingFor === "plan" && (
           <p className="waiting-note">
             <span>{goal.plan?.state === "unclear" && goal.plan.questions.length === 0 ? "The check gave no usable plan. Reply to have the task looked at again, or build it as it stands." : goal.plan?.state === "unclear" ? "The planner has questions. Answer them below and the task is looked at again, or build it as it stands." : "The plan waits for you. Reply to change it, or build it."}</span>

@@ -5,7 +5,7 @@
  * asks a reviewer again when its answer is unusable) and the API (which
  * decides) read a verdict the same way. The rule itself is in reviewRule.ts.
  */
-import { cut, FINDING_LIMIT, criteriaProblems, criteriaResults, criterionFindings, type CriterionAnswer, type CriterionResult } from "./criteria.ts";
+import { cut, FINDING_LIMIT, criteriaProblems, criteriaResults, criterionFindings, criterionNote, type CriterionAnswer, type CriterionResult } from "./criteria.ts";
 import type { DesignNote, DesignReview } from "./design.ts";
 
 export const TEST_ALLOWED = ["test_added", "test_adapted", "removed_with_code", "expectation_changed"] as const;
@@ -52,6 +52,8 @@ export interface ReviewFinding {
   /** The round that raised it. */
   round: number;
   answers: FindingAnswer[];
+  /** Why the last round left it open, in the reviewer's words: the text above is what was wrong when it was raised. */
+  stillOpen?: { round: number; reason: string };
 }
 
 export interface ChangedFile {
@@ -407,10 +409,18 @@ export function judge(report: ReviewReport, prior: ReviewFinding[], round: numbe
   if (report.problem || report.verdicts.length === 0) return { state: "held", reason: report.problem ?? "the review session gave no verdict", findings: prior };
 
   // An earlier finding stays open when any reviewer says so, or says nothing about it.
-  const stillOpen = prior.filter((finding) => report.verdicts.some((v) => (v.prior_findings.find((p) => p.id === finding.id)?.status ?? "open") === "open"));
+  const results = criteriaResults(policy.criteria ?? [], report.verdicts.map((v) => v.criteria));
+  const stillOpen = prior
+    .filter((finding) => report.verdicts.some((v) => (v.prior_findings.find((p) => p.id === finding.id)?.status ?? "open") === "open"))
+    .map(({ stillOpen: _, ...finding }): ReviewFinding => {
+      // What is wrong now may differ from what was: the author gets the reviewer's words of this round with it.
+      const given = [...report.verdicts.flatMap((v) => v.prior_findings.filter((p) => p.id === finding.id && p.status === "open").map((p) => clean(p.reason))), criterionNote(finding, results) ?? ""];
+      const reason = cut([...new Set(given.filter((text) => text && !finding.text.includes(text)))].join(" / "));
+      return { ...finding, ...(reason ? { stillOpen: { round, reason } } : {}) };
+    });
   const seen = new Set(stillOpen.map((f) => `${f.class}\n${f.text}`));
   const fresh: ReviewFinding[] = [];
-  for (const item of [...report.facts.guards, ...criterionFindings(criteriaResults(policy.criteria ?? [], report.verdicts.map((v) => v.criteria)), stillOpen), ...report.verdicts.flatMap((v) => verdictFindings(v, round, policy.criteria?.length)), ...report.checks]) {
+  for (const item of [...report.facts.guards, ...criterionFindings(results, stillOpen), ...report.verdicts.flatMap((v) => verdictFindings(v, round, policy.criteria?.length)), ...report.checks]) {
     const key = `${item.class}\n${item.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -486,6 +496,7 @@ export function reviewComment(review: Review): string {
   const room = Math.max(500, Math.floor(2800 / Math.max(1, review.findings.length)));
   for (const finding of review.findings) {
     lines.push(`- \`${finding.id.replace(/[^a-z0-9-]/gi, "")}\` ${plainMarkdown(findingLabel(finding.class))}: ${plainMarkdown(cut(finding.text, Math.min(room, FINDING_LIMIT)))}`);
+    if (finding.stillOpen) lines.push(`  - Still open after round ${finding.stillOpen.round}: ${plainMarkdown(cut(finding.stillOpen.reason, Math.min(room, 500)))}`);
     const last = finding.answers.at(-1);
     if (last?.kind === "disagree") lines.push(`  - The author disagrees: ${plainMarkdown(cut(last.reason, 500)) || "no reason given"}`);
   }

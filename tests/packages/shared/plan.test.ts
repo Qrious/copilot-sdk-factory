@@ -36,3 +36,12 @@ test("plan: as text, for the board and for the session that builds it", () => {
   assert.equal(planText({ summary: "Small.", steps: ["One", "Two"], files: ["a.ts"], questions: [] }), "Small.\n\n1. One\n2. Two\n\nFiles: a.ts");
   assert.equal(planText({ summary: "", steps: [], files: [], questions: ["Which format?"] }), "Open questions:\n- Which format?");
 });
+
+test("plan: a criterion that cannot be met as written is asked about, also when the planner calls the task ready", () => {
+  const plan = readPlan(block({ ready: true, steps: ["One"], criteria: ["Never longer than before"], cannot_meet: ["Never longer: one call waits for the timer. Is a second fine?"], questions: [] })).plan!;
+  assert.equal(plan.ready, false);
+  assert.deepEqual(plan.questions, ["Never longer: one call waits for the timer. Is a second fine?"]);
+  assert.deepEqual(plan.steps, ["One"], "what is certain is kept");
+  assert.equal(readPlan(block({ ready: true, steps: ["One"], cannot_meet: [] })).plan?.ready, true);
+  assert.equal(readPlan(block({ ready: true, steps: ["One"], cannot_meet: ["Which?"] }), { proposal: true }).plan?.ready, false, "no proposal is asked for before the question is answered");
+});

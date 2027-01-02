@@ -50,7 +50,7 @@ export function autonomyLevel(goal: Pick<Goal, "interactive">, events: Array<Pic
   let answered = false;
   for (const e of events) {
     // What the factory asked for: an answer to a question (here or on the work item), a plan accepted, more budget allowed.
-    if ((e.type === "person.message" && e.data?.answer === true) || e.type === "plan.accepted" || e.type === "budget.allowed" || e.type === "workitem.asked" || e.type === "workitem.reread") answered = true;
+    if ((e.type === "person.message" && e.data?.answer === true) || e.type === "plan.accepted" || e.type === "question.accepted" || e.type === "budget.allowed" || e.type === "workitem.asked" || e.type === "workitem.reread") answered = true;
     else if (e.type === "person.message" || e.type === "chat.opened" || e.type === "person.chat" || e.type === "feedback.sent") return "steppedIn";
   }
   // A conversation from the start, even one the person never wrote in: it was not asked to run alone.

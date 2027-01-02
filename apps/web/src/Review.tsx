@@ -5,7 +5,7 @@ import { publishReview, requestReview, reviewPullRequest, type FactoryInfo } fro
 import { ModelSelect } from "./Model.tsx";
 import { RepoSelect } from "./RepoSelect.tsx";
 import { findingLabel } from "@cf/shared/review";
-import { answerText, reviewLine } from "./review.ts";
+import { answerText, stillOpenText, reviewLine } from "./review.ts";
 
 /** Where a goal's review stands, on a card and in lists. */
 export function ReviewChip({ goal }: { goal: Goal }) {
@@ -227,6 +227,7 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
               {choosing && <input type="checkbox" checked={chosen.has(finding.id)} onChange={() => toggle(finding.id)} aria-label={`Publish ${finding.id}`} />}
               <span className="chip">{finding.id}</span> <span className="finding-class">{findingLabel(finding.class)}</span>
               <span className="finding-text">{finding.text}</span>
+              {stillOpenText(finding) && <span className="finding-answer">{stillOpenText(finding)}</span>}
               {answerText(finding) && <span className="finding-answer muted">{answerText(finding)}</span>}
             </li>
           ))}

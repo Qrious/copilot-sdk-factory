@@ -70,6 +70,11 @@ export function criterionFindings(results: CriterionResult[], open: Array<{ clas
     .map((result) => ({ class: "criterion", text: cut(`${opening(result.text)}. ${result.note}`) }));
 }
 
+/** What this round says about the criterion an earlier finding is about, when that is still not met. */
+export function criterionNote(finding: { class: string; text: string }, results: CriterionResult[]): string | undefined {
+  return finding.class === "criterion" ? results.find((result) => result.status === "not_met" && finding.text.startsWith(opening(result.text)))?.note : undefined;
+}
+
 /** In a few words: "6 of 8 met, 1 to check yourself, 1 not met". */
 export function criteriaSummary(results: CriterionResult[]): string {
   const count = (status: CriterionStatus) => results.filter((result) => result.status === status).length;
